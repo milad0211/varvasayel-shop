@@ -1,0 +1,82 @@
+# ============================================================================
+# Varvasayel (varvasayel.ir) — Production Hardened Apache/LiteSpeed Config v5.1
+# ============================================================================
+
+Options -Indexes
+DirectoryIndex index.php index.html
+
+# 1. Block direct web access to secrets, configs, SQL, JSON, logs, scripts & docs
+<FilesMatch "(?i)(^config(\.example)?\.php$|\.(sql|json|sqlite|sqlite3|lock|env|bak|log|sh|yml|yaml|md|py)$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # 2. Block sensitive directories & hidden files
+  RewriteRule ^(?:api/storage/|api/config(?:\.example)?\.php$|\.git|\.env|\.cpanel\.yml|scripts/|.*\.(?:sql|json|sqlite|lock)$) - [F,L,NC]
+
+  # 3. Canonical Domain Enforcement: HTTPS + non-www (prevents duplicate indexing)
+  RewriteCond %{HTTP_HOST} !^localhost [NC]
+  RewriteCond %{HTTPS} off [OR]
+  RewriteCond %{HTTP_HOST} ^www\.varvasayel\.ir$ [NC]
+  RewriteRule ^(.*)$ https://varvasayel.ir/$1 [L,R=301]
+
+  # 4. Redirect /index.html and /index.php to / (301 canonical)
+  RewriteCond %{THE_REQUEST} \s/+(?:index\.html|index\.php)[\s?] [NC]
+  RewriteRule ^(?:index\.html|index\.php)$ https://varvasayel.ir/ [R=301,L]
+
+  # 5. Dynamic SEO Sitemap & Torob/Emalls Product Feed
+  RewriteRule ^sitemap\.xml$ api/sitemap.php [QSA,L]
+  RewriteRule ^api/torob/products/?$ api/torob_products.php [QSA,L]
+
+  # 6. Payment Gateway REST endpoints
+  RewriteRule ^api/payment/request/?$ api/payment.php?action=request [QSA,L]
+  RewriteRule ^api/payment/verify/?$ api/payment.php?action=verify [QSA,L]
+  RewriteRule ^api/payment/test-merchant/?$ api/payment.php?action=test_merchant [QSA,L]
+  RewriteRule ^api/snapppay/eligible/?$ api/payment.php?action=snapppay_eligible [QSA,L]
+
+  # 7. Root & Admin Portal routed through index.php (SSR SEO / noindex headers)
+  RewriteRule ^$ index.php [QSA,L]
+  RewriteRule ^admin-portal/?$ index.php [QSA,L]
+
+  # 8. Serve real static files & PHP API endpoints directly
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # 9. SPA Fallback through Server-Side SEO Injector (index.php)
+  RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+# Security Headers (Referrer-Policy: origin preserved for eNamad verification)
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set X-Frame-Options "SAMEORIGIN"
+  Header set Referrer-Policy "origin"
+  Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+  Header set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+</IfModule>
+
+# Gzip Compression
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css application/javascript application/json application/xml
+</IfModule>
+
+# Browser Caching
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType image/webp "access plus 1 year"
+  ExpiresByType image/jpeg "access plus 1 year"
+  ExpiresByType image/png "access plus 1 year"
+  ExpiresByType image/svg+xml "access plus 1 year"
+  ExpiresByType text/css "access plus 1 month"
+  ExpiresByType application/javascript "access plus 1 month"
+</IfModule>
