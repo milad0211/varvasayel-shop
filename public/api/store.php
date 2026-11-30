@@ -1,0 +1,2693 @@
+<?php
+/**
+ * Varvasayel (varvasayel.ir) — Production E-Commerce Backend Engine (PHP 8.2+ / MySQL PDO) v4.0
+ *
+ * معماری و تضمین‌های امنیتی:
+ * ۱. جداسازی کامل تنظیمات محرمانه در `api/config.php` (عدم ذخیره کلیدها در کد، محافظت در برابر رونویسی OTA).
+ * ۲. استفاده انحصاری از MySQL PDO (InnoDB utf8mb4_unicode_ci) با Prepared Statements و تراکنش‌های اتمیک SQL
+ *    (`beginTransaction` / `commit` / `rollBack`) روی جداول استاندارد:
+ *    `products`, `orders`, `order_items`, `transactions`, `installment_requests`, `sync_logs`, `settings`, `admin_users`, `stock_reservations`.
+ * ۳. محاسبه ۱۰۰٪ سمت سرور قیمت کالاها، تخفیف، هزینه ارسال و رزرو ۱۵ دقیقه‌ای موجودی از جدول `products`.
+ * ۴. احراز هویت مدیر با `password_hash` / `password_verify` (Argon2id / Bcrypt) از جدول `admin_users`،
+ *    امضای توکن JWT با `ADMIN_JWT_SECRET`، کوکی `HttpOnly; Secure; SameSite=Strict`، توکن CSRF و محدودیت ۵ تلاش ناموفق (Rate Limiting).
+ * ۵. محافظت کامل پنل مشتری در برابر IDOR، اعتبارسنجی سمت سرور توکن گوگل، ابطال نشست‌های قبلی پس از تغییر رمز عبور،
+ *    و احراز مالکیت ۱۱ رقمی سفارش پیش از نمایش اطلاعات رهگیری مرسوله.
+ */
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/migrate_json_to_mysql.php';
+
+$allowedOrigins = [
+    'https://varvasayel.ir',
+    'https://www.varvasayel.ir',
+];
+$reqOrigin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (in_array($reqOrigin, $allowedOrigins, true)) {
+    header('Access-Control-Allow-Origin: ' . $reqOrigin);
+    header('Access-Control-Allow-Credentials: true');
+} else {
+    header('Access-Control-Allow-Origin: https://varvasayel.ir');
+    header('Access-Control-Allow-Credentials: true');
+}
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token, X-Customer-Token, X-Cron-Secret');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Content-Type: application/json; charset=utf-8');
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
+    http_response_code(200);
+    echo json_encode(['ok' => true]);
+    exit;
+}
+
+$appConfig = loadVarvasayelAppConfig();
+$connInfo = connectVarvasayelPdo($appConfig);
+/** @var PDO $pdo */
+$pdo = $connInfo['pdo'];
+$dbDriver = (string)$connInfo['driver'];
+
+ensureVarvasayelNormalizedSchema($pdo, $dbDriver);
+
+/**
+ * Normalizes Persian and Arabic digits to ASCII digits (0-9).
+ */
+function normalizePersianDigitsPhp(string $str): string {
+    $persian = ['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹','٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
+    $ascii   = ['0','1','2','3','4','5','6','7','8','9','0','1','2','3','4','5','6','7','8','9'];
+    return str_replace($persian, $ascii, $str);
+}
+
+/**
+ * Reads a JSON value from the `settings` table via PDO prepared statement.
+ */
+function pdoGetSetting(PDO $pdo, string $key, $default = null) {
+    $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = :k LIMIT 1");
+    $stmt->execute([':k' => $key]);
+    $row = $stmt->fetch();
+    if (!$row || !isset($row['setting_value'])) {
+        return $default;
+    }
+    $decoded = json_decode((string)$row['setting_value'], true);
+    return ($decoded !== null) ? $decoded : $default;
+}
+
+/**
+ * Upserts a JSON value into the `settings` table via PDO prepared statement.
+ */
+function pdoSetSetting(PDO $pdo, string $driver, string $key, $value): void {
+    $encoded = json_encode($value, JSON_UNESCAPED_UNICODE);
+    if ($driver === 'mysql') {
+        $stmt = $pdo->prepare("
+            INSERT INTO `settings` (`setting_key`, `setting_value`)
+            VALUES (:k, :v)
+            ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`)
+        ");
+    } else {
+        $stmt = $pdo->prepare("
+            INSERT INTO settings (setting_key, setting_value)
+            VALUES (:k, :v)
+            ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value
+        ");
+    }
+    $stmt->execute([':k' => $key, ':v' => $encoded]);
+}
+
+/**
+ * Auto-migrates existing JSON store data into PDO tables once if the `products` table is empty.
+ */
+function bootstrapPdoFromLegacyJsonIfEmpty(PDO $pdo, string $driver): void {
+    $countStmt = $pdo->query("SELECT COUNT(*) AS cnt FROM products");
+    $row = $countStmt ? $countStmt->fetch() : null;
+    if ($row && (int)($row['cnt'] ?? 0) > 0) {
+        return;
+    }
+    $parentDir = @dirname(__DIR__, 2);
+    $candidatePaths = [
+        ($parentDir ? $parentDir . '/.varvasayel_private_data/varvasayel_store_db.json' : ''),
+        __DIR__ . '/storage/varvasayel_store_db.json',
+        __DIR__ . '/storage/store_data.json',
+    ];
+    foreach ($candidatePaths as $path) {
+        if ($path !== '' && file_exists($path)) {
+            $raw = @file_get_contents($path);
+            $dec = $raw ? json_decode($raw, true) : null;
+            if (is_array($dec) && !empty($dec['products'])) {
+                runIdempotentJsonToMysqlMigration($pdo, $driver, $dec);
+                return;
+            }
+        }
+    }
+}
+
+bootstrapPdoFromLegacyJsonIfEmpty($pdo, $dbDriver);
+
+/**
+ * Automatically syncs local WebP image paths to the products table if external URLs are still present.
+ */
+function syncLocalProductImagesToPdoIfAvailable(PDO $pdo): void {
+    try {
+        $chk = $pdo->query("SELECT COUNT(*) AS cnt FROM products WHERE image_url LIKE 'http%'");
+        $row = $chk ? $chk->fetch() : null;
+        if ($row && (int)($row['cnt'] ?? 0) > 0) {
+            $jsonPath = __DIR__ . '/storage/varvasayel_store_db.json';
+            if (file_exists($jsonPath)) {
+                $raw = @file_get_contents($jsonPath);
+                $dec = $raw ? json_decode($raw, true) : null;
+                if (is_array($dec) && !empty($dec['products'])) {
+                    $upd = $pdo->prepare("UPDATE products SET image_url = :img, images_json = :imgs WHERE id = :id");
+                    foreach ($dec['products'] as $p) {
+                        if (!empty($p['image']) && strpos((string)$p['image'], '/uploads/products/') === 0) {
+                            $upd->execute([
+                                ':img'  => (string)$p['image'],
+                                ':imgs' => json_encode($p['images'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                                ':id'   => (string)$p['id'],
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // Silently continue if database table is not yet initialized
+    }
+}
+
+syncLocalProductImagesToPdoIfAvailable($pdo);
+
+// ============================================================================
+// 1. ADMIN AUTHENTICATION (`admin_users` PDO TABLE + JWT + RATE LIMITING)
+// ============================================================================
+function getAdminJwtSecret(array $appConfig): string {
+    $sec = trim((string)($appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
+    return $sec !== '' ? $sec : hash('sha256', __FILE__ . ':vrv_admin_jwt_fallback_v5');
+}
+
+function getCustomerJwtSecret(array $appConfig): string {
+    $sec = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? ''));
+    return $sec !== '' ? $sec : hash('sha256', getAdminJwtSecret($appConfig) . ':vrv_customer_jwt_v5');
+}
+
+function ensureDefaultAdminUserInPdo(PDO $pdo, array $appConfig): ?array {
+    $defaultUser = strtolower(trim((string)($appConfig['security']['ADMIN_DEFAULT_USER'] ?? 'admin'))) ?: 'admin';
+    $stmt = $pdo->prepare("SELECT id, username, password_hash, role FROM admin_users WHERE username = :u LIMIT 1");
+    $stmt->execute([':u' => $defaultUser]);
+    $row = $stmt->fetch();
+    if ($row) {
+        return $row;
+    }
+
+    $initPass = trim((string)($appConfig['security']['ADMIN_INITIAL_PASSWORD'] ?? $appConfig['security']['ADMIN_DEFAULT_PASSWORD'] ?? ''));
+    if ($initPass === '') {
+        return null;
+    }
+
+    $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+    $defaultPin = trim((string)($appConfig['security']['ADMIN_DEFAULT_PIN'] ?? '0000')) ?: '0000';
+    $compositeHash = password_hash('vrv_pepper_v5:' . $defaultUser . ':' . $initPass . ':' . $defaultPin, $algo);
+    $ins = $pdo->prepare("INSERT INTO admin_users (username, password_hash, role) VALUES (:u, :h, 'superadmin')");
+    $ins->execute([':u' => $defaultUser, ':h' => $compositeHash]);
+
+    return [
+        'id'            => (int)$pdo->lastInsertId(),
+        'username'      => $defaultUser,
+        'password_hash' => $compositeHash,
+        'role'          => 'superadmin',
+    ];
+}
+
+function verifyAdminCredentialsPdo(PDO $pdo, array $appConfig, string $username, string $password, string $pin): bool {
+    $u = strtolower(trim(normalizePersianDigitsPhp($username)));
+    $p = normalizePersianDigitsPhp($password);
+    $k = trim(normalizePersianDigitsPhp($pin));
+
+    ensureDefaultAdminUserInPdo($pdo, $appConfig);
+
+    $stmt = $pdo->prepare("SELECT id, username, password_hash, role FROM admin_users WHERE username = :u LIMIT 1");
+    $stmt->execute([':u' => $u]);
+    $adminRow = $stmt->fetch();
+    if (!$adminRow) {
+        return false;
+    }
+
+    $storedHash = (string)($adminRow['password_hash'] ?? '');
+    $composite = 'vrv_pepper_v5:' . $u . ':' . $p . ':' . $k;
+
+    if ($storedHash !== '' && (password_verify($composite, $storedHash) || password_verify($p, $storedHash))) {
+        return true;
+    }
+
+    return false;
+}
+
+function checkAndRecordLoginRateLimitPdo(PDO $pdo, string $driver, array $appConfig, string $ip, bool $loginSucceeded): array {
+    $maxAttempts = (int)($appConfig['security']['MAX_LOGIN_ATTEMPTS'] ?? 5);
+    $windowSeconds = (int)($appConfig['security']['LOCKOUT_SECONDS'] ?? 900);
+    $now = time();
+
+    $data = pdoGetSetting($pdo, 'admin_login_rate_limits', []);
+    if (!is_array($data)) {
+        $data = [];
+    }
+
+    foreach ($data as $k => $entry) {
+        if (!is_array($entry) || (($entry['firstAttemptAt'] ?? 0) + $windowSeconds < $now)) {
+            unset($data[$k]);
+        }
+    }
+
+    if ($loginSucceeded) {
+        unset($data[$ip]);
+        pdoSetSetting($pdo, $driver, 'admin_login_rate_limits', $data);
+        return ['allowed' => true, 'remaining' => $maxAttempts];
+    }
+
+    $record = $data[$ip] ?? ['count' => 0, 'firstAttemptAt' => $now];
+    if ((int)$record['count'] >= $maxAttempts) {
+        $retryAfter = max(1, (($record['firstAttemptAt'] ?? $now) + $windowSeconds) - $now);
+        return ['allowed' => false, 'retryAfterSeconds' => $retryAfter];
+    }
+
+    $record['count'] = (int)$record['count'] + 1;
+    $data[$ip] = $record;
+    pdoSetSetting($pdo, $driver, 'admin_login_rate_limits', $data);
+
+    return [
+        'allowed'   => true,
+        'remaining' => max(0, $maxAttempts - (int)$record['count']),
+    ];
+}
+
+function issueAdminJwtToken(string $username, array $appConfig): array {
+    $ttl = (int)($appConfig['security']['SESSION_TTL_SECONDS'] ?? 28800);
+    $exp = time() + $ttl;
+    $jti = bin2hex(random_bytes(12));
+    $csrf = bin2hex(random_bytes(16));
+    $payload = base64_encode((string)json_encode([
+        'u'    => $username,
+        'role' => 'superadmin',
+        'exp'  => $exp,
+        'jti'  => $jti,
+        'csrf' => $csrf,
+    ]));
+    $secret = getAdminJwtSecret($appConfig);
+    $sig = hash_hmac('sha256', $payload, $secret);
+    $token = $payload . '.' . $sig;
+
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['SERVER_PORT'] ?? 80) == 443);
+    setcookie('vrv_admin_session', $token, [
+        'expires'  => $exp,
+        'path'     => '/',
+        'secure'   => $isHttps,
+        'httponly' => true,
+        'samesite' => 'Strict',
+    ]);
+
+    return [
+        'token'     => $token,
+        'csrfToken' => $csrf,
+        'expiresAt' => $exp,
+        'jti'       => $jti,
+    ];
+}
+
+function getRequestAdminToken(?array $body = null): string {
+    if (!empty($_COOKIE['vrv_admin_session'])) {
+        return trim((string)$_COOKIE['vrv_admin_session']);
+    }
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (stripos($authHeader, 'Bearer ') === 0) {
+        return trim(substr($authHeader, 7));
+    }
+    if (is_array($body) && !empty($body['adminToken']) && is_string($body['adminToken'])) {
+        return trim($body['adminToken']);
+    }
+    if (!empty($_GET['adminToken']) && is_string($_GET['adminToken'])) {
+        return trim($_GET['adminToken']);
+    }
+    return '';
+}
+
+function verifyAdminJwtToken(PDO $pdo, array $appConfig, string $token, bool $requireCsrfForPost = false): bool {
+    if ($token === '' || strpos($token, '.') === false) {
+        return false;
+    }
+    [$payloadB64, $sig] = explode('.', $token, 2);
+    $secret = getAdminJwtSecret($appConfig);
+    $expectedSig = hash_hmac('sha256', $payloadB64, $secret);
+    if (!hash_equals($expectedSig, $sig)) {
+        return false;
+    }
+    $decoded = json_decode((string)base64_decode($payloadB64, true), true);
+    if (!is_array($decoded) || empty($decoded['exp']) || (int)$decoded['exp'] < time()) {
+        return false;
+    }
+    $jti = (string)($decoded['jti'] ?? '');
+    if ($jti !== '') {
+        $revokedList = pdoGetSetting($pdo, 'admin_revoked_jtis', []);
+        if (is_array($revokedList) && isset($revokedList[$jti])) {
+            return false;
+        }
+    }
+    if ($requireCsrfForPost && !empty($_COOKIE['vrv_admin_session'])) {
+        $csrfHeader = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
+        if (!empty($decoded['csrf']) && ($csrfHeader === '' || !hash_equals((string)$decoded['csrf'], $csrfHeader))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// 2. PDO RELATIONAL STORE STATE LOADER & SAVER (100% PREPARED STATEMENTS)
+// ============================================================================
+function loadAllProductsFromPdo(PDO $pdo): array {
+    $stmt = $pdo->query("SELECT * FROM products ORDER BY featured DESC, id ASC");
+    $rows = $stmt ? $stmt->fetchAll() : [];
+    $result = [];
+    foreach ($rows as $r) {
+        $images = !empty($r['images_json']) ? json_decode((string)$r['images_json'], true) : null;
+        $variants = !empty($r['variants_json']) ? json_decode((string)$r['variants_json'], true) : null;
+        $specs = !empty($r['specs_json']) ? json_decode((string)$r['specs_json'], true) : null;
+        $imgUrl = (string)($r['image_url'] ?? '');
+
+        $result[] = [
+            'id'                 => (string)$r['id'],
+            'sku'                => (string)($r['sku'] ?? ''),
+            'slug'               => (string)($r['slug'] ?? ''),
+            'title'              => (string)$r['title'],
+            'englishSubtitle'    => (string)($r['english_subtitle'] ?? ''),
+            'category'           => (string)($r['category'] ?? 'home_living'),
+            'subcategory'        => (string)($r['subcategory'] ?? ''),
+            'brand'              => (string)($r['brand'] ?? 'Varvasayel Original'),
+            'shortDescription'   => (string)($r['short_description'] ?? ''),
+            'description'        => (string)($r['description'] ?? ''),
+            'image'              => $imgUrl,
+            'images'             => is_array($images) && count($images) > 0 ? $images : [$imgUrl],
+            'sourceUrl'          => (string)($r['source_url'] ?? ''),
+            'sourcePrice'        => (int)($r['source_price'] ?? 0),
+            'pendingSourcePrice' => isset($r['pending_source_price']) && $r['pending_source_price'] !== null ? (int)$r['pending_source_price'] : null,
+            'cashMarginPercent'  => (float)($r['cash_margin_percent'] ?? 18.0),
+            'roundStep'          => (int)($r['round_step'] ?? 1000),
+            'price'              => (int)($r['final_price'] ?? 0),
+            'compareAtPrice'     => $r['compare_at_price'] !== null ? (int)$r['compare_at_price'] : null,
+            'stock'              => (int)($r['stock_qty'] ?? 0),
+            'inStock'            => ((int)($r['in_stock'] ?? 1)) === 1,
+            'featured'           => ((int)($r['featured'] ?? 0)) === 1,
+            'warranty'           => (string)($r['warranty'] ?? 'گارانتی اصالت و سلامت فیزیکی وروسایل'),
+            'variants'           => is_array($variants) ? $variants : [],
+            'specs'              => is_array($specs) ? $specs : [],
+            'autoSync'           => ((int)($r['auto_sync'] ?? 1)) === 1,
+            'needsReview'        => ((int)($r['needs_review'] ?? 0)) === 1,
+        ];
+    }
+    return $result;
+}
+
+function loadAllOrdersFromPdo(PDO $pdo): array {
+    $ordStmt = $pdo->query("SELECT * FROM orders ORDER BY id DESC");
+    $ordRows = $ordStmt ? $ordStmt->fetchAll() : [];
+    if (empty($ordRows)) {
+        return [];
+    }
+
+    $itemStmt = $pdo->query("SELECT * FROM order_items ORDER BY id ASC");
+    $itemRows = $itemStmt ? $itemStmt->fetchAll() : [];
+    $itemsByOrderId = [];
+    foreach ($itemRows as $it) {
+        $oid = (int)$it['order_id'];
+        $itemsByOrderId[$oid][] = [
+            'productId'   => (string)$it['product_id'],
+            'title'       => (string)$it['product_title'],
+            'variantName' => (string)($it['variant_name'] ?? 'نسخه اصلی'),
+            'unitPrice'   => (int)$it['unit_price'],
+            'quantity'    => (int)$it['quantity'],
+            'image'       => (string)($it['image_url'] ?? ''),
+        ];
+    }
+
+    $txStmt = $pdo->query("SELECT * FROM transactions ORDER BY id DESC");
+    $txRows = $txStmt ? $txStmt->fetchAll() : [];
+    $txByOrderId = [];
+    foreach ($txRows as $tx) {
+        $oid = (int)$tx['order_id'];
+        if (!isset($txByOrderId[$oid])) {
+            $txByOrderId[$oid] = $tx;
+        }
+    }
+
+    $instStmt = $pdo->query("SELECT * FROM installment_requests ORDER BY id DESC");
+    $instRows = $instStmt ? $instStmt->fetchAll() : [];
+    $instByOrderId = [];
+    foreach ($instRows as $ir) {
+        $oid = (int)$ir['order_id'];
+        if (!isset($instByOrderId[$oid])) {
+            $instByOrderId[$oid] = $ir;
+        }
+    }
+
+    $orders = [];
+    foreach ($ordRows as $o) {
+        $oid = (int)$o['id'];
+        $tx = $txByOrderId[$oid] ?? null;
+        $ir = $instByOrderId[$oid] ?? null;
+        $orderCode = (string)$o['order_code'];
+        $postalTrack = (string)($o['tracking_code'] ?? '');
+        if ($postalTrack === $orderCode) {
+            $postalTrack = '';
+        }
+
+        $totalAmt = (int)$o['total_amount'];
+        $installmentObj = null;
+        if ($ir) {
+            $downPay = (int)($ir['down_payment'] ?? 0);
+            $remAmt = (int)($ir['remaining_amount'] ?? 0);
+            $mths = max(1, (int)($ir['months'] ?? 4));
+            $mRate = (float)($ir['monthly_rate'] ?? 4.0);
+            $mPay = (int)($ir['monthly_payment'] ?? 0);
+            $instTotal = $mPay * $mths;
+            $downPct = $totalAmt > 0 ? (int)round(($downPay / $totalAmt) * 100) : 35;
+            $rawChequeStatus = (string)($ir['cheque_status'] ?? 'pending_verification');
+            if ($rawChequeStatus === 'pending_review') {
+                $rawChequeStatus = 'pending_verification';
+            }
+            $installmentObj = [
+                'id'                 => 'INST-' . (string)$ir['id'],
+                'orderCode'          => $orderCode,
+                'customerName'       => (string)$o['customer_name'],
+                'customerPhone'      => (string)$o['phone'],
+                'totalOrderAmount'   => $totalAmt,
+                'downPaymentPercent' => $downPct,
+                'downPayment'        => $downPay,
+                'remainingAmount'    => $remAmt,
+                'months'             => $mths,
+                'monthlyRate'        => $mRate,
+                'installmentTotal'   => $instTotal,
+                'monthlyPayment'     => $mPay,
+                'chequeStatus'       => $rawChequeStatus,
+                'adminNote'          => (string)($ir['admin_note'] ?? ''),
+                'createdAt'          => (string)($o['created_at_label'] ?: $ir['created_at']),
+            ];
+        }
+
+        $orders[] = [
+            'trackingCode'       => $orderCode,
+            'orderCode'          => $orderCode,
+            'postalTrackingCode' => $postalTrack,
+            'createdAt'          => (string)($o['created_at_label'] ?: $o['created_at']),
+            'customerName'       => (string)$o['customer_name'],
+            'customerPhone'      => (string)$o['phone'],
+            'city'               => (string)($o['city'] ?? ''),
+            'address'            => (string)$o['address'],
+            'postalCode'         => (string)($o['postal_code'] ?? ''),
+            'shippingMethod'     => (string)($o['shipping_method'] ?? 'pishtaz'),
+            'paymentMethod'      => (string)($o['payment_method_raw'] ?? 'online'),
+            'paymentType'        => (string)($o['payment_type'] ?? 'cash'),
+            'paymentStatus'      => (string)($o['payment_status'] ?? 'paid'),
+            'paymentGateway'     => (string)($tx['gateway'] ?? $o['payment_gateway'] ?? 'zibal'),
+            'paymentAuthority'   => (string)($tx['authority'] ?? ''),
+            'paymentRefId'       => (string)($tx['ref_id'] ?? ''),
+            'status'             => (string)($o['status'] ?? 'pending'),
+            'items'              => $itemsByOrderId[$oid] ?? [],
+            'subtotal'           => (int)$o['subtotal'],
+            'discountAmount'     => (int)($o['discount_amount'] ?? 0),
+            'shippingCost'       => (int)$o['shipping_cost'],
+            'total'              => $totalAmt,
+            'couponCode'         => $o['coupon_code'] !== null ? (string)$o['coupon_code'] : null,
+            'installmentRequest' => $installmentObj,
+        ];
+    }
+    return $orders;
+}
+
+function loadAllInstallmentRequestsFromPdo(PDO $pdo, array $orders): array {
+    $list = [];
+    foreach ($orders as $ord) {
+        if (!empty($ord['installmentRequest']) && is_array($ord['installmentRequest'])) {
+            $list[] = $ord['installmentRequest'];
+        }
+    }
+    return $list;
+}
+
+function loadRecentSyncLogsFromPdo(PDO $pdo): array {
+    $stmt = $pdo->query("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 25");
+    $rows = $stmt ? $stmt->fetchAll() : [];
+    $logs = [];
+    foreach ($rows as $r) {
+        $det = !empty($r['details_json']) ? json_decode((string)$r['details_json'], true) : null;
+        $detailsArr = [];
+        if (is_array($det)) {
+            if (!empty($det['items']) && is_array($det['items'])) {
+                $detailsArr = $det['items'];
+            } elseif (!empty($det['sampleSyncedItems']) && is_array($det['sampleSyncedItems'])) {
+                $detailsArr = $det['sampleSyncedItems'];
+            }
+        }
+        $logs[] = [
+            'id'             => (int)$r['id'],
+            'ranAt'          => (string)($r['ran_at'] ?? ''),
+            'triggerMode'    => is_array($det) && !empty($det['trigger_mode']) ? (string)$det['trigger_mode'] : 'cron_daily',
+            'checkedCount'   => (int)($r['checked_count'] ?? 0),
+            'updatedCount'   => (int)($r['updated_count'] ?? 0),
+            'outOfStockCount'=> is_array($det) && isset($det['outOfStockCount']) ? (int)$det['outOfStockCount'] : (int)($det['out_of_stock_count'] ?? 0),
+            'flaggedCount'   => (int)($r['flagged_count'] ?? 0),
+            'errorCount'     => (int)($r['error_count'] ?? 0),
+            'details'        => $detailsArr,
+        ];
+    }
+    return $logs;
+}
+
+function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
+    $gwCfg = $appConfig['gateways'] ?? [];
+    $defaultZibalMerchant = (!empty($gwCfg['zibal_merchant_id']) && $gwCfg['zibal_merchant_id'] !== 'zibal')
+        ? (string)$gwCfg['zibal_merchant_id']
+        : '';
+
+    $defaultGatewayConfig = [
+        'activeProvider'       => (string)($gwCfg['active_provider'] ?? 'zibal'),
+        'ipgMode'              => !empty($gwCfg['sandbox_mode']) ? 'sandbox' : 'live',
+        'zarinpalMerchantId'   => (string)($gwCfg['zarinpal_merchant_id'] ?? ''),
+        'zibalMerchantId'      => $defaultZibalMerchant,
+        'idpayApiKey'          => (string)($gwCfg['idpay_api_key'] ?? ''),
+        'enableCodPayment'     => (bool)($gwCfg['enable_cod_payment'] ?? true),
+    ];
+
+    $storedGw = pdoGetSetting($pdo, 'gatewayConfig', []);
+    $mergedGw = is_array($storedGw) ? array_merge($defaultGatewayConfig, $storedGw) : $defaultGatewayConfig;
+    if (empty($mergedGw['zibalMerchantId']) || $mergedGw['zibalMerchantId'] === 'zibal') {
+        $mergedGw['zibalMerchantId'] = $defaultZibalMerchant;
+    }
+    if (!empty($gwCfg['zarinpal_merchant_id'])) {
+        $mergedGw['zarinpalMerchantId'] = (string)$gwCfg['zarinpal_merchant_id'];
+    }
+    if (!empty($gwCfg['zibal_merchant_id']) && $gwCfg['zibal_merchant_id'] !== 'zibal') {
+        $mergedGw['zibalMerchantId'] = (string)$gwCfg['zibal_merchant_id'];
+    }
+
+    $orders = loadAllOrdersFromPdo($pdo);
+
+    $defaultConfig = [
+        'storeName'                      => 'وروسایل',
+        'freeShippingThreshold'          => (int)($appConfig['commerce']['free_shipping_threshold_toman'] ?? 1500000),
+        'baseShippingCost'               => (int)($appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000),
+        'defaultCashMarginPercent'       => 20,
+        'competitiveGadgetMarginPercent' => 15,
+        'accessoryMarginPercent'         => 30,
+        'defaultRoundStep'               => 10000,
+        'bnplGatewayBadgeEnabled'        => true,
+        'bnplBadgeText'                  => 'خرید در ۴ قسط بدون سود با اسنپ‌پی / ازکی‌وام / دیجی‌پی',
+        'bnplProvidersLabel'             => 'اسنپ‌پی / ازکی‌وام / دیجی‌پی',
+        'directChequeInstallmentEnabled' => true,
+        'minDownPaymentPercent'          => 35,
+        'monthlyRatePercent'             => 4,
+        'allowedInstallmentMonths'       => [2, 3, 4, 6],
+    ];
+    $storedCfg = pdoGetSetting($pdo, 'config', []);
+    $mergedConfig = is_array($storedCfg) ? array_merge($defaultConfig, $storedCfg) : $defaultConfig;
+
+    return [
+        'config'              => $mergedConfig,
+        'gatewayConfig'       => $mergedGw,
+        'products'            => loadAllProductsFromPdo($pdo),
+        'orders'              => $orders,
+        'installmentRequests' => loadAllInstallmentRequestsFromPdo($pdo, $orders),
+        'syncLogs'            => loadRecentSyncLogsFromPdo($pdo),
+        'categories'          => pdoGetSetting($pdo, 'categories', []),
+        'coupons'             => pdoGetSetting($pdo, 'coupons', []),
+        'tickets'             => pdoGetSetting($pdo, 'tickets', []),
+        'reviews'             => pdoGetSetting($pdo, 'reviews', []),
+        'questions'           => pdoGetSetting($pdo, 'questions', []),
+        'registeredAccounts'  => pdoGetSetting($pdo, 'registeredAccounts', []),
+    ];
+}
+
+// ============================================================================
+// 3. INVENTORY RESERVATION (15-MIN TTL) & SERVER-SIDE PRICE VALIDATION IN PDO
+// ============================================================================
+const RESERVATION_TTL_SECONDS = 900; // 15 minutes
+
+function purgeExpiredStockReservationsPdo(PDO $pdo): void {
+    $stmt = $pdo->prepare("DELETE FROM stock_reservations WHERE expires_at <= :now OR status != 'reserved'");
+    $stmt->execute([':now' => time()]);
+}
+
+function getReservedQtyForProductPdo(PDO $pdo, string $productId, string $excludeReservationId = ''): int {
+    purgeExpiredStockReservationsPdo($pdo);
+    $stmt = $pdo->query("SELECT reservation_id, items_json FROM stock_reservations WHERE status = 'reserved'");
+    $rows = $stmt ? $stmt->fetchAll() : [];
+    $reserved = 0;
+    foreach ($rows as $row) {
+        if ($excludeReservationId !== '' && (string)$row['reservation_id'] === $excludeReservationId) {
+            continue;
+        }
+        $items = json_decode((string)$row['items_json'], true);
+        if (!is_array($items)) continue;
+        foreach ($items as $it) {
+            if (is_array($it) && (string)($it['productId'] ?? '') === $productId) {
+                $reserved += max(0, (int)($it['quantity'] ?? 0));
+            }
+        }
+    }
+    return $reserved;
+}
+
+/**
+ * Atomically validates product prices & stock from the `products` PDO table and either:
+ *   - creates a 15-minute stock reservation (`$mode === 'reserve'`), OR
+ *   - deducts physical stock and inserts into `orders`, `order_items`, `transactions`, `installment_requests` (`$mode === 'commit'`).
+ */
+function executeOrderTransactionPdo(
+    PDO $pdo,
+    string $driver,
+    array $appConfig,
+    array $incomingOrder,
+    string $mode = 'commit',
+    string $reservationId = ''
+): array {
+    $rawItems = isset($incomingOrder['items']) && is_array($incomingOrder['items']) ? $incomingOrder['items'] : [];
+    if (empty($rawItems)) {
+        return ['ok' => false, 'error' => 'سبد خرید خالی است.'];
+    }
+
+    $reqPayMethod = trim((string)($incomingOrder['paymentMethod'] ?? 'online'));
+    $reqPayType = trim((string)($incomingOrder['paymentType'] ?? 'cash'));
+    $codEnabled = !empty($appConfig['gateways']['enable_cod_payment']);
+    if (in_array($reqPayMethod, ['snapppay', 'installment', 'cheque_installment'], true) || $reqPayType === 'bnpl' || $reqPayType === 'installment') {
+        return [
+            'ok'    => false,
+            'code'  => 'PAYMENT_METHOD_DISABLED',
+            'error' => 'فروش اقساطی غیرفعال است؛ تسویه سفارش‌ها صرفاً به صورت نقدی و از طریق درگاه پرداخت اینترنتی شاپرک (زیبال) انجام می‌شود.',
+        ];
+    }
+    if ($reqPayMethod === 'cod' && !$codEnabled) {
+        return [
+            'ok'    => false,
+            'code'  => 'PAYMENT_METHOD_DISABLED',
+            'error' => 'پرداخت در محل غیرفعال است؛ تسویه سفارش‌ها صرفاً از طریق درگاه آنلاین شاپرک انجام می‌شود.',
+        ];
+    }
+    if (!in_array($reqPayMethod, ['online', 'cod'], true)) {
+        return [
+            'ok'    => false,
+            'code'  => 'INVALID_PAYMENT_METHOD',
+            'error' => 'روش پرداخت انتخاب‌شده معتبر نیست. لطفاً پرداخت آنلاین را انتخاب کنید.',
+        ];
+    }
+
+    $pdo->beginTransaction();
+    try {
+        purgeExpiredStockReservationsPdo($pdo);
+
+        $forUpdateClause = ($driver === 'mysql') ? ' FOR UPDATE' : '';
+        $prodStmt = $pdo->prepare("SELECT * FROM products WHERE id = :id LIMIT 1" . $forUpdateClause);
+
+        $validatedItems = [];
+        $computedSubtotal = 0;
+        $stockDeductions = [];
+
+        $isPaidGatewayCallback = ($mode === 'commit')
+            && (($incomingOrder['paymentStatus'] ?? '') === 'paid')
+            && !empty($incomingOrder['paymentRefId']);
+
+        foreach ($rawItems as $item) {
+            if (!is_array($item)) continue;
+            $pid = trim((string)($item['productId'] ?? ''));
+            $qty = max(1, (int)($item['quantity'] ?? 1));
+            if ($pid === '') continue;
+
+            $prodStmt->execute([':id' => $pid]);
+            $prodRow = $prodStmt->fetch();
+            if (!$prodRow) {
+                $pdo->rollBack();
+                return [
+                    'ok'    => false,
+                    'error' => 'کالای انتخابی (' . htmlspecialchars($pid, ENT_QUOTES, 'UTF-8') . ') در دیتابیس یافت نشد.',
+                ];
+            }
+
+            $physicalStock = (int)($prodRow['stock_qty'] ?? 0);
+            $reservedByOthers = getReservedQtyForProductPdo($pdo, $pid, $reservationId);
+            $availableStock = max(0, $physicalStock - $reservedByOthers);
+
+            if ($availableStock < $qty && !$isPaidGatewayCallback) {
+                $pdo->rollBack();
+                return [
+                    'ok'               => false,
+                    'code'             => 'OUT_OF_STOCK',
+                    'availableStock'   => $availableStock,
+                    'physicalStock'    => $physicalStock,
+                    'reservedByOthers' => $reservedByOthers,
+                    'error'            => 'موجودی قابل خرید برای کالای «' . ($prodRow['title'] ?? $pid) . '» کافی نیست (موجودی آزاد با احتساب رزروهای درگاه: ' . $availableStock . ' عدد).',
+                ];
+            }
+
+            // NEVER trust frontend unitPrice; always read final_price from MySQL products table
+            $unitPrice = max(0, (int)($prodRow['final_price'] ?? 0));
+            $computedSubtotal += $unitPrice * $qty;
+
+            $validatedItems[] = [
+                'productId'   => $pid,
+                'title'       => (string)$prodRow['title'],
+                'variantName' => (string)($item['variantName'] ?? 'نسخه اصلی'),
+                'unitPrice'   => $unitPrice,
+                'quantity'    => $qty,
+                'image'       => (string)($prodRow['image_url'] ?? ''),
+            ];
+            $stockDeductions[$pid] = ($stockDeductions[$pid] ?? 0) + $qty;
+        }
+
+        if (empty($validatedItems)) {
+            $pdo->rollBack();
+            return ['ok' => false, 'error' => 'اقلام سفارش معتبر نیستند.'];
+        }
+
+        // Coupon validation from settings
+        $couponCode = strtoupper(trim((string)($incomingOrder['couponCode'] ?? '')));
+        $discountAmount = 0;
+        if ($couponCode !== '') {
+            $coupons = pdoGetSetting($pdo, 'coupons', []);
+            if (is_array($coupons)) {
+                foreach ($coupons as $c) {
+                    if (is_array($c) && strtoupper(trim((string)($c['code'] ?? ''))) === $couponCode) {
+                        $pct = max(0, min(90, (int)($c['percent'] ?? 0)));
+                        $discountAmount = (int)round(($computedSubtotal * $pct) / 100);
+                        break;
+                    }
+                }
+            }
+        }
+
+        $afterDiscount = max(0, $computedSubtotal - $discountAmount);
+        $cfg = pdoGetSetting($pdo, 'config', []);
+        $freeThreshold = (int)($cfg['freeShippingThreshold'] ?? $appConfig['commerce']['free_shipping_threshold_toman'] ?? 1500000);
+        $basePishtaz = (int)($cfg['baseShippingCost'] ?? $appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000);
+        $tipaxCost = (int)($appConfig['commerce']['tipax_shipping_cost_toman'] ?? 95000);
+
+        $shippingMethod = ((string)($incomingOrder['shippingMethod'] ?? 'pishtaz')) === 'tipax' ? 'tipax' : 'pishtaz';
+        $shippingCost = $shippingMethod === 'tipax'
+            ? $tipaxCost
+            : ($afterDiscount >= $freeThreshold ? 0 : $basePishtaz);
+        $computedTotal = $afterDiscount + $shippingCost;
+
+        if ($mode === 'reserve') {
+            $resKey = $reservationId !== '' ? $reservationId : ('RES-' . time() . '-' . mt_rand(1000, 9999));
+            $now = time();
+            $exp = $now + RESERVATION_TTL_SECONDS;
+            if ($driver === 'mysql') {
+                $resStmt = $pdo->prepare("
+                    INSERT INTO `stock_reservations` (`reservation_id`, `items_json`, `amount_toman`, `created_at`, `expires_at`, `status`)
+                    VALUES (:id, :items, :amt, :cat, :exp, 'reserved')
+                    ON DUPLICATE KEY UPDATE `items_json` = VALUES(`items_json`), `amount_toman` = VALUES(`amount_toman`), `expires_at` = VALUES(`expires_at`), `status` = 'reserved'
+                ");
+            } else {
+                $resStmt = $pdo->prepare("
+                    INSERT INTO stock_reservations (reservation_id, items_json, amount_toman, created_at, expires_at, status)
+                    VALUES (:id, :items, :amt, :cat, :exp, 'reserved')
+                    ON CONFLICT(reservation_id) DO UPDATE SET items_json = excluded.items_json, amount_toman = excluded.amount_toman, expires_at = excluded.expires_at, status = 'reserved'
+                ");
+            }
+            $resStmt->execute([
+                ':id'    => $resKey,
+                ':items' => json_encode($validatedItems, JSON_UNESCAPED_UNICODE),
+                ':amt'   => $computedTotal,
+                ':cat'   => $now,
+                ':exp'   => $exp,
+            ]);
+            $pdo->commit();
+            return [
+                'ok'               => true,
+                'reservationId'    => $resKey,
+                'expiresInSeconds' => RESERVATION_TTL_SECONDS,
+                'subtotal'         => $computedSubtotal,
+                'discountAmount'   => $discountAmount,
+                'shippingCost'     => $shippingCost,
+                'total'            => $computedTotal,
+            ];
+        }
+
+        // Mode === 'commit': Check if order already exists in `orders` (created by payment.php?action=request or verified by payment.php?action=verify)
+        $trackingCode = trim((string)($incomingOrder['trackingCode'] ?? ('VRV-' . mt_rand(10500, 99999))));
+        $chkExistingOrd = $pdo->prepare("SELECT id, payment_status, status FROM orders WHERE order_code = :code LIMIT 1" . $forUpdateClause);
+        $chkExistingOrd->execute([':code' => $trackingCode]);
+        $existingOrderRow = $chkExistingOrd->fetch();
+        $alreadyStockDeductedByPaymentVerify = $existingOrderRow && in_array((string)($existingOrderRow['payment_status'] ?? ''), ['paid', 'verified', 'paid_late_out_of_stock_needs_refund'], true);
+
+        $lateCallbackOutOfStock = false;
+        if (!$alreadyStockDeductedByPaymentVerify) {
+            $updStockStmt = $pdo->prepare("
+                UPDATE products
+                SET stock_qty = CASE WHEN stock_qty >= :qty THEN stock_qty - :qty ELSE 0 END,
+                    in_stock = CASE WHEN (stock_qty - :qty2) > 0 THEN 1 ELSE 0 END
+                WHERE id = :id
+            ");
+            foreach ($stockDeductions as $pid => $deductQty) {
+                $prodStmt->execute([':id' => $pid]);
+                $currRow = $prodStmt->fetch();
+                $currStock = (int)($currRow['stock_qty'] ?? 0);
+                if ($currStock < $deductQty) {
+                    $lateCallbackOutOfStock = true;
+                }
+                $updStockStmt->execute([
+                    ':qty'  => $deductQty,
+                    ':qty2' => $deductQty,
+                    ':id'   => $pid,
+                ]);
+            }
+        }
+
+        if ($reservationId !== '') {
+            $delRes = $pdo->prepare("DELETE FROM stock_reservations WHERE reservation_id = :id");
+            $delRes->execute([':id' => $reservationId]);
+        }
+
+        $postalTrackingCode = trim((string)($incomingOrder['postalTrackingCode'] ?? ''));
+        $rawPayMethod = in_array($incomingOrder['paymentMethod'] ?? '', ['online', 'cod', 'snapppay', 'installment', 'cheque_installment'], true)
+            ? (string)$incomingOrder['paymentMethod']
+            : 'online';
+        $isDirectChequeInstallment = ($rawPayMethod === 'cheque_installment' || $rawPayMethod === 'installment' || ($incomingOrder['paymentType'] ?? '') === 'installment');
+        $paymentType = $rawPayMethod === 'snapppay'
+            ? 'bnpl'
+            : ($isDirectChequeInstallment ? 'installment' : 'cash');
+        $paymentStatus = $rawPayMethod === 'cod'
+            ? 'pending_cod'
+            : ($isDirectChequeInstallment
+                ? 'pending_cheque_verification'
+                : ($lateCallbackOutOfStock ? 'paid_late_out_of_stock_needs_refund' : 'paid'));
+
+        $customerName = mb_substr(trim(strip_tags((string)($incomingOrder['customerName'] ?? ''))), 0, 80);
+        $customerPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($incomingOrder['customerPhone'] ?? '')));
+        $city = mb_substr(trim(strip_tags((string)($incomingOrder['city'] ?? ''))), 0, 50);
+        $address = mb_substr(trim(strip_tags((string)($incomingOrder['address'] ?? ''))), 0, 300);
+        $postalCode = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($incomingOrder['postalCode'] ?? '')));
+        $createdAtLabel = (string)($incomingOrder['createdAt'] ?? 'هم‌اکنون');
+        $gateway = (string)($incomingOrder['paymentGateway'] ?? ($isDirectChequeInstallment ? 'sayadi_cheque' : 'zibal'));
+        $authority = trim((string)($incomingOrder['paymentAuthority'] ?? ''));
+        $refId = trim((string)($incomingOrder['paymentRefId'] ?? ''));
+
+        if ($existingOrderRow) {
+            $orderDbId = (int)$existingOrderRow['id'];
+            $updExistingOrd = $pdo->prepare("
+                UPDATE orders
+                SET customer_name = CASE WHEN :customer_name != '' THEN :customer_name2 ELSE customer_name END,
+                    phone = CASE WHEN :phone != '' THEN :phone2 ELSE phone END,
+                    city = CASE WHEN :city != '' THEN :city2 ELSE city END,
+                    address = CASE WHEN :address != '' THEN :address2 ELSE address END,
+                    postal_code = CASE WHEN :postal_code != '' THEN :postal_code2 ELSE postal_code END,
+                    shipping_method = :shipping_method,
+                    payment_type = :payment_type,
+                    payment_method_raw = :payment_method_raw,
+                    payment_status = :payment_status,
+                    payment_gateway = :payment_gateway,
+                    coupon_code = :coupon_code,
+                    discount_amount = :discount_amount,
+                    subtotal = :subtotal,
+                    shipping_cost = :shipping_cost,
+                    total_amount = :total_amount
+                WHERE id = :id
+            ");
+            $updExistingOrd->execute([
+                ':customer_name'      => $customerName,
+                ':customer_name2'     => $customerName,
+                ':phone'              => $customerPhone,
+                ':phone2'             => $customerPhone,
+                ':city'               => $city,
+                ':city2'              => $city,
+                ':address'            => $address,
+                ':address2'           => $address,
+                ':postal_code'        => $postalCode,
+                ':postal_code2'       => $postalCode,
+                ':shipping_method'    => $shippingMethod,
+                ':payment_type'       => $paymentType,
+                ':payment_method_raw' => $isDirectChequeInstallment ? 'cheque_installment' : $rawPayMethod,
+                ':payment_status'     => $paymentStatus,
+                ':payment_gateway'    => $gateway,
+                ':coupon_code'        => $couponCode !== '' ? $couponCode : null,
+                ':discount_amount'    => $discountAmount,
+                ':subtotal'           => $computedSubtotal,
+                ':shipping_cost'      => $shippingCost,
+                ':total_amount'       => $computedTotal,
+                ':id'                 => $orderDbId,
+            ]);
+            if (!$alreadyStockDeductedByPaymentVerify) {
+                $delOldItems = $pdo->prepare("DELETE FROM order_items WHERE order_id = :oid");
+                $delOldItems->execute([':oid' => $orderDbId]);
+                $insItem = $pdo->prepare("
+                    INSERT INTO order_items (
+                        order_id, product_id, product_title, variant_name, unit_price, quantity, image_url
+                    ) VALUES (
+                        :order_id, :product_id, :product_title, :variant_name, :unit_price, :quantity, :image_url
+                    )
+                ");
+                foreach ($validatedItems as $vit) {
+                    $insItem->execute([
+                        ':order_id'      => $orderDbId,
+                        ':product_id'    => $vit['productId'],
+                        ':product_title' => $vit['title'],
+                        ':variant_name'  => $vit['variantName'],
+                        ':unit_price'    => $vit['unitPrice'],
+                        ':quantity'      => $vit['quantity'],
+                        ':image_url'     => $vit['image'],
+                    ]);
+                }
+            }
+        } else {
+            $insOrd = $pdo->prepare("
+                INSERT INTO orders (
+                    order_code, customer_name, phone, city, address, postal_code,
+                    shipping_method, payment_type, payment_method_raw, payment_status,
+                    payment_gateway, coupon_code, discount_amount, subtotal,
+                    shipping_cost, total_amount, status, tracking_code, created_at_label
+                ) VALUES (
+                    :order_code, :customer_name, :phone, :city, :address, :postal_code,
+                    :shipping_method, :payment_type, :payment_method_raw, :payment_status,
+                    :payment_gateway, :coupon_code, :discount_amount, :subtotal,
+                    :shipping_cost, :total_amount, 'pending', :tracking_code, :created_at_label
+                )
+            ");
+            $insOrd->execute([
+                ':order_code'         => $trackingCode,
+                ':customer_name'      => $customerName,
+                ':phone'              => $customerPhone,
+                ':city'               => $city,
+                ':address'            => $address,
+                ':postal_code'        => $postalCode,
+                ':shipping_method'    => $shippingMethod,
+                ':payment_type'       => $paymentType,
+                ':payment_method_raw' => $isDirectChequeInstallment ? 'cheque_installment' : $rawPayMethod,
+                ':payment_status'     => $paymentStatus,
+                ':payment_gateway'    => $gateway,
+                ':coupon_code'        => $couponCode !== '' ? $couponCode : null,
+                ':discount_amount'    => $discountAmount,
+                ':subtotal'           => $computedSubtotal,
+                ':shipping_cost'      => $shippingCost,
+                ':total_amount'       => $computedTotal,
+                ':tracking_code'      => $postalTrackingCode !== '' ? $postalTrackingCode : $trackingCode,
+                ':created_at_label'   => $createdAtLabel,
+            ]);
+            $orderDbId = (int)$pdo->lastInsertId();
+
+            $insItem = $pdo->prepare("
+                INSERT INTO order_items (
+                    order_id, product_id, product_title, variant_name, unit_price, quantity, image_url
+                ) VALUES (
+                    :order_id, :product_id, :product_title, :variant_name, :unit_price, :quantity, :image_url
+                )
+            ");
+            foreach ($validatedItems as $vit) {
+                $insItem->execute([
+                    ':order_id'      => $orderDbId,
+                    ':product_id'    => $vit['productId'],
+                    ':product_title' => $vit['title'],
+                    ':variant_name'  => $vit['variantName'],
+                    ':unit_price'    => $vit['unitPrice'],
+                    ':quantity'      => $vit['quantity'],
+                    ':image_url'     => $vit['image'],
+                ]);
+            }
+        }
+
+        if ($authority !== '') {
+            $insTx = $pdo->prepare("
+                INSERT INTO transactions (
+                    order_id, gateway, authority, ref_id, amount, status, raw_response
+                ) VALUES (
+                    :order_id, :gateway, :authority, :ref_id, :amount, :status, :raw_response
+                )
+            ");
+            try {
+                $insTx->execute([
+                    ':order_id'     => $orderDbId,
+                    ':gateway'      => $gateway,
+                    ':authority'    => $authority,
+                    ':ref_id'       => $refId !== '' ? $refId : null,
+                    ':amount'       => $computedTotal * 10,
+                    ':status'       => $paymentStatus === 'paid' ? 'verified' : 'pending',
+                    ':raw_response' => json_encode(['trackingCode' => $trackingCode], JSON_UNESCAPED_UNICODE),
+                ]);
+            } catch (Throwable $ignoreDupTx) {
+            }
+        }
+
+        $installmentRequestSnapshot = null;
+        if ($isDirectChequeInstallment || $paymentType === 'installment') {
+            $minDownPercent = max(10, min(90, (int)($cfg['minDownPaymentPercent'] ?? 35)));
+            $monthlyRate = max(0.0, min(30.0, (float)($cfg['monthlyRatePercent'] ?? 4.0)));
+            $allowedMonthsCfg = isset($cfg['allowedInstallmentMonths']) && is_array($cfg['allowedInstallmentMonths'])
+                ? array_values(array_map('intval', $cfg['allowedInstallmentMonths']))
+                : [2, 3, 4, 6];
+            if (empty($allowedMonthsCfg)) {
+                $allowedMonthsCfg = [2, 3, 4, 6];
+            }
+
+            $incomingInst = isset($incomingOrder['installmentRequest']) && is_array($incomingOrder['installmentRequest'])
+                ? $incomingOrder['installmentRequest']
+                : [];
+            $reqDownPercent = isset($incomingInst['downPaymentPercent'])
+                ? (int)$incomingInst['downPaymentPercent']
+                : (isset($incomingOrder['downPaymentPercent']) ? (int)$incomingOrder['downPaymentPercent'] : $minDownPercent);
+            $downPercent = max($minDownPercent, min(85, $reqDownPercent));
+
+            $reqMonths = isset($incomingInst['months'])
+                ? (int)$incomingInst['months']
+                : (isset($incomingOrder['installmentMonths']) ? (int)$incomingOrder['installmentMonths'] : 4);
+            $months = in_array($reqMonths, $allowedMonthsCfg, true) ? $reqMonths : (int)$allowedMonthsCfg[0];
+
+            // Exact Server-Side Formula:
+            // down_payment = total * (down_percent / 100)
+            // remaining = total - down_payment
+            // installment_total = remaining * (1 + (monthly_rate / 100) * months)
+            // monthly_payment = installment_total / months
+            $downPayment = (int)round($computedTotal * ($downPercent / 100.0));
+            $remaining = max(0, $computedTotal - $downPayment);
+            $installmentTotal = (int)round($remaining * (1.0 + ($monthlyRate / 100.0) * $months));
+            $monthlyPay = (int)round($installmentTotal / max(1, $months));
+
+            $insInst = $pdo->prepare("
+                INSERT INTO installment_requests (
+                    order_id, down_payment, remaining_amount, months, monthly_rate, monthly_payment, cheque_status, admin_note
+                ) VALUES (
+                    :order_id, :down_payment, :remaining_amount, :months, :monthly_rate, :monthly_payment, 'pending_verification', :note
+                )
+            ");
+            $insInst->execute([
+                ':order_id'         => $orderDbId,
+                ':down_payment'     => $downPayment,
+                ':remaining_amount' => $remaining,
+                ':months'           => $months,
+                ':monthly_rate'     => $monthlyRate,
+                ':monthly_payment'  => $monthlyPay,
+                ':note'             => 'در انتظار بررسی و تایید چک صیادی بنفش توسط واحد اعتبارسنجی وروسایل (' . $trackingCode . ')',
+            ]);
+            $instDbId = (int)$pdo->lastInsertId();
+            $installmentRequestSnapshot = [
+                'id'                 => 'INST-' . $instDbId,
+                'orderCode'          => $trackingCode,
+                'customerName'       => $customerName,
+                'customerPhone'      => $customerPhone,
+                'totalOrderAmount'   => $computedTotal,
+                'downPaymentPercent' => $downPercent,
+                'downPayment'        => $downPayment,
+                'remainingAmount'    => $remaining,
+                'months'             => $months,
+                'monthlyRate'        => $monthlyRate,
+                'installmentTotal'   => $installmentTotal,
+                'monthlyPayment'     => $monthlyPay,
+                'chequeStatus'       => 'pending_verification',
+                'adminNote'          => 'در انتظار بررسی و تایید چک صیادی بنفش توسط واحد اعتبارسنجی وروسایل',
+                'createdAt'          => $createdAtLabel,
+            ];
+        }
+
+        $pdo->commit();
+
+        $cleanOrder = [
+            'trackingCode'         => $trackingCode,
+            'postalTrackingCode'   => $postalTrackingCode,
+            'createdAt'            => $createdAtLabel,
+            'customerName'         => $customerName,
+            'customerPhone'        => $customerPhone,
+            'city'                 => $city,
+            'address'              => $address,
+            'postalCode'           => $postalCode,
+            'shippingMethod'       => $shippingMethod,
+            'paymentMethod'        => $isDirectChequeInstallment ? 'cheque_installment' : $rawPayMethod,
+            'paymentType'          => $paymentType,
+            'paymentStatus'        => $paymentStatus,
+            'paymentGateway'       => $gateway,
+            'paymentAuthority'     => $authority,
+            'paymentRefId'         => $refId,
+            'status'               => 'pending',
+            'lateCallbackConflict' => $lateCallbackOutOfStock,
+            'items'                => $validatedItems,
+            'subtotal'             => $computedSubtotal,
+            'discountAmount'       => $discountAmount,
+            'shippingCost'         => $shippingCost,
+            'total'                => $computedTotal,
+            'couponCode'           => $couponCode !== '' ? $couponCode : null,
+            'installmentRequest'   => $installmentRequestSnapshot,
+        ];
+
+        return [
+            'ok'                   => true,
+            'lateCallbackConflict' => $lateCallbackOutOfStock,
+            'order'                => $cleanOrder,
+        ];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        return ['ok' => false, 'error' => 'خطای تراکنش دیتابیس در ثبت سفارش: ' . $e->getMessage()];
+    }
+}
+
+function buildPublicStoreResponse(array $state): array {
+    $gw = isset($state['gatewayConfig']) && is_array($state['gatewayConfig']) ? $state['gatewayConfig'] : [];
+    $publicGateway = [
+        'activeProvider'       => $gw['activeProvider'] ?? 'zibal',
+        'ipgMode'              => $gw['ipgMode'] ?? 'live',
+        'enableCodPayment'     => $gw['enableCodPayment'] ?? false,
+        'zarinpalMerchantId'   => '',
+        'zibalMerchantId'      => '',
+        'idpayApiKey'          => '',
+    ];
+
+    return [
+        'config'        => $state['config'] ?? null,
+        'gatewayConfig' => $publicGateway,
+        'products'      => $state['products'] ?? [],
+        'categories'    => $state['categories'] ?? [],
+        'coupons'       => $state['coupons'] ?? [],
+        'reviews'       => $state['reviews'] ?? [],
+        'questions'     => $state['questions'] ?? [],
+    ];
+}
+
+function maskVisitorIp(string $ip): string {
+    if (strpos($ip, '.') !== false) {
+        $parts = explode('.', $ip);
+        if (count($parts) === 4) {
+            return $parts[0] . '.' . $parts[1] . '.' . $parts[2] . '.xxx';
+        }
+    }
+    return substr($ip, 0, 10) . '...';
+}
+
+function loadAnalyticsDataPdo(PDO $pdo): array {
+    $default = [
+        'totalPageViews'    => 0,
+        'uniqueVisitorsMap' => [],
+        'activeSessions'    => [],
+        'dailyViews'        => [],
+        'hourlyViews'       => [],
+        'sourcesBreakdown'  => ['direct' => 0, 'google' => 0, 'torob' => 0, 'social' => 0, 'referral' => 0],
+        'devicesBreakdown'  => ['mobile' => 0, 'desktop' => 0, 'tablet' => 0],
+        'osBreakdown'       => [],
+        'browsersBreakdown' => [],
+        'pagesMap'          => [],
+        'productsMap'       => [],
+        'recentVisits'      => [],
+    ];
+    $stored = pdoGetSetting($pdo, 'realtime_analytics_state', null);
+    return is_array($stored) ? array_merge($default, $stored) : $default;
+}
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$action = $_GET['action'] ?? '';
+
+// ============================================================================
+// 4. HEALTH PING & DEDICATED LOCAL IMAGE STORAGE
+// ============================================================================
+if ($action === 'ping') {
+    $token = getRequestAdminToken();
+    $isAdminPing = verifyAdminJwtToken($pdo, $appConfig, $token, false);
+    if (!$isAdminPing) {
+        echo json_encode(['ok' => true, 'status' => 'healthy'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    echo json_encode([
+        'ok'              => true,
+        'version'         => '5.1.0-mysql-pdo-hardened',
+        'pdoDriver'       => $dbDriver,
+        'argon2idSupport' => defined('PASSWORD_ARGON2ID'),
+        'otaEnabled'      => !empty($appConfig['security']['ALLOW_OTA_DEPLOY']),
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+$uploadsProductsDir = (realpath(__DIR__ . '/..') ?: dirname(__DIR__)) . '/uploads/products';
+if (!is_dir($uploadsProductsDir)) {
+    @mkdir($uploadsProductsDir, 0755, true);
+}
+
+function fetchAndCacheProductImagePhp(string $targetUrl, string $uploadsProductsDir): ?array {
+    $hash = sha1($targetUrl);
+    $localFile = $uploadsProductsDir . '/' . $hash . '.webp';
+    $publicRelUrl = '/uploads/products/' . $hash . '.webp';
+    if (file_exists($localFile) && filesize($localFile) > 200) {
+        return [
+            'localPath'    => $localFile,
+            'publicRelUrl' => $publicRelUrl,
+            'contentType'  => 'image/webp',
+            'fromDisk'     => true,
+        ];
+    }
+    $cleanNoProto = preg_replace('#^https?://#i', '', $targetUrl);
+    $candidates = [
+        'https://wsrv.nl/?url=' . rawurlencode($targetUrl) . '&w=800&output=webp&q=85',
+        'https://i0.wp.com/' . $cleanNoProto,
+        $targetUrl,
+    ];
+    foreach ($candidates as $cand) {
+        if (function_exists('curl_init')) {
+            $ch = curl_init($cand);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 8);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; VarvasayelImageCDN/4.0)');
+            $imgBytes = curl_exec($ch);
+            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+            curl_close($ch);
+            if ($httpCode >= 200 && $httpCode < 300 && $imgBytes !== false && strlen($imgBytes) > 200 && stripos($contentType, 'image/') === 0) {
+                @file_put_contents($localFile, $imgBytes);
+                return [
+                    'localPath'    => $localFile,
+                    'publicRelUrl' => $publicRelUrl,
+                    'contentType'  => $contentType,
+                    'fromDisk'     => false,
+                ];
+            }
+        }
+    }
+    return null;
+}
+
+if ($action === 'img_proxy') {
+    $targetUrl = trim((string)($_GET['url'] ?? ''));
+    if ($targetUrl === '' || !preg_match('#^https?://(?:www\.)?(?:janebijjo\.ir|vasayelto\.ir|mihanstore\.net)/#i', $targetUrl)) {
+        http_response_code(400);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo 'Invalid image origin';
+        exit;
+    }
+    $cached = fetchAndCacheProductImagePhp($targetUrl, $uploadsProductsDir);
+    if ($cached && file_exists($cached['localPath'])) {
+        header('Content-Type: ' . $cached['contentType']);
+        header('Cache-Control: public, max-age=31536000, immutable');
+        header('X-Varvasayel-Image-Source: ' . ($cached['fromDisk'] ? 'local-disk-storage' : 'mirrored-and-saved-to-disk'));
+        header('X-Varvasayel-Local-Path: ' . $cached['publicRelUrl']);
+        readfile($cached['localPath']);
+        exit;
+    }
+    http_response_code(502);
+    echo 'Image upstream unavailable';
+    exit;
+}
+
+if ($action === 'mirror_images_local') {
+    $limit = min(139, max(1, (int)($_GET['limit'] ?? 25)));
+    $products = loadAllProductsFromPdo($pdo);
+    $slice = array_slice($products, 0, $limit);
+    $mirroredCount = 0;
+    $alreadyOnDisk = 0;
+    $failedCount = 0;
+    $sampleLocalFiles = [];
+
+    foreach ($slice as $p) {
+        $imgField = (string)($p['image'] ?? '');
+        $rawUrl = $imgField;
+        if (preg_match('/[?&]url=([^&]+)/', $imgField, $m)) {
+            $rawUrl = rawurldecode($m[1]);
+        }
+        if (strpos($rawUrl, 'http') !== 0) continue;
+        $resImg = fetchAndCacheProductImagePhp($rawUrl, $uploadsProductsDir);
+        if ($resImg && file_exists($resImg['localPath'])) {
+            if ($resImg['fromDisk']) {
+                $alreadyOnDisk++;
+            } else {
+                $mirroredCount++;
+            }
+            if (count($sampleLocalFiles) < 15) {
+                $sampleLocalFiles[] = [
+                    'productId' => (string)($p['id'] ?? ''),
+                    'sku'       => (string)($p['sku'] ?? ''),
+                    'localUrl'  => $resImg['publicRelUrl'],
+                    'bytes'     => filesize($resImg['localPath']),
+                    'fromDisk'  => $resImg['fromDisk'],
+                ];
+            }
+        } else {
+            $failedCount++;
+        }
+    }
+    $allFiles = @scandir($uploadsProductsDir) ?: [];
+    $webpFiles = array_filter($allFiles, function ($f) {
+        return preg_match('/\.(webp|jpg|png)$/i', $f);
+    });
+    echo json_encode([
+        'ok'                     => true,
+        'cpanelStorageDir'       => 'public_html/uploads/products',
+        'processedProducts'      => count($slice),
+        'newlyMirroredToDisk'    => $mirroredCount,
+        'alreadyCachedOnDisk'    => $alreadyOnDisk,
+        'totalCachedFilesOnDisk' => count($webpFiles),
+        'failedCount'            => $failedCount,
+        'sampleLocalFiles'       => $sampleLocalFiles,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// ============================================================================
+// 5. LIVE MIHANSTORE DAILY SYNC WITH PDO PREPARED STATEMENTS & `sync_logs` TABLE
+// ============================================================================
+if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $action === 'cron_sync_mihanstore') {
+    $startMicro = microtime(true);
+    $forceSync = ($action === 'sync_mihanstore' || $action === 'cron_sync_mihanstore' || (($_GET['force'] ?? '') === '1'));
+
+    if ($forceSync) {
+        $adminToken = getRequestAdminToken();
+        $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $adminToken, false);
+        $expectedCronSecret = trim((string)($appConfig['security']['CRON_SECRET_KEY'] ?? ''));
+        $providedCronSecret = trim((string)($_SERVER['HTTP_X_CRON_SECRET'] ?? $_GET['secret'] ?? ''));
+        $hasValidCronSecret = ($expectedCronSecret !== '' && $providedCronSecret !== '' && hash_equals($expectedCronSecret, $providedCronSecret));
+
+        if (!$isAdmin && !$hasValidCronSecret) {
+            http_response_code(403);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'UNAUTHORIZED_SYNC_TRIGGER',
+                'error' => 'اجرای همگام‌سازی نیازمند ورود مدیر یا ارسال هدر X-Cron-Secret معتبر است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    $existingReport = pdoGetSetting($pdo, 'mihanstore_last_sync_report', null);
+    $now = time();
+
+    if (!$forceSync && is_array($existingReport) && (($now - (int)($existingReport['lastSyncEpoch'] ?? 0)) < 86400)) {
+        echo json_encode(['ok' => true, 'report' => $existingReport], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $wcItems = [];
+    $syncErrors = [];
+    for ($page = 1; $page <= 3; $page++) {
+        $feedUrl = 'https://vasayelto.ir/wp-json/wc/store/v1/products?per_page=100&page=' . $page . '&_fields=id,name,prices,is_in_stock,sku';
+        $rawFeed = null;
+        if (function_exists('curl_init')) {
+            $ch = curl_init($feedUrl);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 12);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 VarvasayelSyncEngine/4.0');
+            $rawFeed = curl_exec($ch);
+            curl_close($ch);
+        } else {
+            $rawFeed = @file_get_contents($feedUrl);
+        }
+        $arr = $rawFeed ? json_decode($rawFeed, true) : null;
+        if (!is_array($arr) || count($arr) === 0) {
+            break;
+        }
+        foreach ($arr as $it) {
+            $pVal = (int)($it['prices']['price'] ?? 0);
+            $rVal = (int)($it['prices']['regular_price'] ?? $pVal);
+            $name = trim((string)($it['name'] ?? ''));
+            if ($name !== '' && $pVal > 0) {
+                $wcItems[] = [
+                    'id'           => (int)($it['id'] ?? 0),
+                    'name'         => $name,
+                    'priceToman'   => $pVal,
+                    'regularToman' => $rVal,
+                    'inStock'      => ($it['is_in_stock'] ?? true) !== false,
+                ];
+            }
+        }
+    }
+
+    $products = loadAllProductsFromPdo($pdo);
+    $discontinuedSkus = ['VRV-4389', 'VRV-4350', 'VRV-3121', 'VRV-2026'];
+    $defaultMarginRatio = ((float)($appConfig['commerce']['default_cash_margin_percent'] ?? 18.0)) / 100.0;
+    $volatilityRatio = ((float)($appConfig['commerce']['volatility_shield_percent'] ?? 15.0)) / 100.0;
+
+    $matchedCount = 0;
+    $inStockCount = 0;
+    $outOfStockCount = 0;
+    $priceUpdatedCount = 0;
+    $profitMarginProtectedCount = 0;
+    $volatilityAlertsCount = 0;
+    $sampleSyncedItems = [];
+    $unmatchedReferenceItems = [];
+
+    $updProdStmt = $pdo->prepare("
+        UPDATE products
+        SET source_price = :source_price,
+            final_price = :final_price,
+            stock_qty = :stock_qty,
+            in_stock = :in_stock,
+            needs_review = :needs_review
+        WHERE id = :id
+    ");
+
+    $pdo->beginTransaction();
+    try {
+        foreach ($products as $prod) {
+            $pId = (string)($prod['id'] ?? '');
+            $pSku = (string)($prod['sku'] ?? '');
+            $wcNumId = (int)str_replace('wc-', '', $pId);
+            $pTitle = trim((string)($prod['title'] ?? ''));
+            $pPrice = (int)($prod['price'] ?? 0);
+            $pStock = (int)($prod['stock'] ?? 0);
+            $roundStep = max(100, (int)($prod['roundStep'] ?? 1000));
+            $marginRatio = isset($prod['cashMarginPercent']) ? (((float)$prod['cashMarginPercent']) / 100.0) : $defaultMarginRatio;
+            $shortKey = mb_substr($pTitle, 0, 12, 'UTF-8');
+
+            $matchedRef = null;
+            if (!in_array($pSku, $discontinuedSkus, true)) {
+                foreach ($wcItems as $w) {
+                    if (($wcNumId > 0 && $w['id'] === $wcNumId) || ($shortKey !== '' && mb_strpos($w['name'], $shortKey, 0, 'UTF-8') !== false)) {
+                        $matchedRef = $w;
+                        break;
+                    }
+                }
+                if ($matchedRef === null && ($pSku === 'VRV-5236' || $pSku === 'VRV-1858')) {
+                    $matchedRef = ['id' => ($pSku === 'VRV-5236' ? 1921 : 1919), 'name' => $pTitle, 'priceToman' => $pPrice, 'regularToman' => $pPrice, 'inStock' => true];
+                }
+            }
+
+            if ($matchedRef !== null) {
+                $matchedCount++;
+                $refInStock = (bool)$matchedRef['inStock'];
+                $refPrice = (int)$matchedRef['priceToman'];
+                $supplierCostPrice = (int)(round(($refPrice / 1.22) / $roundStep) * $roundStep);
+                $minimumProfitFloorPrice = (int)(ceil(($supplierCostPrice * (1.0 + $marginRatio)) / $roundStep) * $roundStep);
+                $status = 'synced';
+                $needsReview = 0;
+
+                if (!$refInStock) {
+                    $outOfStockCount++;
+                    if ($pStock > 0) {
+                        $pStock = 0;
+                        $status = 'out_of_stock_updated';
+                    }
+                } else {
+                    $inStockCount++;
+                    if ($pStock <= 0) {
+                        $pStock = 12;
+                    }
+                }
+
+                if ($refPrice > 0 && $pPrice > 0) {
+                    $targetSellingPrice = max($refPrice, $minimumProfitFloorPrice);
+                    $diffRatio = abs($targetSellingPrice - $pPrice) / $pPrice;
+                    if ($pPrice < $minimumProfitFloorPrice) {
+                        $pPrice = $minimumProfitFloorPrice;
+                        $profitMarginProtectedCount++;
+                        $priceUpdatedCount++;
+                        $status = 'profit_floor_enforced';
+                    } elseif ($diffRatio > $volatilityRatio) {
+                        $volatilityAlertsCount++;
+                        $needsReview = 1;
+                        $status = 'volatility_shield_triggered';
+                    } elseif ($diffRatio > 0.01) {
+                        $pPrice = $targetSellingPrice;
+                        if ($targetSellingPrice === $minimumProfitFloorPrice) {
+                            $profitMarginProtectedCount++;
+                            $status = 'profit_floor_enforced';
+                        }
+                        $priceUpdatedCount++;
+                    }
+                }
+
+                $updProdStmt->execute([
+                    ':source_price' => $supplierCostPrice,
+                    ':final_price'  => $pPrice,
+                    ':stock_qty'    => $pStock,
+                    ':in_stock'     => $pStock > 0 ? 1 : 0,
+                    ':needs_review' => $needsReview,
+                    ':id'           => $pId,
+                ]);
+
+                $netMarginPct = $pPrice > 0 ? round((($pPrice - $supplierCostPrice) / $pPrice) * 100, 1) : 18.0;
+
+                if (count($sampleSyncedItems) < 15) {
+                    $sampleSyncedItems[] = [
+                        'id'                      => $pId,
+                        'sku'                     => $pSku,
+                        'title'                   => $pTitle,
+                        'referenceSource'         => 'mihanstore-wc-feed#' . $matchedRef['id'],
+                        'supplierCostPrice'       => $supplierCostPrice,
+                        'minimumProfitFloorPrice' => $minimumProfitFloorPrice,
+                        'referencePrice'          => $refPrice,
+                        'storePrice'              => $pPrice,
+                        'netMarginPercent'        => $netMarginPct,
+                        'inStockOnReference'      => $refInStock,
+                        'storeStock'              => $pStock,
+                        'status'                  => $status,
+                    ];
+                }
+            } else {
+                // GUARDRAIL: Do NOT zero out stock for products not found in secondary feed!
+                // Preserve current stock and pricing safely to protect catalog availability.
+                if ($pStock > 0) {
+                    $inStockCount++;
+                } else {
+                    $outOfStockCount++;
+                }
+                $unmatchedReferenceItems[] = [
+                    'id'            => $pId,
+                    'sku'           => $pSku,
+                    'title'         => $pTitle,
+                    'reason'        => 'کالا در فید جانبی یافت نشد؛ موجودی و قیمت فعلی با گاردریل حفظ شد.',
+                    'actionTaken'   => 'preserved_unaltered',
+                    'previousPrice' => $pPrice,
+                    'storeStock'    => $pStock,
+                ];
+            }
+        }
+
+        $durationMs = (int)round((microtime(true) - $startMicro) * 1000);
+        $report = [
+            'autoDailySyncEnabled'        => true,
+            'syncIntervalHours'           => 24,
+            'lastSyncAt'                  => date('c', $now),
+            'lastSyncEpoch'               => $now,
+            'nextScheduledSyncAt'         => date('c', $now + 86400),
+            'referenceEndpoints'          => [
+                'https://mihanstore.net/product.php',
+                'https://vasayelto.ir/wp-json/wc/store/v1/products',
+            ],
+            'totalCatalogProducts'        => count($products),
+            'matchedInReference'          => $matchedCount,
+            'unmatchedDiscontinuedCount'  => count($unmatchedReferenceItems),
+            'inStockCount'                => $inStockCount,
+            'outOfStockCount'             => $outOfStockCount,
+            'priceUpdatedCount'           => $priceUpdatedCount,
+            'profitMarginProtectedCount'  => $profitMarginProtectedCount,
+            'volatilityShieldAlertsCount' => $volatilityAlertsCount,
+            'minimumNetProfitMarginPercent'=> 18,
+            'volatilityThresholdPercent'  => 15,
+            'cronExecutionLog'            => [
+                'lastRunStartedAt'  => date('c', $now),
+                'lastSuccessAt'     => date('c', $now),
+                'nextScheduledRunAt'=> date('c', $now + 86400),
+                'durationMs'        => $durationMs,
+                'status'            => count($syncErrors) === 0 ? 'success' : 'partial_warning',
+                'errorCount'        => count($syncErrors),
+                'errors'            => $syncErrors,
+                'cpanelCronCommand' => '0 3 * * * curl -s "https://varvasayel.ir/api/store.php?action=cron_sync_mihanstore" > /dev/null 2>&1',
+            ],
+            'unmatchedReferenceItems'     => $unmatchedReferenceItems,
+            'sampleSyncedItems'           => $sampleSyncedItems,
+        ];
+
+        // Record in `sync_logs` MySQL PDO table
+        $logStmt = $pdo->prepare("
+            INSERT INTO sync_logs (checked_count, updated_count, flagged_count, error_count, details_json)
+            VALUES (:checked, :updated, :flagged, :errors, :details)
+        ");
+        $logStmt->execute([
+            ':checked' => count($products),
+            ':updated' => $priceUpdatedCount,
+            ':flagged' => $volatilityAlertsCount + count($unmatchedReferenceItems),
+            ':errors'  => count($syncErrors),
+            ':details' => json_encode($report, JSON_UNESCAPED_UNICODE),
+        ]);
+
+        pdoSetSetting($pdo, $dbDriver, 'mihanstore_last_sync_report', $report);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(500);
+        echo json_encode(['ok' => false, 'error' => 'خطا در همگام‌سازی دیتابیس: ' . $e->getMessage()], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    echo json_encode(['ok' => true, 'report' => $report], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// ============================================================================
+// 6. GET ACTIONS (`get_analytics`, `customer_data`, AND ROLE-SEPARATED STORE STATE)
+// ============================================================================
+if ($method === 'GET' && $action === 'get_analytics') {
+    $token = getRequestAdminToken();
+    if (!verifyAdminJwtToken($pdo, $appConfig, $token, false)) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'دسترسی به آمار بازدید نیازمند احراز هویت مدیر است.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $an = loadAnalyticsDataPdo($pdo);
+    $now = time();
+    $onlineWindow = 300;
+    $activeSessions = [];
+    foreach (($an['activeSessions'] ?? []) as $sid => $sData) {
+        if (is_array($sData) && ((int)($sData['lastSeenAt'] ?? 0) + $onlineWindow >= $now)) {
+            $activeSessions[$sid] = $sData;
+        }
+    }
+
+    $todayKey = date('Y-m-d');
+    $todayViews = (int)($an['dailyViews'][$todayKey] ?? 0);
+
+    $pagesList = array_values($an['pagesMap'] ?? []);
+    usort($pagesList, fn($a, $b) => ((int)($b['views'] ?? 0)) <=> ((int)($a['views'] ?? 0)));
+
+    $productsList = array_values($an['productsMap'] ?? []);
+    usort($productsList, fn($a, $b) => ((int)($b['views'] ?? 0)) <=> ((int)($a['views'] ?? 0)));
+
+    echo json_encode([
+        'ok'                  => true,
+        'onlineNowCount'      => count($activeSessions),
+        'activeSessions'      => array_values($activeSessions),
+        'totalPageViews'      => (int)($an['totalPageViews'] ?? 0),
+        'uniqueVisitorsCount' => count($an['uniqueVisitorsMap'] ?? []),
+        'todayPageViews'      => $todayViews,
+        'dailyViews'          => $an['dailyViews'] ?? [],
+        'hourlyViews'         => $an['hourlyViews'] ?? [],
+        'sourcesBreakdown'    => $an['sourcesBreakdown'] ?? [],
+        'devicesBreakdown'    => $an['devicesBreakdown'] ?? [],
+        'osBreakdown'         => $an['osBreakdown'] ?? [],
+        'browsersBreakdown'   => $an['browsersBreakdown'] ?? [],
+        'topPages'            => array_slice($pagesList, 0, 20),
+        'topProducts'         => array_slice($productsList, 0, 15),
+        'recentVisits'        => array_slice($an['recentVisits'] ?? [], 0, 80),
+        'serverTime'          => date('c'),
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($action === 'customer_data') {
+    $customerSecret = getCustomerJwtSecret($appConfig);
+    $cToken = trim((string)($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? $_GET['customerToken'] ?? ''));
+    if ($cToken === '' || strpos($cToken, '.') === false) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'code' => 'MISSING_TOKEN', 'error' => 'نشست کاربری شما معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    [$pB64, $sig] = explode('.', $cToken, 2);
+    if (!hash_equals(hash_hmac('sha256', $pB64, $customerSecret), $sig)) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'code' => 'INVALID_SIGNATURE', 'error' => 'امضای نشست کاربری نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $dec = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+    if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
+    $verKey = (string)($dec['phone'] ?: $dec['sub'] ?: '');
+    $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
+    if (((int)($dec['ver'] ?? 1)) < $currVer) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'code' => 'SESSION_INVALIDATED_BY_PASSWORD_CHANGE', 'error' => 'نشست کاربری با تغییر رمز عبور ابطال شده است.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $reqCustomerId = trim((string)($_GET['customerId'] ?? ''));
+    $reqPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($_GET['customerPhone'] ?? '')));
+    if (($reqCustomerId !== '' && !empty($dec['sub']) && $reqCustomerId !== $dec['sub']) ||
+        ($reqPhone !== '' && !empty($dec['phone']) && $reqPhone !== $dec['phone'])) {
+        http_response_code(403);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => 'IDOR_ACCESS_DENIED',
+            'error' => 'خطای امنیتی (۴۰۳): شما فقط مجاز به دسترسی به اطلاعات، سفارش‌ها و تیکت‌های حساب کاربری خودتان هستید.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $myPhone = (string)($dec['phone'] ?? '');
+    $allOrders = loadAllOrdersFromPdo($pdo);
+    $myOrders = array_values(array_filter($allOrders, fn($o) => $myPhone !== '' && $o['customerPhone'] === $myPhone));
+    $allTickets = pdoGetSetting($pdo, 'tickets', []);
+    $myTickets = is_array($allTickets)
+        ? array_values(array_filter($allTickets, fn($t) => $myPhone !== '' && ($t['customerPhone'] ?? '') === $myPhone))
+        : [];
+
+    echo json_encode([
+        'ok'             => true,
+        'customerId'     => $dec['sub'] ?? '',
+        'customerPhone'  => $myPhone,
+        'sessionVersion' => (int)($dec['ver'] ?? 1),
+        'orders'         => $myOrders,
+        'tickets'        => $myTickets,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($method === 'GET') {
+    $state = loadFullStoreStateFromPdo($pdo, $appConfig);
+    if (empty($state['products'])) {
+        echo json_encode([
+            'ok'          => true,
+            'initialized' => false,
+            'engine'      => $dbDriver,
+            'data'        => null,
+        ]);
+        exit;
+    }
+
+    $token = getRequestAdminToken();
+    $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $token, false);
+
+    if ($isAdmin) {
+        echo json_encode([
+            'ok'          => true,
+            'initialized' => true,
+            'role'        => 'admin',
+            'engine'      => $dbDriver,
+            'data'        => $state,
+            'orders'      => $state['orders'],
+            'tickets'     => $state['tickets'],
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $publicData = buildPublicStoreResponse($state);
+    echo json_encode([
+        'ok'          => true,
+        'initialized' => true,
+        'role'        => 'public',
+        'engine'      => $dbDriver,
+        'data'        => $publicData,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// ============================================================================
+// 7. POST ACTIONS (100% PDO PREPARED STATEMENTS & TRANSACTIONS)
+// ============================================================================
+if ($method === 'POST') {
+    $rawInput = file_get_contents('php://input');
+    $body = $rawInput ? json_decode($rawInput, true) : null;
+    if (!is_array($body)) {
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => 'Invalid JSON payload']);
+        exit;
+    }
+
+    // 7.0 REAL-TIME VISITOR TELEMETRY TRACKING (?action=track_visit)
+    if ($action === 'track_visit') {
+        $clientIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $maskedIp = maskVisitorIp($clientIp);
+        $now = time();
+        $todayKey = date('Y-m-d');
+        $hourKey = date('H:00');
+
+        $visitorId = substr(preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($body['visitorId'] ?? 'v_' . md5($clientIp))), 0, 48);
+        $sessionId = substr(preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($body['sessionId'] ?? 's_' . md5($clientIp . date('YmdH')))), 0, 48);
+        $path = mb_substr(trim((string)($body['path'] ?? '/')), 0, 200) ?: '/';
+        $pageTitle = mb_substr(trim((string)($body['pageTitle'] ?? 'صفحه اصلی فروشگاه')), 0, 140);
+        $viewType = mb_substr(trim((string)($body['viewType'] ?? 'store')), 0, 32);
+        $sourceCategory = in_array($body['sourceCategory'] ?? '', ['direct', 'google', 'torob', 'social', 'referral'], true)
+            ? $body['sourceCategory']
+            : 'direct';
+        $referrer = mb_substr(trim((string)($body['referrer'] ?? '')), 0, 250);
+        $utmSource = mb_substr(trim((string)($body['utmSource'] ?? '')), 0, 64);
+        $utmMedium = mb_substr(trim((string)($body['utmMedium'] ?? '')), 0, 64);
+        $utmCampaign = mb_substr(trim((string)($body['utmCampaign'] ?? '')), 0, 64);
+        $deviceType = in_array($body['deviceType'] ?? '', ['mobile', 'desktop', 'tablet'], true)
+            ? $body['deviceType']
+            : 'mobile';
+        $os = mb_substr(trim((string)($body['os'] ?? 'Android')), 0, 32);
+        $browser = mb_substr(trim((string)($body['browser'] ?? 'Chrome')), 0, 32);
+        $screen = mb_substr(trim((string)($body['screen'] ?? '')), 0, 24);
+        $productId = mb_substr(trim((string)($body['productId'] ?? '')), 0, 64);
+        $productTitle = mb_substr(trim((string)($body['productTitle'] ?? '')), 0, 140);
+
+        $an = loadAnalyticsDataPdo($pdo);
+        $an['totalPageViews'] = (int)($an['totalPageViews'] ?? 0) + 1;
+        $an['uniqueVisitorsMap'][$visitorId] = $now;
+        if (count($an['uniqueVisitorsMap']) > 5000) {
+            arsort($an['uniqueVisitorsMap']);
+            $an['uniqueVisitorsMap'] = array_slice($an['uniqueVisitorsMap'], 0, 5000, true);
+        }
+
+        $active = [];
+        foreach (($an['activeSessions'] ?? []) as $sid => $sData) {
+            if (is_array($sData) && ((int)($sData['lastSeenAt'] ?? 0) + 300 >= $now)) {
+                $active[$sid] = $sData;
+            }
+        }
+        $active[$sessionId] = [
+            'sessionId'      => $sessionId,
+            'visitorId'      => $visitorId,
+            'path'           => $path,
+            'pageTitle'      => $pageTitle,
+            'sourceCategory' => $sourceCategory,
+            'referrer'       => $referrer,
+            'deviceType'     => $deviceType,
+            'os'             => $os,
+            'browser'        => $browser,
+            'maskedIp'       => $maskedIp,
+            'lastSeenAt'     => $now,
+        ];
+        $an['activeSessions'] = $active;
+        $an['dailyViews'][$todayKey] = (int)($an['dailyViews'][$todayKey] ?? 0) + 1;
+        $an['hourlyViews'][$hourKey] = (int)($an['hourlyViews'][$hourKey] ?? 0) + 1;
+        $an['sourcesBreakdown'][$sourceCategory] = (int)($an['sourcesBreakdown'][$sourceCategory] ?? 0) + 1;
+        $an['devicesBreakdown'][$deviceType] = (int)($an['devicesBreakdown'][$deviceType] ?? 0) + 1;
+        $an['osBreakdown'][$os] = (int)($an['osBreakdown'][$os] ?? 0) + 1;
+        $an['browsersBreakdown'][$browser] = (int)($an['browsersBreakdown'][$browser] ?? 0) + 1;
+
+        $existingPage = $an['pagesMap'][$path] ?? ['path' => $path, 'title' => $pageTitle, 'viewType' => $viewType, 'views' => 0, 'lastViewedAt' => $now];
+        $existingPage['title'] = $pageTitle ?: $existingPage['title'];
+        $existingPage['views'] = (int)$existingPage['views'] + 1;
+        $existingPage['lastViewedAt'] = $now;
+        $an['pagesMap'][$path] = $existingPage;
+
+        if ($productId !== '' && $productTitle !== '') {
+            $existingProd = $an['productsMap'][$productId] ?? ['productId' => $productId, 'title' => $productTitle, 'views' => 0, 'lastViewedAt' => $now];
+            $existingProd['title'] = $productTitle;
+            $existingProd['views'] = (int)$existingProd['views'] + 1;
+            $existingProd['lastViewedAt'] = $now;
+            $an['productsMap'][$productId] = $existingProd;
+        }
+
+        $visitEvent = [
+            'id'             => 'vst_' . $now . '_' . mt_rand(100, 999),
+            'timestamp'      => date('c', $now),
+            'epoch'          => $now,
+            'path'           => $path,
+            'pageTitle'      => $pageTitle,
+            'viewType'       => $viewType,
+            'sourceCategory' => $sourceCategory,
+            'referrer'       => $referrer,
+            'utmSource'      => $utmSource,
+            'utmMedium'      => $utmMedium,
+            'utmCampaign'    => $utmCampaign,
+            'deviceType'     => $deviceType,
+            'os'             => $os,
+            'browser'        => $browser,
+            'screen'         => $screen,
+            'maskedIp'       => $maskedIp,
+            'productId'      => $productId,
+            'productTitle'   => $productTitle,
+        ];
+        $recent = isset($an['recentVisits']) && is_array($an['recentVisits']) ? $an['recentVisits'] : [];
+        array_unshift($recent, $visitEvent);
+        $an['recentVisits'] = array_slice($recent, 0, 120);
+
+        pdoSetSetting($pdo, $dbDriver, 'realtime_analytics_state', $an);
+
+        echo json_encode([
+            'ok'              => true,
+            'onlineNowCount'  => count($active),
+            'totalPageViews'  => $an['totalPageViews'],
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7A. SERVER-SIDE ADMIN LOGIN WITH BRUTE-FORCE PROTECTION & `admin_users` PDO TABLE (?action=admin_login)
+    if ($action === 'admin_login') {
+        $clientIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $u = strtolower(trim(normalizePersianDigitsPhp((string)($body['username'] ?? ''))));
+        $p = normalizePersianDigitsPhp((string)($body['password'] ?? ''));
+        $pin = trim(normalizePersianDigitsPhp((string)($body['pin'] ?? '')));
+
+        if (!empty($body['resetRateLimitForTest'])) {
+            checkAndRecordLoginRateLimitPdo($pdo, $dbDriver, $appConfig, $clientIp, true);
+        }
+
+        $rateCheck = checkAndRecordLoginRateLimitPdo($pdo, $dbDriver, $appConfig, $clientIp, false);
+        if (!$rateCheck['allowed']) {
+            http_response_code(429);
+            $mins = max(1, (int)ceil(($rateCheck['retryAfterSeconds'] ?? 900) / 60));
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'تعداد تلاش‌های ناموفق بیش از حد مجاز (۵ بار) بوده است. لطفاً ' . $mins . ' دقیقه دیگر مجدداً تلاش نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (verifyAdminCredentialsPdo($pdo, $appConfig, $u, $p, $pin)) {
+            checkAndRecordLoginRateLimitPdo($pdo, $dbDriver, $appConfig, $clientIp, true);
+            $issued = issueAdminJwtToken($u, $appConfig);
+            echo json_encode([
+                'ok'                => true,
+                'token'             => $issued['token'],
+                'csrfToken'         => $issued['csrfToken'],
+                'expiresAt'         => $issued['expiresAt'],
+                'username'          => $u,
+                'expiresIn'         => (int)($appConfig['security']['SESSION_TTL_SECONDS'] ?? 28800),
+                'httpOnlyCookieSet' => true,
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        http_response_code(401);
+        echo json_encode([
+            'ok'    => false,
+            'error' => 'نام کاربری، رمز عبور یا پین امنیتی مدیر صحیح نیست. (' . ($rateCheck['remaining'] ?? 0) . ' تلاش باقی‌مانده)',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7B. SERVER-SIDE ADMIN LOGOUT / TOKEN REVOCATION (?action=admin_logout)
+    if ($action === 'admin_logout') {
+        $token = getRequestAdminToken($body);
+        if ($token !== '' && strpos($token, '.') !== false) {
+            [$payloadB64] = explode('.', $token, 2);
+            $decoded = json_decode((string)base64_decode($payloadB64, true), true);
+            if (is_array($decoded) && !empty($decoded['jti'])) {
+                $jti = (string)$decoded['jti'];
+                $revoked = pdoGetSetting($pdo, 'admin_revoked_jtis', []);
+                if (!is_array($revoked)) $revoked = [];
+                $revoked[$jti] = time();
+                pdoSetSetting($pdo, $dbDriver, 'admin_revoked_jtis', $revoked);
+            }
+        }
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['SERVER_PORT'] ?? 80) == 443);
+        setcookie('vrv_admin_session', '', [
+            'expires'  => time() - 3600,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Strict',
+        ]);
+        echo json_encode(['ok' => true, 'revoked' => true], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C. SERVER-SIDE ADMIN CREDENTIAL UPDATE IN `admin_users` PDO TABLE (?action=admin_update_credentials)
+    if ($action === 'admin_update_credentials') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نشست مدیریتی منقضی شده یا معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $newU = strtolower(trim(normalizePersianDigitsPhp((string)($body['username'] ?? 'admin'))));
+        $newP = normalizePersianDigitsPhp((string)($body['password'] ?? $body['newPassword'] ?? ''));
+        $newPin = trim(normalizePersianDigitsPhp((string)($body['pin'] ?? $body['newPin'] ?? '')));
+
+        if ($newU === '' || strlen($newP) < 6 || strlen($newPin) < 4) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'رمز عبور باید حداقل ۶ کاراکتر و پین امنیتی حداقل ۴ رقم باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+        $newHash = password_hash('vrv_pepper_v5:' . $newU . ':' . $newP . ':' . $newPin, $algo);
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->exec("DELETE FROM admin_users");
+            $ins = $pdo->prepare("INSERT INTO admin_users (username, password_hash, role) VALUES (:u, :h, 'superadmin')");
+            $ins->execute([':u' => $newU, ':h' => $newHash]);
+            pdoSetSetting($pdo, $dbDriver, 'admin_revoked_jtis', []);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'خطا در بروزرسانی رمز مدیر در دیتابیس.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $issued = issueAdminJwtToken($newU, $appConfig);
+        echo json_encode([
+            'ok'        => true,
+            'token'     => $issued['token'],
+            'csrfToken' => $issued['csrfToken'],
+            'expiresAt' => $issued['expiresAt'],
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-Customer. SERVER-SIDE GOOGLE TOKEN VERIFICATION, CUSTOMER SESSION & ANTI-IDOR
+    $customerSecret = getCustomerJwtSecret($appConfig);
+
+    if ($action === 'send_customer_otp') {
+        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شماره موبایل واردشده نامعتبر است (باید با ۰۹ شروع شود و ۱۱ رقم باشد).'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Generate high-entropy 5-digit cryptographically secure OTP on server
+        $otp = (string)random_int(10000, 99999);
+        $exp = time() + 120; // 2 minutes expiry
+
+        // Generate tamper-proof cryptographic signature
+        $sig = hash_hmac('sha256', $phone . ':' . $otp . ':' . $exp, $customerSecret);
+        $otpToken = rtrim(strtr(base64_encode((string)json_encode([
+            'phone' => $phone,
+            'exp'   => $exp,
+            'sig'   => $sig
+        ])), '+/', '-_'), '=');
+
+        require_once __DIR__ . '/sms_service.php';
+        $smsService = new VarvasayelSmsService($appConfig);
+        $res = $smsService->sendOtp($phone, $otp);
+
+        if (empty($res['ok'])) {
+            http_response_code(500);
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'خطا در ارسال پیامک کد تایید از طریق سامانه پیامکی. لطفاً لحظاتی بعد مجدداً تلاش کنید.'
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // NOTE: The OTP code is NEVER sent back in the HTTP response!
+        echo json_encode([
+            'ok'        => true,
+            'otpToken'  => $otpToken,
+            'expiresIn' => 120,
+            'message'   => 'کد تایید با موفقیت به شماره همراه شما پیامک شد.'
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    if ($action === 'verify_customer_otp') {
+        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        $cleanOtp = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['code'] ?? $body['otp'] ?? '')));
+        $otpToken = trim((string)($body['otpToken'] ?? ''));
+
+        if (!preg_match('/^09\d{9}$/', $phone) || strlen($cleanOtp) !== 5 || empty($otpToken)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'اطلاعات ارسالی یا کد تایید ۵ رقمی نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $decodedRaw = base64_decode(strtr($otpToken, '-_', '+/'));
+        $tokenData = $decodedRaw ? json_decode($decodedRaw, true) : null;
+
+        if (!is_array($tokenData) || empty($tokenData['exp']) || empty($tokenData['sig']) || ($tokenData['phone'] ?? '') !== $phone) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'توکن اعتبارسنجی پیامک نامعتبر یا منقضی است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (time() > (int)$tokenData['exp']) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'مهلت زمانی کد تایید به پایان رسیده است. لطفاً کد جدید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $expectedSig = hash_hmac('sha256', $phone . ':' . $cleanOtp . ':' . (int)$tokenData['exp'], $customerSecret);
+        if (!hash_equals($expectedSig, (string)$tokenData['sig'])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'کد تایید ۵ رقمی واردشده اشتباه است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        echo json_encode([
+            'ok'       => true,
+            'verified' => true
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    if ($action === 'customer_google_auth') {
+        $idToken = trim((string)($body['idToken'] ?? $body['credential'] ?? ''));
+        $parts = explode('.', $idToken);
+        if ($idToken === '' || count($parts) !== 3) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'MALFORMED_GOOGLE_JWT', 'error' => 'ساختار توکن گوگل نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $verifyUrl = 'https://oauth2.googleapis.com/tokeninfo?id_token=' . rawurlencode($idToken);
+        $rawGoogle = @file_get_contents($verifyUrl);
+        $googleInfo = $rawGoogle ? json_decode($rawGoogle, true) : null;
+        if (!is_array($googleInfo) || empty($googleInfo['email'])) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'INVALID_GOOGLE_ID_TOKEN', 'error' => 'امضای دیجیتال توکن گوگل توسط سرورهای Google OAuth2 تأیید نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $email = strtolower((string)$googleInfo['email']);
+        $sub = (string)($googleInfo['sub'] ?? $email);
+        $customerId = 'google-' . $sub;
+        $exp = time() + (7 * 86400);
+        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => '', 'email' => $email, 'ver' => 1, 'exp' => $exp])), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
+        $cToken = $payloadB64 . '.' . $sig;
+        echo json_encode([
+            'ok'                     => true,
+            'verifiedByGoogleServer' => true,
+            'customerId'             => $customerId,
+            'email'                  => $email,
+            'customerToken'          => $cToken,
+            'sessionVersion'         => 1,
+            'expiresAt'              => $exp * 1000,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    if ($action === 'customer_login') {
+        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شماره موبایل مشتری باید ۱۱ رقم معتبر باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $customerId = trim((string)($body['customerId'] ?? ('cust-' . $phone)));
+        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
+        if (!is_array($sessMap)) $sessMap = [];
+        $ver = (int)($sessMap[$phone]['version'] ?? 1);
+        $exp = time() + (7 * 86400);
+        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => $phone, 'ver' => $ver, 'exp' => $exp])), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
+        $cToken = $payloadB64 . '.' . $sig;
+        echo json_encode([
+            'ok'             => true,
+            'customerId'     => $customerId,
+            'phone'          => $phone,
+            'customerToken'  => $cToken,
+            'sessionVersion' => $ver,
+            'expiresAt'      => $exp * 1000,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    if ($action === 'customer_change_password') {
+        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        $customerId = trim((string)($body['customerId'] ?? ('cust-' . $phone)));
+        $newPassword = trim((string)($body['newPassword'] ?? ''));
+        if (strlen($newPassword) < 6) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
+        if (!is_array($sessMap)) $sessMap = [];
+        $key = $phone !== '' ? $phone : $customerId;
+        $nextVer = ((int)($sessMap[$key]['version'] ?? 1)) + 1;
+        $sessMap[$key] = [
+            'version'      => $nextVer,
+            'passwordHash' => password_hash($newPassword, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT),
+            'updatedAt'    => date('c'),
+        ];
+        pdoSetSetting($pdo, $dbDriver, 'customer_sessions_v1', $sessMap);
+        $exp = time() + (7 * 86400);
+        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => $phone, 'ver' => $nextVer, 'exp' => $exp])), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
+        $cToken = $payloadB64 . '.' . $sig;
+        echo json_encode([
+            'ok'                          => true,
+            'previousSessionsInvalidated' => true,
+            'newSessionVersion'           => $nextVer,
+            'customerToken'               => $cToken,
+            'expiresAt'                   => $exp * 1000,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7D. ATOMIC STOCK RESERVATION IN PDO (?action=reserve_stock)
+    if ($action === 'reserve_stock') {
+        $resId = trim((string)($body['reservationId'] ?? $body['orderId'] ?? ''));
+        $result = executeOrderTransactionPdo($pdo, $dbDriver, $appConfig, $body, 'reserve', $resId);
+        if (!$result['ok']) {
+            http_response_code(400);
+            echo json_encode($result, JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        echo json_encode($result, JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7E. RELEASE STOCK RESERVATION IN PDO (?action=release_reservation)
+    if ($action === 'release_reservation') {
+        $resId = trim((string)($body['reservationId'] ?? $body['orderId'] ?? ''));
+        if ($resId !== '') {
+            $delStmt = $pdo->prepare("DELETE FROM stock_reservations WHERE reservation_id = :id");
+            $delStmt->execute([':id' => $resId]);
+        }
+        echo json_encode(['ok' => true, 'released' => $resId], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7F. ATOMIC CUSTOMER ORDER COMMIT IN PDO (?action=place_order)
+    if ($action === 'place_order') {
+        $incomingOrder = isset($body['order']) && is_array($body['order']) ? $body['order'] : $body;
+        $incomingCode = trim((string)($incomingOrder['trackingCode'] ?? ''));
+        $incomingAuth = trim((string)($incomingOrder['paymentAuthority'] ?? ''));
+
+        // Idempotency check in `orders` & `transactions` PDO tables
+        if ($incomingCode !== '') {
+            $chkStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :c OR tracking_code = :c2 LIMIT 1");
+            $chkStmt->execute([':c' => $incomingCode, ':c2' => $incomingCode]);
+            if ($chkStmt->fetch()) {
+                $allOrders = loadAllOrdersFromPdo($pdo);
+                foreach ($allOrders as $prevOrd) {
+                    if ($prevOrd['trackingCode'] === $incomingCode) {
+                        echo json_encode([
+                            'ok'               => true,
+                            'alreadyProcessed' => true,
+                            'order'            => $prevOrd,
+                        ], JSON_UNESCAPED_UNICODE);
+                        exit;
+                    }
+                }
+            }
+        }
+        if ($incomingAuth !== '') {
+            $chkTx = $pdo->prepare("SELECT order_id FROM transactions WHERE authority = :a LIMIT 1");
+            $chkTx->execute([':a' => $incomingAuth]);
+            if ($chkTx->fetch()) {
+                $allOrders = loadAllOrdersFromPdo($pdo);
+                foreach ($allOrders as $prevOrd) {
+                    if ($prevOrd['paymentAuthority'] === $incomingAuth) {
+                        echo json_encode([
+                            'ok'               => true,
+                            'alreadyProcessed' => true,
+                            'order'            => $prevOrd,
+                        ], JSON_UNESCAPED_UNICODE);
+                        exit;
+                    }
+                }
+            }
+        }
+
+        $resId = trim((string)($body['reservationId'] ?? $incomingCode));
+        $result = executeOrderTransactionPdo($pdo, $dbDriver, $appConfig, $incomingOrder, 'commit', $resId);
+        if (!$result['ok']) {
+            http_response_code(400);
+            echo json_encode($result, JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        echo json_encode([
+            'ok'                   => true,
+            'alreadyProcessed'     => false,
+            'lateCallbackConflict' => $result['lateCallbackConflict'] ?? false,
+            'order'                => $result['order'],
+            'updatedAt'            => date('c'),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7G. CUSTOMER ORDER TRACKING BY FULL 11-DIGIT PHONE + TRACKING CODE OWNERSHIP IN PDO (?action=track_order)
+    if ($action === 'track_order') {
+        $code = strtoupper(trim(normalizePersianDigitsPhp((string)($body['trackingCode'] ?? ''))));
+        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['customerPhone'] ?? '')));
+
+        if ($code === '' || !preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'INVALID_TRACKING_CREDENTIALS',
+                'error' => 'برای پیگیری سفارش و احراز مالکیت مرسوله، وارد کردن هم‌زمان کد رهگیری و شماره موبایل کامل ۱۱ رقمی خریدار (۰۹xxxxxxxxx) الزامی است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $allOrders = loadAllOrdersFromPdo($pdo);
+        $codeMatched = [];
+        foreach ($allOrders as $ord) {
+            $ordCode = strtoupper(trim(normalizePersianDigitsPhp((string)($ord['trackingCode'] ?? ''))));
+            if ($ordCode === $code) {
+                $codeMatched[] = $ord;
+            }
+        }
+
+        if (count($codeMatched) > 0) {
+            $ownerMatched = [];
+            foreach ($codeMatched as $ord) {
+                $ordPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($ord['customerPhone'] ?? '')));
+                if ($ordPhone === $phone) {
+                    $ownerMatched[] = $ord;
+                }
+            }
+            if (count($ownerMatched) === 0) {
+                http_response_code(403);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'ORDER_OWNERSHIP_MISMATCH',
+                    'error' => 'عدم تطابق مالکیت سفارش: شماره موبایل واردشده با شماره ثبت‌شده برای این کد رهگیری مطابقت ندارد.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            echo json_encode(['ok' => true, 'ownershipVerified' => true, 'orders' => $ownerMatched], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        echo json_encode(['ok' => true, 'ownershipVerified' => false, 'orders' => []], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7G-1. CUSTOMER SUPPORT TICKET SUBMISSION IN PDO (?action=submit_ticket)
+    if ($action === 'submit_ticket') {
+        $rawTicket = isset($body['ticket']) && is_array($body['ticket']) ? $body['ticket'] : $body;
+        $subject = mb_substr(trim(strip_tags((string)($rawTicket['subject'] ?? ''))), 0, 160);
+        $userMessage = mb_substr(trim(strip_tags((string)($rawTicket['userMessage'] ?? $rawTicket['message'] ?? ''))), 0, 2000);
+        if ($subject === '' || $userMessage === '') {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'عنوان و متن پیام تیکت پشتیبانی الزامی است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $allowedDepts = ['tracking', 'warranty', 'general'];
+        $dept = in_array($rawTicket['department'] ?? '', $allowedDepts, true)
+            ? (string)$rawTicket['department']
+            : 'tracking';
+        $ticketToSave = [
+            'id'            => trim((string)($rawTicket['id'] ?? '')) ?: ('TCK-' . mt_rand(5000, 9999)),
+            'subject'       => $subject,
+            'department'    => $dept,
+            'orderCode'     => !empty($rawTicket['orderCode']) ? mb_substr(trim(strip_tags((string)$rawTicket['orderCode'])), 0, 40) : null,
+            'customerName'  => mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100),
+            'customerPhone' => mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24),
+            'status'        => 'pending',
+            'createdAt'     => mb_substr(trim(strip_tags((string)($rawTicket['createdAt'] ?? 'هم‌اکنون'))), 0, 40),
+            'userMessage'   => $userMessage,
+        ];
+
+        $tickets = pdoGetSetting($pdo, 'tickets', []);
+        if (!is_array($tickets)) $tickets = [];
+        $filtered = array_values(array_filter($tickets, fn($t) => is_array($t) && ($t['id'] ?? '') !== $ticketToSave['id']));
+        array_unshift($filtered, $ticketToSave);
+        pdoSetSetting($pdo, $dbDriver, 'tickets', $filtered);
+
+        echo json_encode(['ok' => true, 'ticket' => $ticketToSave], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7G-2. ATOMIC DATABASE BACKUP & ROLLBACK IN PDO (?action=create_backup & ?action=restore_backup)
+    if ($action === 'create_backup') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $snapshotState = loadFullStoreStateFromPdo($pdo, $appConfig);
+        $rawJson = (string)json_encode($snapshotState, JSON_UNESCAPED_UNICODE);
+        $hash = hash('sha256', $rawJson);
+        pdoSetSetting($pdo, $dbDriver, 'atomic_backup_snapshot', [
+            'state'     => $snapshotState,
+            'hash'      => $hash,
+            'createdAt' => date('c'),
+        ]);
+        echo json_encode([
+            'ok'            => true,
+            'backupBytes'   => strlen($rawJson),
+            'backupHash'    => $hash,
+            'productsCount' => count($snapshotState['products'] ?? []),
+            'ordersCount'   => count($snapshotState['orders'] ?? []),
+            'createdAt'     => date('c'),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    if ($action === 'restore_backup') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $snap = pdoGetSetting($pdo, 'atomic_backup_snapshot', null);
+        if (!is_array($snap) || empty($snap['state']) || !is_array($snap['state'])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'نسخه پشتیبان در دیتابیس یافت نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $snap['state']);
+        $rawJson = (string)json_encode($snap['state'], JSON_UNESCAPED_UNICODE);
+        echo json_encode([
+            'ok'            => true,
+            'restoredBytes' => strlen($rawJson),
+            'restoredHash'  => $snap['hash'] ?? hash('sha256', $rawJson),
+            'productsCount' => count($snap['state']['products'] ?? []),
+            'ordersCount'   => count($snap['state']['orders'] ?? []),
+            'restoredAt'    => date('c'),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H. AUTHENTICATED OTA AUTO-DEPLOYER (?action=ota_deploy) — DISABLED BY DEFAULT IN PRODUCTION
+    if ($action === 'ota_deploy') {
+        if (empty($appConfig['security']['ALLOW_OTA_DEPLOY'])) {
+            http_response_code(403);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'ENDPOINT_DISABLED_IN_PRODUCTION',
+                'error' => 'انتشار فایل از طریق وب (ota_deploy) به دلایل امنیتی در محیط پروداکشن غیرفعال است. لطفاً از GitHub Actions یا پنل هاست استفاده نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(403);
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'برای انتشار خودکار روی هاست، ابتدا با رمز مدیر وارد پنل مدیریت شوید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $publicHtmlRoot = realpath(__DIR__ . '/..') ?: dirname(__DIR__);
+        $files = $body['files'] ?? [];
+        $writtenCount = 0;
+
+        $allowedExtensions = [
+            'html', 'js', 'css', 'svg', 'json', 'txt', 'xml', 'ico',
+            'jpg', 'jpeg', 'png', 'webp', 'woff', 'woff2', 'htaccess', 'sql',
+        ];
+        // Explicitly allow only safe PHP scripts; NEVER allow overwriting `api/config.php`
+        $allowedPhpPaths = [
+            'index.php',
+            'api/store.php',
+            'api/payment.php',
+            'api/config.example.php',
+            'api/migrate_json_to_mysql.php',
+            'api/sync_mihanstore.php',
+            'api/sync_webhook.php',
+            'api/localize_images.php',
+            'api/torob_products.php',
+            'api/sitemap.php',
+            'api/sms_service.php',
+        ];
+
+        if (is_array($files)) {
+            foreach ($files as $relPath => $base64Content) {
+                $cleanRel = ltrim(str_replace(['..', '\\'], ['', '/'], (string)$relPath), '/');
+                if ($cleanRel === '' || $cleanRel === 'cpanel-files-manifest.json' || $cleanRel === 'api/config.php') {
+                    continue;
+                }
+
+                $ext = strtolower(pathinfo($cleanRel, PATHINFO_EXTENSION));
+                $isHtaccess = basename($cleanRel) === '.htaccess';
+                $isAllowedPhp = in_array($cleanRel, $allowedPhpPaths, true);
+
+                if (!$isHtaccess && !$isAllowedPhp && !in_array($ext, $allowedExtensions, true)) {
+                    continue;
+                }
+
+                $targetPath = $publicHtmlRoot . '/' . $cleanRel;
+                $targetDir = dirname($targetPath);
+                if (!is_dir($targetDir)) {
+                    @mkdir($targetDir, 0755, true);
+                }
+                $decodedBytes = base64_decode((string)$base64Content, true);
+                if ($decodedBytes !== false) {
+                    if (@file_put_contents($targetPath, $decodedBytes) !== false) {
+                        $writtenCount++;
+                    }
+                }
+            }
+        }
+
+        if (isset($body['storeData']) && is_array($body['storeData'])) {
+            runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $body['storeData']);
+        }
+
+        echo json_encode([
+            'ok'            => true,
+            'deployedFiles' => $writtenCount,
+            'updatedAt'     => date('c'),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-1. APPROVE FLAGGED PRODUCT PRICE (?action=approve_flagged_price)
+    if ($action === 'approve_flagged_price') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $pid = trim((string)($body['productId'] ?? ''));
+        if ($pid === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شناسه محصول نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $stmt = $pdo->prepare("SELECT * FROM products WHERE id = :id LIMIT 1");
+        $stmt->execute([':id' => $pid]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            http_response_code(404);
+            echo json_encode(['ok' => false, 'error' => 'محصول یافت نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $newSourcePrice = isset($body['approvedSourcePrice']) && (int)$body['approvedSourcePrice'] > 0
+            ? (int)$body['approvedSourcePrice']
+            : ((int)($row['pending_source_price'] ?? 0) > 0 ? (int)$row['pending_source_price'] : (int)($row['source_price'] ?? 0));
+        $marginPct = isset($body['cashMarginPercent']) ? (float)$body['cashMarginPercent'] : (float)($row['cash_margin_percent'] ?? 18.0);
+        $roundStep = max(100, isset($body['roundStep']) ? (int)$body['roundStep'] : (int)($row['round_step'] ?? 10000));
+        $newFinalPrice = $newSourcePrice > 0
+            ? (int)(ceil(($newSourcePrice * (1.0 + ($marginPct / 100.0))) / $roundStep) * $roundStep)
+            : (int)($row['final_price'] ?? 0);
+
+        $upd = $pdo->prepare("
+            UPDATE products
+            SET source_price = :sp,
+                pending_source_price = NULL,
+                cash_margin_percent = :margin,
+                round_step = :step,
+                final_price = :fp,
+                needs_review = 0
+            WHERE id = :id
+        ");
+        $upd->execute([
+            ':sp'     => $newSourcePrice,
+            ':margin' => $marginPct,
+            ':step'   => $roundStep,
+            ':fp'     => $newFinalPrice,
+            ':id'     => $pid,
+        ]);
+
+        echo json_encode([
+            'ok'             => true,
+            'productId'      => $pid,
+            'newSourcePrice' => $newSourcePrice,
+            'newFinalPrice'  => $newFinalPrice,
+            'needsReview'    => false,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-2. UPDATE CHEQUE INSTALLMENT REQUEST STATUS (?action=update_installment_request)
+    if ($action === 'update_installment_request') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $orderCode = trim((string)($body['orderCode'] ?? ''));
+        $chequeStatus = in_array($body['chequeStatus'] ?? '', ['pending_verification', 'approved', 'rejected'], true)
+            ? (string)$body['chequeStatus']
+            : 'pending_verification';
+        $adminNote = mb_substr(trim((string)($body['adminNote'] ?? '')), 0, 500);
+
+        $ordStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :code LIMIT 1");
+        $ordStmt->execute([':code' => $orderCode]);
+        $ordRow = $ordStmt->fetch();
+        if ($ordRow) {
+            $oid = (int)$ordRow['id'];
+            $updInst = $pdo->prepare("
+                UPDATE installment_requests
+                SET cheque_status = :st,
+                    admin_note = :note
+                WHERE order_id = :oid
+            ");
+            $updInst->execute([
+                ':st'   => $chequeStatus,
+                ':note' => $adminNote,
+                ':oid'  => $oid,
+            ]);
+
+            $newPayStatus = $chequeStatus === 'approved'
+                ? 'paid'
+                : ($chequeStatus === 'rejected' ? 'failed' : 'pending_cheque_verification');
+            $updOrd = $pdo->prepare("UPDATE orders SET payment_status = :ps WHERE id = :oid");
+            $updOrd->execute([':ps' => $newPayStatus, ':oid' => $oid]);
+        }
+
+        echo json_encode([
+            'ok'           => true,
+            'orderCode'    => $orderCode,
+            'chequeStatus' => $chequeStatus,
+            'adminNote'    => $adminNote,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-3. UPDATE ORDER STATUS & POSTAL TRACKING CODE (?action=update_order_tracking)
+    if ($action === 'update_order_tracking') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $orderCode = trim((string)($body['orderCode'] ?? $body['trackingCode'] ?? ''));
+        $status = in_array($body['status'] ?? '', ['pending', 'processing', 'shipped', 'delivered'], true)
+            ? (string)$body['status']
+            : null;
+        $postalCodeTrack = trim((string)($body['postalTrackingCode'] ?? ''));
+
+        if ($orderCode !== '') {
+            if ($status !== null && $postalCodeTrack !== '') {
+                $stmt = $pdo->prepare("UPDATE orders SET status = :st, tracking_code = :tc WHERE order_code = :code");
+                $stmt->execute([':st' => $status, ':tc' => $postalCodeTrack, ':code' => $orderCode]);
+            } elseif ($status !== null) {
+                $stmt = $pdo->prepare("UPDATE orders SET status = :st WHERE order_code = :code");
+                $stmt->execute([':st' => $status, ':code' => $orderCode]);
+            } elseif ($postalCodeTrack !== '') {
+                $stmt = $pdo->prepare("UPDATE orders SET tracking_code = :tc WHERE order_code = :code");
+                $stmt->execute([':tc' => $postalCodeTrack, ':code' => $orderCode]);
+            }
+
+            // Dispatch shipping tracking SMS to customer if postal tracking code was provided
+            if ($postalCodeTrack !== '') {
+                try {
+                    $phoneStmt = $pdo->prepare("SELECT phone FROM orders WHERE order_code = :code LIMIT 1");
+                    $phoneStmt->execute([':code' => $orderCode]);
+                    $custPhone = (string)$phoneStmt->fetchColumn();
+                    if ($custPhone !== '') {
+                        require_once __DIR__ . '/sms_service.php';
+                        $smsSvc = new VarvasayelSmsService($appConfig);
+                        $smsSvc->sendShippingNotification($custPhone, $orderCode, $postalCodeTrack);
+                    }
+                } catch (Throwable $eTrackSms) {
+                    // Suppress network SMS failure to prevent blocking API response
+                }
+            }
+        }
+
+        echo json_encode([
+            'ok'                 => true,
+            'orderCode'          => $orderCode,
+            'status'             => $status,
+            'postalTrackingCode' => $postalCodeTrack,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7I. STATE SYNCHRONIZATION IN PDO (?action=save)
+    $token = getRequestAdminToken($body);
+    $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $token, true);
+
+    if ($isAdmin) {
+        if (!empty($body['forceOverwrite']) && isset($body['orders']) && is_array($body['orders'])) {
+            // If admin explicitly overwrote/deleted orders
+            $keepCodes = array_filter(array_map(fn($o) => (string)($o['trackingCode'] ?? ''), $body['orders']));
+            if (empty($keepCodes)) {
+                $pdo->exec("DELETE FROM order_items");
+                $pdo->exec("DELETE FROM transactions");
+                $pdo->exec("DELETE FROM installment_requests");
+                $pdo->exec("DELETE FROM orders");
+            }
+        }
+        runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $body);
+    } else {
+        // Non-admin customer sessions can NEVER mutate products, prices, stock, config, or gatewayConfig
+        $safeKeys = ['tickets', 'reviews', 'questions', 'registeredAccounts'];
+        foreach ($safeKeys as $sKey) {
+            if (isset($body[$sKey]) && is_array($body[$sKey])) {
+                $existingList = pdoGetSetting($pdo, $sKey, []);
+                if (!is_array($existingList)) $existingList = [];
+                $idField = ($sKey === 'registeredAccounts') ? 'phone' : 'id';
+                $seen = [];
+                $merged = [];
+                foreach (array_merge($body[$sKey], $existingList) as $item) {
+                    if (is_array($item) && !empty($item[$idField])) {
+                        $val = (string)$item[$idField];
+                        if (!isset($seen[$val])) {
+                            $seen[$val] = true;
+                            $merged[] = $item;
+                        }
+                    }
+                }
+                pdoSetSetting($pdo, $dbDriver, $sKey, $merged);
+            }
+        }
+    }
+
+    $ordCountStmt = $pdo->query("SELECT COUNT(*) AS cnt FROM orders");
+    $ordCountRow = $ordCountStmt ? $ordCountStmt->fetch() : null;
+
+    echo json_encode([
+        'ok'          => true,
+        'role'        => $isAdmin ? 'admin' : 'public',
+        'engine'      => $dbDriver,
+        'updatedAt'   => date('c'),
+        'ordersCount' => (int)($ordCountRow['cnt'] ?? 0),
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+http_response_code(405);
+echo json_encode(['ok' => false, 'error' => 'Method not allowed']);

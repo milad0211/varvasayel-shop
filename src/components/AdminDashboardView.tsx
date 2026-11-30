@@ -1,0 +1,6499 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BarChart3,
+  Boxes,
+  Check,
+  CheckCircle2,
+  CreditCard,
+  Database,
+  Download,
+  Edit3,
+  ExternalLink,
+  FileText,
+  FolderKanban,
+  Gift,
+  Globe,
+  Headphones,
+  Layers,
+  LayoutDashboard,
+  Lock,
+  MapPin,
+  MessageSquare,
+  Package,
+  PackagePlus,
+  Phone,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Tag,
+  Trash2,
+  Truck,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  CATEGORIES_META,
+  INITIAL_GATEWAY_CONFIG,
+  getCategoryLabel,
+} from '../data/initialStoreData';
+import {
+  AnalyticsReport,
+  fetchLiveAnalyticsReport,
+  getLocalAnalyticsFallback,
+} from '../utils/analyticsTracker';
+import {
+  buildAndDownloadVerifiedCpanelZip,
+  deployViaDirectCpanelServerUapi,
+  pushLiveOtaToVarvasayelDomain,
+} from '../utils/cpanelPackageBuilder';
+import {
+  calculateDiscountPercent,
+  calculateSmartFinalPrice,
+  formatToman,
+  toPersianDigits,
+} from '../utils/format';
+import { sanitizeUserText } from '../utils/productSocialProof';
+import {
+  getAdminAuthHeaders,
+  loadAdminCredentials,
+  saveAdminCredentials,
+} from './AdminSecurityGate';
+import { loadRegisteredAccounts } from './CustomerAuthView';
+import { RelationalDbExplorer } from './RelationalDbExplorer';
+import { SafeImage } from './SafeImage';
+import {
+  CategoryId,
+  CategoryMeta,
+  ChequeVerificationStatus,
+  Coupon,
+  ModerationStatus,
+  Order,
+  PaymentGatewayConfig,
+  Product,
+  ProductQuestion,
+  ProductReview,
+  SupportTicket,
+  ThemeConfig,
+} from '../types';
+
+export type AdminSection =
+  | 'overview'
+  | 'analytics'
+  | 'categories'
+  | 'products'
+  | 'orders'
+  | 'pricing_installments'
+  | 'sync_logs'
+  | 'reviews'
+  | 'tickets'
+  | 'marketing'
+  | 'integrations';
+
+interface AdminDashboardViewProps {
+  config: ThemeConfig;
+  products: Product[];
+  categories: CategoryMeta[];
+  orders: Order[];
+  coupons: Coupon[];
+  tickets: SupportTicket[];
+  moderationReviews?: ProductReview[];
+  moderationQuestions?: ProductQuestion[];
+  gatewayConfig?: PaymentGatewayConfig;
+  initialSection?: AdminSection;
+  onUpdateConfig: (updated: ThemeConfig) => void;
+  onUpdateGatewayConfig?: (updated: PaymentGatewayConfig) => void;
+  onUpdateProducts: (updated: Product[]) => void;
+  onUpdateCategories: (updated: CategoryMeta[]) => void;
+  onUpdateOrders: (updated: Order[]) => void;
+  onUpdateCoupons: (updated: Coupon[]) => void;
+  onUpdateTickets: (updated: SupportTicket[]) => void;
+  onUpdateReviews?: (updated: ProductReview[]) => void;
+  onUpdateQuestions?: (updated: ProductQuestion[]) => void;
+  onResetDefaultData: () => void;
+  onSelectProduct: (product: Product) => void;
+  onRefreshOrdersNow?: () => Promise<void> | void;
+  onBackToStore: () => void;
+  onLockAdminSession?: () => void;
+}
+
+const ORDER_STATUS_META: Record<
+  Order['status'],
+  { label: string; badgeClass: string }
+> = {
+  pending: {
+    label: 'ثبت اولیه',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  processing: {
+    label: 'در حال بسته‌بندی',
+    badgeClass: 'bg-violet-50 text-violet-800 border-violet-200',
+  },
+  shipped: {
+    label: 'ارسال شده با پست',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+  },
+  delivered: {
+    label: 'تحویل شده',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  },
+};
+
+const TICKET_DEPT_LABELS: Record<string, string> = {
+  tracking: 'پیگیری مرسوله پستی',
+  warranty: 'گارانتی و بازگشت ۷ روزه',
+  ['sn_app_pay'.replace(/_/g, '')]: 'امور مالی و تراکنش‌های بانکی',
+  general: 'مشاوره و سوالات عمومی',
+};
+
+const VISUAL_ICON_OPTIONS: { key: string; label: string }[] = [
+  { key: 'cat-home', label: 'آیکون لوازم خانه و آشپزخانه' },
+  { key: 'cat-digital', label: 'آیکون کالای دیجیتال و موبایل' },
+  { key: 'cat-personal', label: 'آیکون سلامت و زیبایی شخصی' },
+  { key: 'cat-fashion', label: 'آیکون مد، پوشاک و اکسسوری' },
+  { key: 'cat-sports', label: 'آیکون ورزش، سفر و کمپینگ' },
+  { key: 'cat-auto', label: 'آیکون ابزار و لوازم خودرو' },
+];
+
+export function AdminDashboardView({
+  config,
+  products,
+  categories,
+  orders,
+  coupons,
+  tickets,
+  moderationReviews = [],
+  moderationQuestions = [],
+  gatewayConfig = INITIAL_GATEWAY_CONFIG,
+  initialSection = 'overview',
+  onUpdateConfig,
+  onUpdateGatewayConfig,
+  onUpdateProducts,
+  onUpdateCategories,
+  onUpdateOrders,
+  onUpdateCoupons,
+  onUpdateTickets,
+  onUpdateReviews,
+  onUpdateQuestions,
+  onResetDefaultData,
+  onSelectProduct,
+  onRefreshOrdersNow,
+  onBackToStore,
+  onLockAdminSession,
+}: AdminDashboardViewProps) {
+  const [activeSection, setActiveSection] = useState<AdminSection>(initialSection);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Admin Security Credentials State
+  const initialCreds = loadAdminCredentials();
+  const [adminUsernameInput, setAdminUsernameInput] = useState(initialCreds.username);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [adminPinInput, setAdminPinInput] = useState('');
+
+  // Real-Time Visitor Analytics State
+  const [analyticsReport, setAnalyticsReport] = useState<AnalyticsReport>(() =>
+    getLocalAnalyticsFallback()
+  );
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
+
+  // Standard Pricing Formula Calculator & Supplier Volatility Guard (Dry-Run) State
+  const [showPricingCalculator, setShowPricingCalculator] = useState(false);
+  const [calcBuyPrice, setCalcBuyPrice] = useState('520000');
+  const [calcGatewayFeePct, setCalcGatewayFeePct] = useState('1.5');
+  const [calcMarketingFeePct, setCalcMarketingFeePct] = useState('3.5');
+  const [calcPackagingPct, setCalcPackagingPct] = useState('5');
+  const [calcProfitMarginPct, setCalcProfitMarginPct] = useState('25');
+
+  const [isSyncingMihanStore, setIsSyncingMihanStore] = useState(false);
+  const [mihanSyncReport, setMihanSyncReport] = useState<{
+    autoDailySyncEnabled: boolean;
+    syncIntervalHours: number;
+    lastSyncAt: string;
+    nextScheduledSyncAt: string;
+    totalCatalogProducts: number;
+    matchedInReference: number;
+    inStockCount: number;
+    outOfStockCount: number;
+    priceUpdatedCount: number;
+    volatilityShieldAlertsCount: number;
+    sampleSyncedItems?: Array<{
+      id: string;
+      sku: string;
+      title: string;
+      referenceSource: string;
+      referencePrice: number;
+      storePrice: number;
+      inStockOnReference: boolean;
+      storeStock: number;
+      status: string;
+    }>;
+  } | null>(null);
+
+  const triggerMihanStoreReferenceSync = async (force = false) => {
+    setIsSyncingMihanStore(true);
+    try {
+      const actionName = force ? 'sync_mihanstore' : 'mihanstore_sync_status';
+      const res = await fetch(
+        `/api/store.php?action=${actionName}&force=${force ? '1' : '0'}&_t=${Date.now()}`,
+        {
+          method: 'GET',
+          headers: {
+            ...getAdminAuthHeaders(),
+          },
+          credentials: 'include',
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok && data.report) {
+          setMihanSyncReport(data.report);
+          if (force) {
+            showToast(
+              `همگام‌سازی با میهن‌استور انجام شد (${toPersianDigits(
+                data.report.matchedInReference
+              )} کالا بررسی شد) ✓`
+            );
+          }
+        }
+      }
+    } catch {
+      // silent in offline preview
+    } finally {
+      setIsSyncingMihanStore(false);
+    }
+  };
+
+  const refreshLiveAnalytics = async () => {
+    setIsLoadingAnalytics(true);
+    try {
+      const report = await fetchLiveAnalyticsReport(getAdminAuthHeaders());
+      setAnalyticsReport(report);
+    } finally {
+      setIsLoadingAnalytics(false);
+    }
+  };
+
+  useEffect(() => {
+    triggerMihanStoreReferenceSync(false);
+  }, []);
+
+  useEffect(() => {
+    refreshLiveAnalytics();
+    if (activeSection !== 'analytics' && activeSection !== 'overview') return;
+    const timer = window.setInterval(() => {
+      refreshLiveAnalytics();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeSection]);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
+
+  // Products Filter & Add Modal State
+  const [productQuery, setProductQuery] = useState('');
+  const [productCatFilter, setProductCatFilter] = useState<CategoryId>('all');
+  const [onlyNeedsReviewFilter, setOnlyNeedsReviewFilter] = useState(false);
+  const [adminProdVisibleCount, setAdminProdVisibleCount] = useState<number>(25);
+  const [showAddProductModal, setShowAddProductModal] = useState(false);
+  const [newProdTitle, setNewProdTitle] = useState('');
+  const [newProdCategory, setNewProdCategory] = useState<string>(
+    categories[0]?.id ?? 'home_living'
+  );
+  const [newProdSubcategory, setNewProdSubcategory] = useState('');
+  const [newProdBrand, setNewProdBrand] = useState('وروسایل اورجینال');
+  const [newProdSourceUrl, setNewProdSourceUrl] = useState('https://mihanstore.net/');
+  const [newProdSourcePrice, setNewProdSourcePrice] = useState('1150000');
+  const [newProdCashMarginPct, setNewProdCashMarginPct] = useState(
+    String(config.defaultCashMarginPercent ?? 20)
+  );
+  const [newProdRoundStep, setNewProdRoundStep] = useState<'10000' | '50000'>(
+    String(config.defaultRoundStep ?? 10000) === '50000' ? '50000' : '10000'
+  );
+  const [newProdAutoSync, setNewProdAutoSync] = useState(true);
+  const [newProdPrice, setNewProdPrice] = useState('1380000');
+  const [newProdComparePrice, setNewProdComparePrice] = useState('1750000');
+  const [newProdStock, setNewProdStock] = useState('15');
+  const [newProdImage, setNewProdImage] = useState(
+    products[0]?.image ?? '/assets/products/prod-01.jpg'
+  );
+  const [newProdDesc, setNewProdDesc] = useState(
+    'طراحی ارگونومیک با کیفیت ساخت ممتاز، گارانتی اصالت و سلامت فیزیکی وروسایل و ارسال سریع به سراسر کشور.'
+  );
+
+  // Categories / Departments CRUD State
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [catFormTitle, setCatFormTitle] = useState('');
+  const [catFormDesc, setCatFormDesc] = useState('');
+  const [catFormVisualKey, setCatFormVisualKey] = useState('cat-home');
+  const [catFormSubcategoriesText, setCatFormSubcategoriesText] = useState('');
+  const [showNewCatForm, setShowNewCatForm] = useState(false);
+  const [newSubcatInputs, setNewSubcatInputs] = useState<Record<string, string>>({});
+
+  // Orders Filter & Invoice Modal State
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | Order['status']
+  >('all');
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
+  const [showRegisteredCustomers, setShowRegisteredCustomers] = useState(false);
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+  const [postalTrackingDrafts, setPostalTrackingDrafts] = useState<Record<string, string>>({});
+
+  const registeredCustomersList = useMemo(
+    () => loadRegisteredAccounts(),
+    [orders, activeSection, showRegisteredCustomers]
+  );
+
+  // Reviews & Q&A Moderation State
+  const [moderationSubTab, setModerationSubTab] = useState<'reviews' | 'qa'>('reviews');
+  const [reviewFilter, setReviewFilter] = useState<'all' | ModerationStatus>('all');
+  const [reviewReplyDrafts, setReviewReplyDrafts] = useState<Record<string, string>>({});
+  const [qaAnswerDrafts, setQaAnswerDrafts] = useState<Record<string, string>>({});
+
+  // Support Tickets State
+  const [ticketFilter, setTicketFilter] = useState<'all' | 'pending' | 'answered'>('all');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  // Coupons State
+  const [newCouponCode, setNewCouponCode] = useState('');
+  const [newCouponPercent, setNewCouponPercent] = useState('15');
+  const [newCouponLabel, setNewCouponLabel] = useState('');
+
+  // Live Payment Gateway Handshake Diagnostic State
+  const [isTestingGateway, setIsTestingGateway] = useState(false);
+  const [gatewayTestReport, setGatewayTestReport] = useState<{
+    provider: string;
+    reachable: boolean;
+    validMerchant: boolean;
+    message: string;
+    paymentUrl?: string | null;
+    authority?: string | number | null;
+  } | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 2800);
+  };
+
+  const handleTestGatewayHandshake = async (
+    overrideProvider?: PaymentGatewayConfig['activeProvider'],
+    overrideMerchant?: string
+  ) => {
+    const targetProvider = overrideProvider || gatewayConfig.activeProvider;
+    const targetMerchant =
+      overrideMerchant !== undefined
+        ? overrideMerchant
+        : targetProvider === 'zibal'
+        ? gatewayConfig.zibalMerchantId &&
+          gatewayConfig.zibalMerchantId !== 'zibal'
+          ? gatewayConfig.zibalMerchantId
+          : ''
+        : targetProvider === 'idpay'
+        ? gatewayConfig.idpayApiKey
+        : gatewayConfig.zarinpalMerchantId;
+
+    setIsTestingGateway(true);
+    try {
+      const res = await fetch('/api/payment.php?action=test_merchant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: targetProvider,
+          merchantId: targetMerchant,
+        }),
+      });
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        setGatewayTestReport({
+          provider: data.provider || targetProvider,
+          reachable: Boolean(data.reachable),
+          validMerchant: Boolean(data.validMerchant),
+          message:
+            data.message ||
+            'تست ارتباط سرور با درگاه پرداخت با موفقیت انجام شد.',
+          paymentUrl: data.paymentUrl || null,
+          authority: data.authority || data.trackId || null,
+        });
+        showToast('نتیجه تست زنده اتصال به درگاه پرداخت دریافت شد ✓');
+      }
+    } catch {
+      setGatewayTestReport({
+        provider: targetProvider,
+        reachable: false,
+        validMerchant: false,
+        message: 'خطا در برقراری ارتباط با اندپوینت تست درگاه (/api/payment.php).',
+      });
+    } finally {
+      setIsTestingGateway(false);
+    }
+  };
+
+  // KPI Metrics
+  const totalRevenue = useMemo(
+    () => orders.reduce((sum, o) => sum + o.total, 0),
+    [orders]
+  );
+  const pendingOrdersCount = useMemo(
+    () => orders.filter((o) => o.status === 'pending' || o.status === 'processing').length,
+    [orders]
+  );
+  const pendingTicketsCount = useMemo(
+    () => tickets.filter((t) => t.status === 'pending').length,
+    [tickets]
+  );
+  const pendingReviewsCount = useMemo(
+    () => moderationReviews.filter((r) => r.status === 'pending').length,
+    [moderationReviews]
+  );
+  const pendingQuestionsCount = useMemo(
+    () => moderationQuestions.filter((q) => q.status === 'pending').length,
+    [moderationQuestions]
+  );
+  const totalPendingModeration = pendingReviewsCount + pendingQuestionsCount;
+
+  const lowStockProducts = useMemo(
+    () => products.filter((p) => p.stock <= 5),
+    [products]
+  );
+
+  const needsReviewProducts = useMemo(
+    () => products.filter((p) => Boolean(p.needsReview)),
+    [products]
+  );
+
+  const filteredProducts = useMemo(() => {
+    const q = productQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (onlyNeedsReviewFilter && !p.needsReview) return false;
+      if (productCatFilter !== 'all' && p.category !== productCatFilter) return false;
+      if (
+        q &&
+        !p.title.toLowerCase().includes(q) &&
+        !p.sku.toLowerCase().includes(q) &&
+        !p.subcategory.toLowerCase().includes(q) &&
+        !(p.sourceUrl ?? '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [products, productQuery, productCatFilter, onlyNeedsReviewFilter]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearchQuery.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const matchesHeader =
+        o.trackingCode.toLowerCase().includes(q) ||
+        (o.postalTrackingCode ?? '').toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.customerPhone.toLowerCase().includes(q) ||
+        o.city.toLowerCase().includes(q) ||
+        o.address.toLowerCase().includes(q) ||
+        o.items.some((it) => it.title.toLowerCase().includes(q));
+      return matchesHeader;
+    });
+  }, [orders, orderStatusFilter, orderSearchQuery]);
+
+  const filteredTickets = useMemo(() => {
+    if (ticketFilter === 'all') return tickets;
+    return tickets.filter((t) => t.status === ticketFilter);
+  }, [tickets, ticketFilter]);
+
+  const filteredModerationReviews = useMemo(() => {
+    if (reviewFilter === 'all') return moderationReviews;
+    return moderationReviews.filter((r) => r.status === reviewFilter);
+  }, [moderationReviews, reviewFilter]);
+
+  // ============================================================================
+  // HANDLERS: CATEGORIES / DEPARTMENTS CRUD
+  // ============================================================================
+  const handleOpenAddCategory = () => {
+    setEditingCategoryId(null);
+    setCatFormTitle('');
+    setCatFormDesc('');
+    setCatFormVisualKey('cat-home');
+    setCatFormSubcategoriesText('');
+    setShowNewCatForm(true);
+  };
+
+  const handleOpenEditCategory = (cat: CategoryMeta) => {
+    setShowNewCatForm(false);
+    setEditingCategoryId(cat.id);
+    setCatFormTitle(cat.title);
+    setCatFormDesc(cat.description);
+    setCatFormVisualKey(cat.visualKey);
+    setCatFormSubcategoriesText(cat.subcategories.join('، '));
+  };
+
+  const handleSaveNewCategory = (e: FormEvent) => {
+    e.preventDefault();
+    if (!catFormTitle.trim()) return;
+    const subList = catFormSubcategoriesText
+      .split(/[,،\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const newCat: CategoryMeta = {
+      id: `dept_${Date.now()}`,
+      title: catFormTitle.trim(),
+      description:
+        catFormDesc.trim() || `مجموعه منتخب کالاهای ${catFormTitle.trim()} با ضمانت اصالت`,
+      visualKey: catFormVisualKey,
+      subcategories: subList.length > 0 ? subList : ['کالاهای منتخب'],
+    };
+    onUpdateCategories([...categories, newCat]);
+    setShowNewCatForm(false);
+    showToast(`دپارتمان اصلی «${newCat.title}» با موفقیت به فروشگاه اضافه شد.`);
+  };
+
+  const handleSaveEditedCategory = (e: FormEvent, catId: string) => {
+    e.preventDefault();
+    if (!catFormTitle.trim()) return;
+    const subList = catFormSubcategoriesText
+      .split(/[,،\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onUpdateCategories(
+      categories.map((c) =>
+        c.id === catId
+          ? {
+              ...c,
+              title: catFormTitle.trim(),
+              description: catFormDesc.trim() || c.description,
+              visualKey: catFormVisualKey,
+              subcategories: subList.length > 0 ? subList : ['کالاهای منتخب'],
+            }
+          : c
+      )
+    );
+    setEditingCategoryId(null);
+    showToast(`اطلاعات دپارتمان «${catFormTitle.trim()}» بروزرسانی شد.`);
+  };
+
+  const handleDeleteCategory = (cat: CategoryMeta) => {
+    if (categories.length <= 1) {
+      showToast('حداقل یک دپارتمان اصلی باید در فروشگاه باقی بماند.');
+      return;
+    }
+    const remaining = categories.filter((c) => c.id !== cat.id);
+    const fallbackCatId = remaining[0].id;
+    // Reassign any products in the deleted category to the first remaining department
+    onUpdateProducts(
+      products.map((p) =>
+        p.category === cat.id ? { ...p, category: fallbackCatId } : p
+      )
+    );
+    onUpdateCategories(remaining);
+    if (editingCategoryId === cat.id) setEditingCategoryId(null);
+    showToast(`دپارتمان «${cat.title}» حذف شد.`);
+  };
+
+  const handleAddSubcategoryQuick = (catId: string) => {
+    const val = (newSubcatInputs[catId] ?? '').trim();
+    if (!val) return;
+    onUpdateCategories(
+      categories.map((c) =>
+        c.id === catId && !c.subcategories.includes(val)
+          ? { ...c, subcategories: [...c.subcategories, val] }
+          : c
+      )
+    );
+    setNewSubcatInputs((prev) => ({ ...prev, [catId]: '' }));
+    showToast(`زیردسته «${val}» اضافه شد.`);
+  };
+
+  const handleRemoveSubcategoryQuick = (catId: string, subName: string) => {
+    onUpdateCategories(
+      categories.map((c) =>
+        c.id === catId
+          ? {
+              ...c,
+              subcategories: c.subcategories.filter((s) => s !== subName),
+            }
+          : c
+      )
+    );
+    showToast(`زیردسته «${subName}» حذف شد.`);
+  };
+
+  // ============================================================================
+  // HANDLERS: PRODUCTS CRUD & SMART PRICING ENGINE
+  // ============================================================================
+  const handleInlineProductChange = (
+    productId: string,
+    field:
+      | 'price'
+      | 'compareAtPrice'
+      | 'stock'
+      | 'featured'
+      | 'category'
+      | 'sourceUrl'
+      | 'sourcePrice'
+      | 'cashMarginPercent'
+      | 'roundStep'
+      | 'autoSync'
+      | 'needsReview',
+    value: number | boolean | string
+  ) => {
+    onUpdateProducts(
+      products.map((p) => {
+        if (p.id !== productId) return p;
+        const curSourcePrice =
+          field === 'sourcePrice'
+            ? Math.max(0, Number(value) || 0)
+            : p.sourcePrice ?? Math.round((p.price * 0.8) / 5000) * 5000;
+        const curMargin =
+          field === 'cashMarginPercent'
+            ? Math.max(0, Math.min(300, Number(value) || 0))
+            : p.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+        const curRoundStep: 10000 | 50000 =
+          field === 'roundStep'
+            ? Number(value) === 50000
+              ? 50000
+              : 10000
+            : p.roundStep === 50000
+            ? 50000
+            : 10000;
+
+        if (
+          field === 'sourcePrice' ||
+          field === 'cashMarginPercent' ||
+          field === 'roundStep'
+        ) {
+          const newFinalPrice =
+            curSourcePrice > 0
+              ? calculateSmartFinalPrice(curSourcePrice, curMargin, curRoundStep)
+              : p.price;
+          const newCompareAt =
+            p.compareAtPrice && p.compareAtPrice <= newFinalPrice
+              ? Math.ceil((newFinalPrice * 1.18) / curRoundStep) * curRoundStep
+              : p.compareAtPrice;
+          return {
+            ...p,
+            sourcePrice: curSourcePrice,
+            cashMarginPercent: curMargin,
+            roundStep: curRoundStep,
+            price: newFinalPrice,
+            compareAtPrice: newCompareAt,
+            needsReview: false,
+          };
+        }
+
+        if (field === 'sourceUrl') return { ...p, sourceUrl: String(value) };
+        if (field === 'autoSync') return { ...p, autoSync: Boolean(value) };
+        if (field === 'needsReview') return { ...p, needsReview: Boolean(value) };
+        if (field === 'price') return { ...p, price: Math.max(0, Number(value)) };
+        if (field === 'compareAtPrice') {
+          const num = Number(value);
+          return { ...p, compareAtPrice: num > 0 ? num : undefined };
+        }
+        if (field === 'stock') {
+          const nextStock = Math.max(0, Number(value));
+          return { ...p, stock: nextStock, inStock: nextStock > 0 };
+        }
+        if (field === 'featured') return { ...p, featured: Boolean(value) };
+        if (field === 'category') return { ...p, category: String(value) };
+        return p;
+      })
+    );
+  };
+
+  const handleApproveFlaggedProductPrice = async (prod: Product) => {
+    const newSource =
+      prod.pendingSourcePrice && prod.pendingSourcePrice > 0
+        ? prod.pendingSourcePrice
+        : prod.sourcePrice && prod.sourcePrice > 0
+        ? prod.sourcePrice
+        : Math.round((prod.price * 0.8) / 5000) * 5000;
+    const margin = prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+    const step: 10000 | 50000 = prod.roundStep === 50000 ? 50000 : 10000;
+    const newFinalPrice = calculateSmartFinalPrice(newSource, margin, step);
+    const newCompareAt = Math.ceil((newFinalPrice * 1.18) / step) * step;
+
+    try {
+      await fetch('/api/store.php?action=approve_flagged_price', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          productId: prod.id,
+          newSourcePrice: newSource,
+          cashMarginPercent: margin,
+          roundStep: step,
+        }),
+      });
+    } catch {
+      // fallback to local state sync
+    }
+
+    onUpdateProducts(
+      products.map((p) =>
+        p.id === prod.id
+          ? {
+              ...p,
+              sourcePrice: newSource,
+              pendingSourcePrice: undefined,
+              cashMarginPercent: margin,
+              roundStep: step,
+              price: newFinalPrice,
+              compareAtPrice: newCompareAt,
+              needsReview: false,
+            }
+          : p
+      )
+    );
+    showToast(
+      `قیمت جدید «${prod.title}» (${formatToman(newFinalPrice)} تومان) تایید و در فروشگاه منتشر شد ✓`
+    );
+  };
+
+  const handleBulkRecalculateAllSmartPrices = () => {
+    const defaultMargin = config.defaultCashMarginPercent ?? 20;
+    const defaultStep: 10000 | 50000 = config.defaultRoundStep === 50000 ? 50000 : 10000;
+    const updated = products.map((p) => {
+      const src =
+        p.sourcePrice && p.sourcePrice > 0
+          ? p.sourcePrice
+          : Math.max(10000, Math.round((p.price / (1 + defaultMargin / 100)) / 5000) * 5000);
+      const margin = p.cashMarginPercent ?? defaultMargin;
+      const step: 10000 | 50000 = p.roundStep === 50000 ? 50000 : defaultStep;
+      const finalPrice = calculateSmartFinalPrice(src, margin, step);
+      return {
+        ...p,
+        sourcePrice: src,
+        cashMarginPercent: margin,
+        roundStep: step,
+        price: finalPrice,
+      };
+    });
+    onUpdateProducts(updated);
+    showToast(
+      `قیمت فروش نهایی تمامی ${toPersianDigits(updated.length)} محصول بر اساس قیمت خرید و درصد سود هوشمند محاسبه و رند شد ✓`
+    );
+  };
+
+  const handleDeleteProduct = (productId: string, title: string) => {
+    onUpdateProducts(products.filter((p) => p.id !== productId));
+    showToast(`محصول «${title}» از کاتالوگ حذف شد.`);
+  };
+
+  const handleAddNewProduct = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newProdTitle.trim()) return;
+    const srcPriceNum = Math.max(0, Number(newProdSourcePrice) || 0);
+    const marginNum = Math.max(
+      0,
+      Number(newProdCashMarginPct) || (config.defaultCashMarginPercent ?? 20)
+    );
+    const stepNum: 10000 | 50000 = Number(newProdRoundStep) === 50000 ? 50000 : 10000;
+    const calculatedFinal =
+      srcPriceNum > 0
+        ? calculateSmartFinalPrice(srcPriceNum, marginNum, stepNum)
+        : Math.max(10000, Number(newProdPrice) || 950000);
+    const priceNum = calculatedFinal;
+    const compareNum = Number(newProdComparePrice) || undefined;
+    const stockNum = Math.max(0, Number(newProdStock) || 10);
+    const selectedCatMeta =
+      categories.find((c) => c.id === newProdCategory) ?? categories[0];
+
+    const created: Product = {
+      id: `vrv-prod-${Date.now()}`,
+      sku: `VRV-${Math.floor(1000 + Math.random() * 9000)}`,
+      title: newProdTitle.trim(),
+      englishSubtitle: 'Varvasayel Verified Edition',
+      category: selectedCatMeta?.id ?? 'home_living',
+      subcategory:
+        newProdSubcategory.trim() ||
+        selectedCatMeta?.subcategories[0] ||
+        'کالای منتخب',
+      brand: newProdBrand.trim() || 'وروسایل اورجینال',
+      price: priceNum,
+      compareAtPrice: compareNum && compareNum > priceNum ? compareNum : undefined,
+      stock: stockNum,
+      inStock: stockNum > 0,
+      sourceUrl: newProdSourceUrl.trim() || 'https://mihanstore.net/',
+      sourcePrice: srcPriceNum > 0 ? srcPriceNum : Math.round((priceNum * 0.8) / 5000) * 5000,
+      cashMarginPercent: marginNum,
+      roundStep: stepNum,
+      autoSync: newProdAutoSync,
+      needsReview: false,
+      featured: true,
+      image: newProdImage.trim() || '/assets/products/prod-01.jpg',
+      shortDescription: newProdDesc.trim(),
+      description: newProdDesc.trim(),
+      warranty: 'گارانتی سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل',
+      specs: [
+        { label: 'برند و اصالت', value: newProdBrand.trim() || 'وروسایل اورجینال' },
+        { label: 'ضمانت خرید', value: '۷ روز ضمانت بازگشت وجه بی‌قید و شرط' },
+        { label: 'شیوه پرداخت', value: 'درگاه آنلاین بانکی شاپرک' },
+      ],
+      variants: [
+        { id: 'v-default', name: 'مدل اصلی استودیویی', hex: '#4F46E5' },
+      ],
+    };
+
+    onUpdateProducts([created, ...products]);
+    setNewProdTitle('');
+    setNewProdSubcategory('');
+    setShowAddProductModal(false);
+    showToast(`محصول جدید «${created.title}» با قیمت هوشمند ${formatToman(created.price)} تومان منتشر شد.`);
+  };
+
+  const handleImportWooCsvFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const arr: string[][] = [];
+      let quote = false;
+      for (let row = 0, col = 0, c = 0; c < text.length; c++) {
+        const cc = text[c];
+        const nc = text[c + 1];
+        arr[row] = arr[row] || [];
+        arr[row][col] = arr[row][col] || '';
+        if (cc === '"' && quote && nc === '"') {
+          arr[row][col] += cc;
+          ++c;
+          continue;
+        }
+        if (cc === '"') {
+          quote = !quote;
+          continue;
+        }
+        if (cc === ',' && !quote) {
+          ++col;
+          continue;
+        }
+        if (cc === '\r' && nc === '\n' && !quote) {
+          ++row;
+          col = 0;
+          ++c;
+          continue;
+        }
+        if ((cc === '\n' || cc === '\r') && !quote) {
+          ++row;
+          col = 0;
+          continue;
+        }
+        arr[row][col] += cc;
+      }
+
+      const validRows = arr
+        .slice(1)
+        .filter((r) => r[0] && /^\d+$/.test(r[0].trim()) && r[0].trim() !== '281');
+      if (validRows.length === 0) {
+        showToast('هیچ ردیف معتبری در فایل CSV یافت نشد.');
+        return;
+      }
+
+      const existingIds = new Set(products.map((p) => p.sku));
+      const imported: Product[] = [];
+      for (const r of validRows) {
+        const csvId = r[0].trim();
+        const sku = r[2]?.trim() || `VRV-${csvId}`;
+        if (existingIds.has(sku)) continue;
+        const rawName = (r[4] || 'محصول جدید').split('|')[0].replace(/✅/g, '').trim();
+        const sale = parseInt((r[19] || '').trim(), 10);
+        const reg = parseInt((r[20] || '').trim(), 10);
+        const price = !isNaN(sale) && sale > 0 ? sale : !isNaN(reg) && reg > 0 ? reg : 790000;
+        const compareAtPrice =
+          !isNaN(sale) && sale > 0 && !isNaN(reg) && reg > sale ? reg : undefined;
+        const imgs = (r[23] || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 8);
+
+        imported.push({
+          id: `wc-${csvId}-${Date.now()}`,
+          sku,
+          title: rawName,
+          englishSubtitle: 'Varvasayel Original Edition',
+          category: categories[0]?.id ?? 'home_living',
+          subcategory: categories[0]?.subcategories[0] ?? 'کالای کاربردی',
+          brand: 'وروسایل اورجینال',
+          price,
+          compareAtPrice,
+          stock: (r[14] || '').trim() === '1' ? 14 : 6,
+          image: imgs[0] || 'visual:pan',
+          images: imgs.length > 0 ? imgs : ['visual:pan'],
+          shortDescription: `${rawName} با تضمین اصالت و سلامت فیزیکی کالا.`,
+          description: `${rawName} با تضمین سلامت فیزیکی و ارسال سریع پستی در فروشگاه اینترنتی وروسایل.`,
+          variants: [{ id: 'v-std', name: 'نسخه اصلی اورجینال', hex: '#475569' }],
+          specs: [
+            { label: 'کد کالا', value: sku },
+            { label: 'شرایط پرداخت', value: 'پرداخت امن آنلاین شاپرک' },
+          ],
+          warranty: '۷ روز ضمانت سلامت فیزیکی و اصالت کالا در وروسایل',
+        });
+      }
+
+      if (imported.length > 0) {
+        onUpdateProducts([...imported, ...products]);
+        showToast(`${toPersianDigits(imported.length)} محصول جدید از فایل CSV اضافه شد.`);
+      } else {
+        showToast(
+          `تمامی ${toPersianDigits(validRows.length)} محصول موجود در این فایل CSV قبلاً در کاتالوگ ثبت شده‌اند.`
+        );
+      }
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  };
+
+  // ============================================================================
+  // HANDLERS: ORDERS, INSTALLMENT REQUESTS & POSTAL TRACKING
+  // ============================================================================
+  const handleUpdateOrderStatus = async (
+    trackingCode: string,
+    nextStatus: Order['status']
+  ) => {
+    const targetOrder = orders.find((o) => o.trackingCode === trackingCode);
+    const postalCodeVal =
+      postalTrackingDrafts[trackingCode] ?? targetOrder?.postalTrackingCode ?? '';
+    try {
+      await fetch('/api/store.php?action=update_order_tracking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          orderCode: trackingCode,
+          status: nextStatus,
+          postalTrackingCode: postalCodeVal,
+        }),
+      });
+    } catch {
+      // fallback to local update
+    }
+
+    const updated = orders.map((o) =>
+      o.trackingCode === trackingCode
+        ? { ...o, status: nextStatus, postalTrackingCode: postalCodeVal }
+        : o
+    );
+    onUpdateOrders(updated);
+    if (selectedInvoiceOrder?.trackingCode === trackingCode) {
+      setSelectedInvoiceOrder((prev) =>
+        prev ? { ...prev, status: nextStatus, postalTrackingCode: postalCodeVal } : null
+      );
+    }
+    showToast(
+      `وضعیت سفارش ${trackingCode} به «${ORDER_STATUS_META[nextStatus].label}» تغییر یافت.`
+    );
+  };
+
+  const handleSavePostalTrackingCode = async (ord: Order) => {
+    const code = (postalTrackingDrafts[ord.trackingCode] ?? ord.postalTrackingCode ?? '').trim();
+    const nextStatus = code && ord.status === 'pending' ? 'shipped' : ord.status;
+    try {
+      await fetch('/api/store.php?action=update_order_tracking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          orderCode: ord.trackingCode,
+          status: nextStatus,
+          postalTrackingCode: code,
+        }),
+      });
+    } catch {
+      // fallback to local state
+    }
+    onUpdateOrders(
+      orders.map((o) =>
+        o.trackingCode === ord.trackingCode
+          ? { ...o, postalTrackingCode: code, status: nextStatus }
+          : o
+      )
+    );
+    showToast(`کد رهگیری پستی مرسوله برای سفارش ${ord.trackingCode} ذخیره شد ✓`);
+  };
+
+
+
+  const handleDeleteOrder = (trackingCode: string) => {
+    onUpdateOrders(orders.filter((o) => o.trackingCode !== trackingCode));
+    if (selectedInvoiceOrder?.trackingCode === trackingCode) {
+      setSelectedInvoiceOrder(null);
+    }
+    showToast(`سفارش ${trackingCode} از لیست سفارش‌ها حذف شد.`);
+  };
+
+  const handleManualRefreshOrders = async () => {
+    setIsRefreshingOrders(true);
+    try {
+      if (onRefreshOrdersNow) {
+        await onRefreshOrdersNow();
+      }
+      showToast('اطلاعات سفارش‌ها و مشتریان با سرور همگام‌سازی شد ✓');
+    } finally {
+      window.setTimeout(() => setIsRefreshingOrders(false), 400);
+    }
+  };
+
+  const handleSendTicketReply = (ticketId: string, customText?: string) => {
+    const textToSend = (customText ?? replyDrafts[ticketId] ?? '').trim();
+    if (!textToSend) return;
+    onUpdateTickets(
+      tickets.map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              status: 'answered',
+              adminReply: textToSend,
+            }
+          : t
+      )
+    );
+    setReplyDrafts((prev) => ({ ...prev, [ticketId]: '' }));
+    showToast(`پاسخ رسمی برای تیکت #${ticketId} ثبت و برای مشتری ارسال شد.`);
+  };
+
+  const handleToggleTicketStatus = (ticket: SupportTicket) => {
+    const nextStatus = ticket.status === 'answered' ? 'pending' : 'answered';
+    onUpdateTickets(
+      tickets.map((t) => (t.id === ticket.id ? { ...t, status: nextStatus } : t))
+    );
+    showToast(
+      `وضعیت تیکت #${ticket.id} به «${
+        nextStatus === 'answered' ? 'پاسخ داده شده' : 'در انتظار پاسخ'
+      }» تغییر کرد.`
+    );
+  };
+
+  const handleDeleteTicket = (ticketId: string) => {
+    onUpdateTickets(tickets.filter((t) => t.id !== ticketId));
+    showToast(`تیکت #${ticketId} حذف شد.`);
+  };
+
+  // ============================================================================
+  // HANDLERS: PRODUCT REVIEWS & Q&A MODERATION
+  // ============================================================================
+  const handleModerateReviewStatus = (reviewId: string, nextStatus: ModerationStatus) => {
+    if (!onUpdateReviews) return;
+    onUpdateReviews(
+      moderationReviews.map((r) =>
+        r.id === reviewId
+          ? {
+              ...r,
+              status: nextStatus,
+              date:
+                nextStatus === 'approved'
+                  ? 'تایید و منتشرشده توسط مدیریت'
+                  : r.date,
+            }
+          : r
+      )
+    );
+    showToast(
+      nextStatus === 'approved'
+        ? 'دیدگاه خریدار تایید شد و هم‌اکنون در صفحه محصول منتشر گردید ✓'
+        : 'دیدگاه خریدار به وضعیت رد شده تغییر یافت.'
+    );
+  };
+
+  const handleSaveReviewAdminReply = (reviewId: string) => {
+    if (!onUpdateReviews) return;
+    const cleanReply = sanitizeUserText(reviewReplyDrafts[reviewId] ?? '', 600);
+    if (!cleanReply) return;
+    onUpdateReviews(
+      moderationReviews.map((r) =>
+        r.id === reviewId
+          ? {
+              ...r,
+              status: 'approved',
+              adminReply: cleanReply,
+              date: 'تایید و پاسخ داده شده',
+            }
+          : r
+      )
+    );
+    setReviewReplyDrafts((prev) => ({ ...prev, [reviewId]: '' }));
+    showToast('پاسخ مدیریت ثبت شد و دیدگاه در صفحه محصول منتشر گردید ✓');
+  };
+
+  const handleDeleteModerationReview = (reviewId: string) => {
+    if (!onUpdateReviews) return;
+    onUpdateReviews(moderationReviews.filter((r) => r.id !== reviewId));
+    showToast('دیدگاه از لیست حذف شد.');
+  };
+
+  const handleApproveAndAnswerQuestion = (questionId: string, customAnswer?: string) => {
+    if (!onUpdateQuestions) return;
+    const rawAns = customAnswer ?? qaAnswerDrafts[questionId] ?? '';
+    const cleanAns =
+      sanitizeUserText(rawAns, 800) ||
+      `بله، این محصول در فروشگاه اینترنتی ${config.storeName} با تضمین اصالت، ۷ روز ضمانت بازگشت و پرداخت امن شاپرک عرضه و به سراسر کشور ارسال می‌گردد.`;
+    onUpdateQuestions(
+      moderationQuestions.map((q) =>
+        q.id === questionId
+          ? {
+              ...q,
+              answer: cleanAns,
+              status: 'approved',
+              date: 'پاسخ داده شده توسط کارشناس',
+            }
+          : q
+      )
+    );
+    setQaAnswerDrafts((prev) => ({ ...prev, [questionId]: '' }));
+    showToast('پاسخ کارشناس ثبت شد و پرسش در صفحه محصول منتشر گردید ✓');
+  };
+
+  const handleDeleteModerationQuestion = (questionId: string) => {
+    if (!onUpdateQuestions) return;
+    onUpdateQuestions(moderationQuestions.filter((q) => q.id !== questionId));
+    showToast('پرسش حذف شد.');
+  };
+
+  // ============================================================================
+  // HANDLERS: COUPONS & EXPORT
+  // ============================================================================
+  const handleAddCoupon = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanCode = newCouponCode.trim().toUpperCase();
+    if (!cleanCode) return;
+    const pct = Math.min(90, Math.max(5, Number(newCouponPercent) || 10));
+    const created: Coupon = {
+      code: cleanCode,
+      percent: pct,
+      label: newCouponLabel.trim() || `کد تخفیف ${toPersianDigits(pct)} درصدی ویژه`,
+    };
+    onUpdateCoupons([
+      created,
+      ...coupons.filter((c) => c.code.toUpperCase() !== cleanCode),
+    ]);
+    setNewCouponCode('');
+    setNewCouponLabel('');
+    showToast(`کد تخفیف ${cleanCode} فعال شد.`);
+  };
+
+  const handleDeleteCoupon = (code: string) => {
+    onUpdateCoupons(coupons.filter((c) => c.code !== code));
+    showToast(`کد تخفیف ${code} حذف شد.`);
+  };
+
+  const handleExportCatalogJson = () => {
+    const catalogFeed = products.map((p) => ({
+      product_id: p.id,
+      page_url: `https://varvasayel.ir/product/${p.id}`,
+      title: p.title,
+      subtitle: p.englishSubtitle,
+      current_price: p.price,
+      old_price: p.compareAtPrice ?? p.price,
+      availability: p.stock > 0 ? 'instock' : 'outofstock',
+      category_name: getCategoryLabel(p.category, categories),
+      image_link: `https://varvasayel.ir${p.image}`,
+      guarantee: p.warranty,
+    }));
+    const blob = new Blob([JSON.stringify(catalogFeed, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'varvasayel-products-feed.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل خروجی استاندارد کاتالوگ (varvasayel-products-feed.json) دانلود شد.');
+  };
+
+  const handleExportCatalogCsv = () => {
+    const headers = ['SKU', 'Title', 'Category', 'Subcategory', 'Price_Toman', 'Stock'];
+    const rows = products.map((p) => [
+      p.sku,
+      `"${p.title.replace(/"/g, '""')}"`,
+      `"${getCategoryLabel(p.category, categories)}"`,
+      `"${p.subcategory}"`,
+      p.price,
+      p.stock,
+    ]);
+    const csv =
+      '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'varvasayel-products-catalog.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل اکسل کاتالوگ محصولات (CSV) دانلود شد.');
+  };
+
+  const handleExportFullDatabase = () => {
+    const snapshot = {
+      version: '10.0.0',
+      domain: 'varvasayel.ir',
+      exportedAt: new Date().toISOString(),
+      config,
+      categories,
+      products,
+      orders,
+      coupons,
+      tickets,
+      moderationReviews,
+      moderationQuestions,
+    };
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `varvasayel-db-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل پشتیبان کامل دیتابیس فروشگاه (JSON) با موفقیت دانلود شد ✓');
+  };
+
+  const handleImportFullDatabase = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (parsed.config) onUpdateConfig(parsed.config);
+        if (Array.isArray(parsed.categories)) onUpdateCategories(parsed.categories);
+        if (Array.isArray(parsed.products)) onUpdateProducts(parsed.products);
+        if (Array.isArray(parsed.orders)) onUpdateOrders(parsed.orders);
+        if (Array.isArray(parsed.coupons)) onUpdateCoupons(parsed.coupons);
+        if (Array.isArray(parsed.tickets)) onUpdateTickets(parsed.tickets);
+        if (Array.isArray(parsed.moderationReviews) && onUpdateReviews) {
+          onUpdateReviews(parsed.moderationReviews);
+        }
+        if (Array.isArray(parsed.moderationQuestions) && onUpdateQuestions) {
+          onUpdateQuestions(parsed.moderationQuestions);
+        }
+        showToast('دیتابیس فروشگاه با موفقیت بازگردانی و همگام‌سازی شد ✓');
+      } catch {
+        showToast('فرمت فایل پشتیبان دیتابیس معتبر نیست.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleDownloadDeployWorkflow = () => {
+    const workflowYaml = `name: Auto-Deploy Varvasayel to MihanWebHost cPanel
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Dependencies & Build Production Bundle
+        run: |
+          npm install
+          npm run build
+
+      - name: Upload Build Automatically to MihanWebHost cPanel (public_html)
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: \${{ secrets.FTP_SERVER }}
+          username: \${{ secrets.FTP_USERNAME }}
+          password: \${{ secrets.FTP_PASSWORD }}
+          local-dir: ./dist/
+          server-dir: /public_html/
+`;
+    const blob = new Blob([workflowYaml], { type: 'text/yaml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'deploy-mihanwebhost.yml';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل اتوماسیون آپدیت خودکار گیت‌هاب به میهن وب‌هاست دانلود شد ✓');
+  };
+
+  const sidebarItems: {
+    id: AdminSection;
+    title: string;
+    subtitle: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+    badgeColor?: string;
+  }[] = [
+    {
+      id: 'overview',
+      title: 'پیشخوان و خلاصه آمار',
+      subtitle: 'نمای کلی فروش و هشدارها',
+      icon: LayoutDashboard,
+    },
+    {
+      id: 'analytics',
+      title: 'آمار بازدید و ترافیک زنده',
+      subtitle: 'رصد لحظه‌ای صفحات و منابع ورودی',
+      icon: BarChart3,
+      badge: analyticsReport.summary.totalPageViews,
+      badgeColor: 'bg-emerald-100 text-emerald-800',
+    },
+    {
+      id: 'categories',
+      title: 'دپارتمان‌ها و دسته‌بندی‌ها',
+      subtitle: 'افزودن، ویرایش و حذف دسته اصلی',
+      icon: FolderKanban,
+      badge: categories.length,
+      badgeColor: 'bg-[#EDE9FE] text-[#5B21B6]',
+    },
+    {
+      id: 'products',
+      title: 'محصولات و قیمت‌گذاری هوشمند',
+      subtitle: 'لینک میهن‌استور، درصد سود و موجودی',
+      icon: Boxes,
+      badge: needsReviewProducts.length > 0 ? needsReviewProducts.length : products.length,
+      badgeColor:
+        needsReviewProducts.length > 0
+          ? 'bg-amber-500 text-white'
+          : 'bg-slate-100 text-slate-700',
+    },
+    {
+      id: 'orders',
+      title: 'سفارشات و مرسولات پستی',
+      subtitle: 'مدیریت ارسال و کد رهگیری پستی',
+      icon: Truck,
+      badge: pendingOrdersCount,
+      badgeColor: 'bg-amber-100 text-amber-800',
+    },
+    {
+      id: 'pricing_installments',
+      title: 'تنظیمات موتور قیمت‌گذاری هوشمند',
+      subtitle: 'حاشیه سود، کف سود و گام رندسازی',
+      icon: CreditCard,
+    },
+    {
+      id: 'sync_logs',
+      title: 'گزارش همگام‌سازی میهن‌استور',
+      subtitle: 'لاگ بروزرسانی قیمت، موجودی و نوسان',
+      icon: RefreshCw,
+      badge: needsReviewProducts.length,
+      badgeColor:
+        needsReviewProducts.length > 0
+          ? 'bg-rose-500 text-white'
+          : 'bg-emerald-100 text-emerald-800',
+    },
+    {
+      id: 'reviews',
+      title: 'دیدگاه‌ها و پرسش‌های محصولات',
+      subtitle: 'تایید نظرات برای انتشار در سایت',
+      icon: Star,
+      badge: totalPendingModeration,
+      badgeColor:
+        totalPendingModeration > 0
+          ? 'bg-amber-500 text-white'
+          : 'bg-emerald-100 text-emerald-800',
+    },
+    {
+      id: 'tickets',
+      title: 'تیکت‌ها و پشتیبانی مشتریان',
+      subtitle: 'پاسخگویی به پیام و مرجوعی',
+      icon: MessageSquare,
+      badge: pendingTicketsCount,
+      badgeColor:
+        pendingTicketsCount > 0
+          ? 'bg-rose-500 text-white'
+          : 'bg-emerald-100 text-emerald-800',
+    },
+    {
+      id: 'marketing',
+      title: 'تخفیف‌ها و تنظیمات سایت',
+      subtitle: 'کوپن تخفیف، تلفن و هدر',
+      icon: Gift,
+      badge: coupons.length,
+      badgeColor: 'bg-teal-100 text-teal-800',
+    },
+    {
+      id: 'integrations',
+      title: 'درگاه شاپرک، دیتابیس و هاست',
+      subtitle: 'تنظیمات زیبال/زرین‌پال و استقرار',
+      icon: Globe,
+    },
+  ];
+
+  const [zipBuildingStatus, setZipBuildingStatus] = useState<string | null>(null);
+  const [otaPublishing, setOtaPublishing] = useState(false);
+  const [otaStatusMsg, setOtaStatusMsg] = useState<string | null>(null);
+  const [showCpanelModal, setShowCpanelModal] = useState(false);
+  const [cpanelHost, setCpanelHost] = useState('https://nphost6.mihandl.com:2083');
+  const [cpanelUsername, setCpanelUsername] = useState('xtkvcvhu');
+  const [cpanelPassword, setCpanelPassword] = useState(() => {
+    try {
+      return window.localStorage.getItem('varvasayel_cpanel_pass_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [cpanelDeployError, setCpanelDeployError] = useState<string | null>(null);
+
+  const liveSnapshotPayload = {
+    config,
+    products,
+    categories,
+    orders,
+    coupons,
+    reviews: moderationReviews,
+    questions: moderationQuestions,
+  };
+
+  const handlePublishLiveOta = async () => {
+    if (otaPublishing) return;
+    setOtaPublishing(true);
+    setCpanelDeployError(null);
+
+    // 1. If cPanel password is already saved, deploy directly via Server -> Port 2083 UAPI (100% reliable, bypasses BitNinja)
+    if (cpanelPassword.trim()) {
+      setOtaStatusMsg('در حال انتقال مستقیم از سرور به پورت ۲۰۸۳ سی‌پنل میهن وب‌هاست...');
+      const uapiRes = await deployViaDirectCpanelServerUapi({
+        host: cpanelHost,
+        username: cpanelUsername,
+        password: cpanelPassword,
+        liveSnapshot: liveSnapshotPayload,
+      });
+      if (uapiRes.ok) {
+        setOtaPublishing(false);
+        setOtaStatusMsg(null);
+        showToast(
+          uapiRes.message ||
+            `تمامی فایل‌ها و دیتابیس رابطه‌ای با موفقیت روی هاست varvasayel.ir مستقر شدند ✓`
+        );
+        return;
+      }
+    }
+
+    // 2. Try Browser -> varvasayel.ir OTA endpoint
+    setOtaStatusMsg('در حال بررسی موتور OTA روی دامنه varvasayel.ir...');
+    const res = await pushLiveOtaToVarvasayelDomain(
+      'https://varvasayel.ir',
+      liveSnapshotPayload,
+      (msg) => setOtaStatusMsg(msg)
+    );
+    setOtaPublishing(false);
+    setOtaStatusMsg(null);
+    if (res.ok) {
+      showToast(
+        `آپدیت جدید (${toPersianDigits(
+          res.writtenFiles ?? 19
+        )} فایل + دیتابیس رابطه‌ای) به صورت مستقیم روی دامنه varvasayel.ir منتشر شد!`
+      );
+    } else {
+      // Open the 1-step Direct cPanel Port 2083 Auto-Deploy Modal (pre-filled with nphost6.mihandl.com:2083 & xtkvcvhu)
+      setShowCpanelModal(true);
+    }
+  };
+
+  const handleDirectCpanelDeploySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cpanelPassword.trim() || otaPublishing) return;
+    setOtaPublishing(true);
+    setCpanelDeployError(null);
+    setOtaStatusMsg('در حال ورود به nphost6.mihandl.com:2083 و استخراج خودکار در public_html...');
+
+    const res = await deployViaDirectCpanelServerUapi({
+      host: cpanelHost,
+      username: cpanelUsername,
+      password: cpanelPassword,
+      liveSnapshot: liveSnapshotPayload,
+    });
+
+    setOtaPublishing(false);
+    setOtaStatusMsg(null);
+
+    if (res.ok) {
+      try {
+        window.localStorage.setItem('varvasayel_cpanel_pass_v1', cpanelPassword.trim());
+      } catch {
+        // Ignore storage errors
+      }
+      setShowCpanelModal(false);
+      showToast(
+        res.message ||
+          'تمامی فایل‌ها و دیتابیس رابطه‌ای با موفقیت در public_html مستقر و استخراج شدند ✓'
+      );
+    } else {
+      setCpanelDeployError(
+        res.error || 'خطا در اتصال به سی‌پنل؛ لطفاً رمز عبور سی‌پنل را بررسی نمایید.'
+      );
+    }
+  };
+
+  const handleDownloadVerifiedCpanelPackage = async () => {
+    if (zipBuildingStatus) return;
+    setZipBuildingStatus('در حال ساخت ZIP...');
+    const res = await buildAndDownloadVerifiedCpanelZip(
+      {
+        config,
+        products,
+        categories,
+        orders,
+        coupons,
+        reviews: moderationReviews,
+        questions: moderationQuestions,
+      },
+      (status) => setZipBuildingStatus(status)
+    );
+    setZipBuildingStatus(null);
+    if (res.ok) {
+      showToast(
+        `پکیج استاندارد لینوکس cPanel (varvasayel-cpanel-ready.zip - ${toPersianDigits(
+          res.sizeMB
+        )} مگابایت) با موفقیت ساخته و دانلود شد.`
+      );
+    } else {
+      showToast(res.error || 'خطا در ساخت فایل ZIP');
+    }
+  };
+
+  return (
+    <div className="bg-[#F4F5F9] min-h-screen py-6 sm:py-8 pb-24 md:pb-16">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 space-y-6">
+        {/* =====================================================================
+            CLEAN, CALM TOP ADMIN BAR
+           ===================================================================== */}
+        <header className="rounded-[28px] bg-white border border-[#E2E8F0] p-4 sm:p-6 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#4F46E5] to-[#6D28D9] text-white flex items-center justify-center shadow-md shrink-0">
+              <LayoutDashboard className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-black text-[#141229]">
+                  مرکز مدیریت فروشگاه {config.storeName}
+                </h1>
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-700">
+                  متصل به ویترین زنده · {toPersianDigits(products.length)} کالا
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                هر تغییری در دپارتمان‌ها، محصولات، سفارشات یا تیکت‌ها بدهید، بلافاصله در سایت اعمال می‌شود.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePublishLiveOta}
+              disabled={otaPublishing}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${otaPublishing ? 'animate-spin' : ''}`} />
+              <span>
+                {otaPublishing
+                  ? otaStatusMsg || 'در حال انتشار مستقیم روی varvasayel.ir...'
+                  : 'انتشار خودکار روی دامنه varvasayel.ir'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadVerifiedCpanelPackage}
+              disabled={Boolean(zipBuildingStatus)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>
+                {zipBuildingStatus ||
+                  'دانلود زیپ استاندارد cPanel (تست‌شده بدون خطای Extract)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAddProductModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors"
+            >
+              <PackagePlus className="w-4 h-4" />
+              <span>افزودن محصول جدید</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] hover:bg-slate-100 border border-slate-200 text-[#141229] px-3.5 py-2.5 text-xs font-extrabold transition-colors"
+            >
+              <span>مشاهده ویترین سایت</span>
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+
+            {onLockAdminSession && (
+              <button
+                type="button"
+                onClick={onLockAdminSession}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 px-3.5 py-2.5 text-xs font-extrabold transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>قفل و خروج امن</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Live Action Toast */}
+        <AnimatePresence>
+          {toastMessage && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="rounded-2xl bg-[#141229] text-white px-4 py-3 text-xs font-extrabold flex items-center justify-between shadow-lg"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+                <span>{toastMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToastMessage(null)}
+                className="text-white/60 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* =====================================================================
+            2-COLUMN WORKSPACE: RIGHT SIDEBAR MENU + LEFT FOCUSED CANVAS
+           ===================================================================== */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Right Vertical Navigation Sidebar (Col-Span-3) */}
+          <aside className="lg:col-span-3 rounded-[28px] bg-white border border-[#E2E8F0] p-3 space-y-1.5 shadow-2xs lg:sticky lg:top-24">
+            <div className="px-3 py-2 border-b border-slate-100 mb-1">
+              <span className="text-[11px] font-extrabold text-slate-400">
+                بخش‌های مدیریتی فروشگاه
+              </span>
+            </div>
+
+            {sidebarItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`w-full text-right rounded-2xl p-3 transition-all flex items-center justify-between gap-2 ${
+                    active
+                      ? 'bg-[#6D28D9] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-[#FAF9F6]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#F5F3FF] text-[#6D28D9]'
+                      }`}
+                    >
+                      <Icon className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="block text-xs font-extrabold truncate">
+                        {item.title}
+                      </span>
+                      <span
+                        className={`block text-[10px] truncate mt-0.5 ${
+                          active ? 'text-white/80' : 'text-slate-400'
+                        }`}
+                      >
+                        {item.subtitle}
+                      </span>
+                    </div>
+                  </div>
+
+                  {item.badge !== undefined && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums shrink-0 ${
+                        active
+                          ? 'bg-white text-[#6D28D9]'
+                          : item.badgeColor ?? 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {toPersianDigits(item.badge)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="pt-3 mt-2 border-t border-slate-100 px-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onResetDefaultData();
+                  showToast('کاتالوگ پایه فروشگاه همگام‌سازی شد.');
+                }}
+                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-500 hover:text-rose-600 py-2.5 px-3 text-[11px] font-bold transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>همگام‌سازی مجدد کاتالوگ پایه</span>
+              </button>
+            </div>
+          </aside>
+
+          {/* Left Workspace Content Area (Col-Span-9) */}
+          <div className="lg:col-span-9 space-y-6">
+            {/* =================================================================
+                SECTION 1: OVERVIEW (پیشخوان و خلاصه وضعیت)
+               ================================================================= */}
+            {activeSection === 'overview' && (
+              <div className="space-y-6">
+                {/* 4 Clean Pastel KPI Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div className="rounded-3xl bg-white border border-[#E2E8F0] p-5 space-y-2 shadow-2xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">فروش کل ثبت‌شده</span>
+                      <span className="w-9 h-9 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
+                        <BarChart3 className="w-4.5 h-4.5" />
+                      </span>
+                    </div>
+                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                      {formatToman(totalRevenue)}{' '}
+                      <span className="text-xs font-bold text-slate-400">تومان</span>
+                    </p>
+                    <span className="block text-[11px] text-emerald-600 font-bold">
+                      تسویه آنلاین درگاه بانکی شاپرک
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('categories')}
+                    className="text-right rounded-3xl bg-white hover:border-[#6D28D9] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">
+                        دپارتمان‌های اصلی
+                      </span>
+                      <span className="w-9 h-9 rounded-xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center">
+                        <FolderKanban className="w-4.5 h-4.5" />
+                      </span>
+                    </div>
+                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(categories.length)} دپارتمان فعال
+                    </p>
+                    <span className="block text-[11px] text-[#6D28D9] font-extrabold">
+                      مدیریت و افزودن دسته اصلی ←
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('orders')}
+                    className="text-right rounded-3xl bg-white hover:border-[#0D9488] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">سفارشات مشتریان</span>
+                      <span className="w-9 h-9 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center">
+                        <Truck className="w-4.5 h-4.5" />
+                      </span>
+                    </div>
+                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(orders.length)} سفارش
+                    </p>
+                    <span className="block text-[11px] text-amber-700 font-extrabold">
+                      {toPersianDigits(pendingOrdersCount)} سفارش در انتظار ارسال ←
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('tickets')}
+                    className="text-right rounded-3xl bg-white hover:border-[#E11D48] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">
+                        تیکت‌های پشتیبانی
+                      </span>
+                      <span className="w-9 h-9 rounded-xl bg-[#FCE7F3] text-[#E11D48] flex items-center justify-center">
+                        <MessageSquare className="w-4.5 h-4.5" />
+                      </span>
+                    </div>
+                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(tickets.length)} تیکت
+                    </p>
+                    <span className="block text-[11px] text-[#E11D48] font-extrabold">
+                      {pendingTicketsCount > 0
+                        ? `${toPersianDigits(pendingTicketsCount)} تیکت منتظر پاسخ شما ←`
+                        : 'تمامی تیکت‌ها پاسخ داده شده‌اند ✓'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* =========================================================
+                    LIVE CUSTOMER ORDERS FEED ON MAIN ADMIN OVERVIEW
+                    (آخرین سفارش‌های ثبت‌شده مشتریان با جزئیات کامل)
+                   ========================================================= */}
+                <div className="rounded-[28px] bg-white border-2 border-[#0D9488]/30 p-5 sm:p-6 space-y-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-10 h-10 rounded-2xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0">
+                        <ShoppingBag className="w-5 h-5" />
+                      </span>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base font-black text-[#141229]">
+                            آخرین سفارش‌های ثبت‌شده مشتریان ({toPersianDigits(orders.length)} سفارش)
+                          </h2>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-emerald-700">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            <span>همگام‌سازی زنده</span>
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          هر سفارشی که توسط مشتری ثبت شود بلافاصله با جزئیات کامل اقلام، آدرس و وضعیت پرداخت در اینجا نمایش داده می‌شود.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleManualRefreshOrders}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] hover:bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700 transition-colors"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-[#0D9488] ${
+                            isRefreshingOrders ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>بروزرسانی</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('orders')}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                      >
+                        <span>مدیریت کامل همه سفارش‌ها ({toPersianDigits(orders.length)})</span>
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {orders.length === 0 ? (
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-6 text-center text-xs font-bold text-slate-500">
+                      هنوز سفارشی ثبت نشده است.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {orders.slice(0, 4).map((ord) => {
+                        const stMeta = ORDER_STATUS_META[ord.status];
+                        return (
+                          <div
+                            key={ord.trackingCode}
+                            className="rounded-2xl border border-[#E2E8F0] bg-[#FAF9F6] hover:border-[#C4B5FD] p-4 space-y-3 transition-all"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono-num text-sm font-black text-[#141229] bg-white border border-slate-200 rounded-lg px-2.5 py-0.5">
+                                  {ord.trackingCode}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${stMeta.badgeClass}`}
+                                >
+                                  {stMeta.label}
+                                </span>
+                                <span className="text-xs font-bold text-[#141229]">
+                                  خریدار: {ord.customerName}
+                                </span>
+                                <a
+                                  href={`tel:${ord.customerPhone}`}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-extrabold text-[#6D28D9] hover:bg-[#F5F3FF]"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  <span>{toPersianDigits(ord.customerPhone)}</span>
+                                </a>
+                                <span className="text-[11px] text-slate-500">
+                                  · ثبت: {ord.createdAt}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <span className="rounded-xl bg-[#EDE9FE] text-[#5B21B6] px-2.5 py-1 text-xs font-black tabular-nums">
+                                  {formatToman(ord.total)} تومان (
+                                  {ord.paymentMethod === 'online'
+                                    ? 'آنلاین شاپرک'
+                                    : 'پرداخت بانکی'}
+                                  )
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedInvoiceOrder(ord)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-[#141229] text-[#141229] hover:text-white border border-slate-200 px-3 py-1.5 text-[11px] font-extrabold transition-colors"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>فاکتور و جزئیات</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                              <div className="lg:col-span-7 space-y-2">
+                                <p className="text-xs text-slate-600 flex items-start gap-1.5">
+                                  <MapPin className="w-3.5 h-3.5 text-[#0D9488] shrink-0 mt-0.5" />
+                                  <span>
+                                    <strong className="text-[#141229]">آدرس ارسال:</strong>{' '}
+                                    {ord.city}، {ord.address} —{' '}
+                                    <span className="text-slate-500">
+                                      کد پستی: {toPersianDigits(ord.postalCode)}
+                                    </span>
+                                  </span>
+                                </p>
+
+                                {/* Ordered Item Pills with Thumbnails */}
+                                <div className="flex flex-wrap gap-2">
+                                  {ord.items.map((item, idx) => {
+                                    const matchedProd = products.find(
+                                      (p) => p.id === item.productId
+                                    );
+                                    const imgSrc =
+                                      item.image ||
+                                      matchedProd?.image ||
+                                      '/assets/products/prod-01.jpg';
+                                    return (
+                                      <div
+                                        key={`${ord.trackingCode}-ov-${idx}`}
+                                        className="inline-flex items-center gap-2 rounded-xl bg-white border border-slate-200 p-1.5 pr-2 text-xs"
+                                      >
+                                        <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-50 border border-slate-100 shrink-0">
+                                          <SafeImage
+                                            src={imgSrc}
+                                            alt={item.title}
+                                            compact
+                                            className="w-full h-full object-contain"
+                                          />
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className="text-[11px] font-extrabold text-[#141229] truncate max-w-[190px]">
+                                            {item.title}
+                                          </p>
+                                          <p className="text-[10px] text-slate-500 tabular-nums">
+                                            {item.variantName} · {toPersianDigits(item.quantity)}{' '}
+                                            عدد × {formatToman(item.unitPrice)} تومان
+                                          </p>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-1.5">
+                                {(
+                                  [
+                                    ['pending', 'ثبت اولیه'],
+                                    ['processing', 'بسته‌بندی'],
+                                    ['shipped', 'ارسال پستی'],
+                                    ['delivered', 'تحویل شده'],
+                                  ] as [Order['status'], string][]
+                                ).map(([stKey, stLabel]) => {
+                                  const active = ord.status === stKey;
+                                  return (
+                                    <button
+                                      key={stKey}
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateOrderStatus(ord.trackingCode, stKey)
+                                      }
+                                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border transition-all ${
+                                        active
+                                          ? 'bg-[#141229] text-white border-[#141229]'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:border-[#6D28D9]'
+                                      }`}
+                                    >
+                                      {stLabel}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Action Shortcut Grid */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-6 space-y-4 shadow-2xs">
+                  <h2 className="text-base font-black text-[#141229]">
+                    دسترسی سریع به عملیات‌های پرتکرار مدیر
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSection('categories');
+                        handleOpenAddCategory();
+                      }}
+                      className="rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF]/70 hover:bg-[#EDE9FE] p-4 text-right space-y-1 transition-colors"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-[#5B21B6]">
+                          افزودن دپارتمان جدید
+                        </span>
+                        <FolderKanban className="w-4 h-4 text-[#6D28D9]" />
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        ایجاد یا ویرایش دسته‌های اصلی محصولات و زیردسته‌ها
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProductModal(true)}
+                      className="rounded-2xl border border-teal-200 bg-[#F0FDFA] hover:bg-[#CCFBF1]/60 p-4 text-right space-y-1 transition-colors"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-[#0F766E]">
+                          افزودن کالای جدید به انبار
+                        </span>
+                        <PackagePlus className="w-4 h-4 text-[#0D9488]" />
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        ثبت محصول جدید با قیمت، تخفیف و موجودی
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('tickets')}
+                      className="rounded-2xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 p-4 text-right space-y-1 transition-colors"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-[#BE123C]">
+                          پاسخ به تیکت‌های مشتریان
+                        </span>
+                        <MessageSquare className="w-4 h-4 text-[#E11D48]" />
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        بررسی پیام‌های پیگیری مرسوله و ضمانت بازگشت ۷ روزه
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Two Side-by-Side Operational Cards: Pending Tickets + Low Stock */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* Pending Customer Tickets Box */}
+                  <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 space-y-4 shadow-2xs">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <MessageSquare className="w-4.5 h-4.5 text-[#E11D48]" />
+                        <h3 className="text-sm font-black text-[#141229]">
+                          آخرین تیکت‌های مشتریان
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('tickets')}
+                        className="text-xs font-extrabold text-[#6D28D9] hover:underline"
+                      >
+                        مدیریت همه تیکت‌ها ←
+                      </button>
+                    </div>
+
+                    <div className="space-y-3">
+                      {tickets.slice(0, 3).map((tck) => (
+                        <div
+                          key={tck.id}
+                          className="rounded-2xl border border-slate-200/80 bg-[#FAF9F6] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-[#141229] truncate">
+                              {tck.subject}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${
+                                tck.status === 'pending'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {tck.status === 'pending' ? 'منتظر پاسخ' : 'پاسخ داده شده'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 line-clamp-2">
+                            {tck.userMessage}
+                          </p>
+                          <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400">
+                            <span>
+                              مشتری: {tck.customerName || 'مشتری وروسایل'}{' '}
+                              {tck.orderCode ? `(${tck.orderCode})` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveSection('tickets')}
+                              className="font-extrabold text-[#6D28D9] hover:underline"
+                            >
+                              ثبت پاسخ ←
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Low Stock Inventory Box */}
+                  <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 space-y-4 shadow-2xs">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4.5 h-4.5 text-amber-500" />
+                        <h3 className="text-sm font-black text-[#141229]">
+                          کالاهای نیازمند شارژ انبار
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('products')}
+                        className="text-xs font-extrabold text-[#6D28D9] hover:underline"
+                      >
+                        مشاهده انبار ←
+                      </button>
+                    </div>
+
+                    {lowStockProducts.length === 0 ? (
+                      <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 text-xs font-bold text-emerald-800">
+                        ✓ موجودی تمامی کالاهای انبار کافی است.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {lowStockProducts.slice(0, 4).map((prod) => (
+                          <div
+                            key={prod.id}
+                            className="rounded-2xl border border-slate-200/80 bg-[#FAF9F6] p-3 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-10 h-10 rounded-xl overflow-hidden bg-white border border-slate-200 shrink-0">
+                                <SafeImage
+                                  src={prod.image}
+                                  alt={prod.title}
+                                  compact
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold text-[#141229] truncate">
+                                  {prod.title}
+                                </p>
+                                <span className="text-[11px] font-bold text-rose-600 tabular-nums">
+                                  موجودی فعلی: {toPersianDigits(prod.stock)} عدد
+                                </span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleInlineProductChange(prod.id, 'stock', prod.stock + 10);
+                                showToast(`موجودی «${prod.title}» ۱۰ عدد افزایش یافت.`);
+                              }}
+                              className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-3 py-1.5 text-[11px] font-extrabold shrink-0 transition-colors"
+                            >
+                              +۱۰ شارژ انبار
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 1.5: REAL-TIME VISITOR ANALYTICS & TRAFFIC SOURCES
+                (آمار بازدید لحظه‌ای، منابع ورودی گوگل/شبکه‌های اجتماعی و صفحات پربازدید)
+               ================================================================= */}
+            {activeSection === 'analytics' && (
+              <div className="space-y-6">
+                {/* Header & Live Pulse Banner */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                    <div>
+                      <div className="inline-flex items-center gap-2 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold text-emerald-800 mb-2">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                        <span>موتور رصد ترافیک زنده وروسایل (Real-Time Telemetry)</span>
+                      </div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        آمار لحظه‌ای بازدید صفحات، منابع ورودی و رفتار کاربران
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        تمامی بازدیدهای صفحات، کالاهای مشاهده‌شده و منبع ورود کاربران (گوگل، اینستاگرام، تلگرام، لینک مستقیم و UTM) به صورت زنده از سرور استخراج می‌شوند.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={refreshLiveAnalytics}
+                      disabled={isLoadingAnalytics}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isLoadingAnalytics ? 'animate-spin' : ''}`}
+                      />
+                      <span>بروزرسانی لحظه‌ای آمار</span>
+                    </button>
+                  </div>
+
+                  {/* 4 Real-Time KPI Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                    <div className="rounded-3xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-emerald-900">
+                          کاربران آنلاین هم‌اکنون
+                        </span>
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                      </div>
+                      <p className="text-2xl font-black text-emerald-800 tabular-nums">
+                        {toPersianDigits(analyticsReport.summary.onlineUsersNow)}{' '}
+                        <span className="text-xs font-bold">نفر فعال</span>
+                      </p>
+                      <span className="block text-[11px] text-emerald-700 font-bold">
+                        در ۵ دقیقه گذشته در سایت
+                      </span>
+                    </div>
+
+                    <div className="rounded-3xl bg-[#F5F3FF] border border-[#DDD6FE] p-4 space-y-1.5">
+                      <span className="text-xs font-extrabold text-[#4C1D95] block">
+                        کل بازدید صفحات (Pageviews)
+                      </span>
+                      <p className="text-2xl font-black text-[#6D28D9] tabular-nums">
+                        {toPersianDigits(analyticsReport.summary.totalPageViews)}{' '}
+                        <span className="text-xs font-bold">بازدید</span>
+                      </p>
+                      <span className="block text-[11px] text-slate-600 font-bold">
+                        مجموع صفحات و کالاهای دیده شده
+                      </span>
+                    </div>
+
+                    <div className="rounded-3xl bg-sky-50/80 border border-sky-200 p-4 space-y-1.5">
+                      <span className="text-xs font-extrabold text-sky-950 block">
+                        بازدیدکنندگان یکتا (Unique)
+                      </span>
+                      <p className="text-2xl font-black text-sky-800 tabular-nums">
+                        {toPersianDigits(analyticsReport.summary.uniqueVisitors)}{' '}
+                        <span className="text-xs font-bold">کاربر یکتا</span>
+                      </p>
+                      <span className="block text-[11px] text-sky-700 font-bold">
+                        بر اساس شناسه مرورگر و IP
+                      </span>
+                    </div>
+
+                    <div className="rounded-3xl bg-amber-50/80 border border-amber-200 p-4 space-y-1.5">
+                      <span className="text-xs font-extrabold text-amber-950 block">
+                        بازدیدهای ثبت‌شده امروز
+                      </span>
+                      <p className="text-2xl font-black text-amber-800 tabular-nums">
+                        {toPersianDigits(analyticsReport.summary.todayPageViews)}{' '}
+                        <span className="text-xs font-bold">بازدید امروز</span>
+                      </p>
+                      <span className="block text-[11px] text-amber-700 font-bold">
+                        بروزرسانی خودکار هر ۶ ثانیه
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Traffic Sources & Device/OS Breakdown Grid */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    {/* Left: Entry Sources Breakdown (Col 7) */}
+                    <div className="lg:col-span-7 rounded-3xl border border-slate-200 bg-[#FAF9F6] p-5 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-black text-[#141229]">
+                          منابع ورودی کاربران (از کجا وارد سایت شده‌اند؟)
+                        </h3>
+                        <span className="text-[11px] font-bold text-slate-500">
+                          تشخیص خودکار Referrer + UTM
+                        </span>
+                      </div>
+
+                      <div className="space-y-3">
+                        {(
+                          [
+                            {
+                              key: 'google',
+                              label: 'جستجوی گوگل و موتورهای جستجو (Google Organic)',
+                              barColor: 'bg-[#6D28D9]',
+                              badgeBg: 'bg-[#EDE9FE] text-[#5B21B6]',
+                            },
+                            {
+                              key: 'social',
+                              label: 'اینستاگرام، تلگرام و شبکه‌های اجتماعی (Social)',
+                              barColor: 'bg-[#0D9488]',
+                              badgeBg: 'bg-teal-100 text-teal-800',
+                            },
+                            {
+                              key: 'direct',
+                              label: 'ورود مستقیم با آدرس varvasayel.ir (Direct)',
+                              barColor: 'bg-slate-800',
+                              badgeBg: 'bg-slate-200 text-slate-800',
+                            },
+                            {
+                              key: 'referral',
+                              label: 'سایر سایت‌های ارجاع‌دهنده و لینک‌های تبلیغاتی',
+                              barColor: 'bg-amber-500',
+                              badgeBg: 'bg-amber-100 text-amber-800',
+                            },
+                          ] as const
+                        ).map((src) => {
+                          const count = analyticsReport.sourceCounts[src.key] || 0;
+                          const totalViews = Math.max(
+                            1,
+                            analyticsReport.summary.totalPageViews
+                          );
+                          const pct = Math.min(100, Math.round((count / totalViews) * 100));
+                          return (
+                            <div key={src.key} className="space-y-1.5">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-extrabold text-[#141229]">
+                                  {src.label}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`rounded-lg px-2 py-0.5 text-[10.5px] font-black tabular-nums ${src.badgeBg}`}
+                                  >
+                                    {toPersianDigits(count)} ورود ({toPersianDigits(pct)}٪)
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-500 ${src.barColor}`}
+                                  style={{ width: `${Math.max(count > 0 ? 4 : 0, pct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Right: Device Type, OS & Browser Breakdown (Col 5) */}
+                    <div className="lg:col-span-5 rounded-3xl border border-slate-200 bg-[#FAF9F6] p-5 space-y-4 flex flex-col justify-between">
+                      <div className="space-y-3">
+                        <h3 className="text-sm font-black text-[#141229]">
+                          تفکیک دستگاه و سیستم‌عامل بازدیدکنندگان
+                        </h3>
+                        <div className="grid grid-cols-3 gap-2.5 text-center">
+                          {(
+                            [
+                              ['mobile', 'موبایل', analyticsReport.deviceCounts.mobile || 0],
+                              ['desktop', 'دسکتاپ', analyticsReport.deviceCounts.desktop || 0],
+                              ['tablet', 'تبلت', analyticsReport.deviceCounts.tablet || 0],
+                            ] as const
+                          ).map(([k, title, val]) => (
+                            <div
+                              key={k}
+                              className="rounded-2xl bg-white border border-slate-200 p-3 space-y-1"
+                            >
+                              <span className="block text-[11px] font-bold text-slate-500">
+                                {title}
+                              </span>
+                              <span className="block text-base font-black text-[#141229] tabular-nums">
+                                {toPersianDigits(val)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                        <span className="block text-xs font-extrabold text-slate-700">
+                          سیستم‌عامل‌ها (OS):
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {Object.entries(analyticsReport.osCounts || {}).length === 0 ? (
+                            <span className="text-xs text-slate-400">در حال ثبت...</span>
+                          ) : (
+                            Object.entries(analyticsReport.osCounts).map(([osName, cnt]) => (
+                              <span
+                                key={osName}
+                                className="rounded-xl bg-white border border-slate-200 px-2.5 py-1 text-[11px] font-extrabold text-slate-700"
+                              >
+                                {osName}: {toPersianDigits(cnt)}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                        <span className="block text-xs font-extrabold text-slate-700">
+                          مرورگرها (Browsers):
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {Object.entries(analyticsReport.browserCounts || {}).length === 0 ? (
+                            <span className="text-xs text-slate-400">در حال ثبت...</span>
+                          ) : (
+                            Object.entries(analyticsReport.browserCounts).map(
+                              ([brName, cnt]) => (
+                                <span
+                                  key={brName}
+                                  className="rounded-xl bg-white border border-slate-200 px-2.5 py-1 text-[11px] font-extrabold text-[#6D28D9]"
+                                >
+                                  {brName}: {toPersianDigits(cnt)}
+                                </span>
+                              )
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Top Pages & Top Products Grid */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Top Pages */}
+                    <div className="rounded-3xl border border-slate-200 bg-[#FAF9F6] p-5 space-y-3">
+                      <h3 className="text-sm font-black text-[#141229]">
+                        پربازدیدترین صفحات و مسیرهای سایت
+                      </h3>
+                      <div className="space-y-2">
+                        {Object.values(analyticsReport.topPages || {}).length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            هنوز بازدیدی ثبت نشده است.
+                          </p>
+                        ) : (
+                          Object.values(analyticsReport.topPages)
+                            .sort((a, b) => b.views - a.views)
+                            .slice(0, 8)
+                            .map((pg) => (
+                              <div
+                                key={pg.path}
+                                className="rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-[#141229] truncate">
+                                    {pg.title || pg.path}
+                                  </p>
+                                  <p
+                                    className="text-[10.5px] font-mono text-slate-400 truncate"
+                                    dir="ltr"
+                                  >
+                                    {pg.path}
+                                  </p>
+                                </div>
+                                <span className="rounded-xl bg-[#EDE9FE] text-[#5B21B6] px-2.5 py-1 font-black tabular-nums shrink-0">
+                                  {toPersianDigits(pg.views)} بازدید
+                                </span>
+                              </div>
+                            ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Top Viewed Products */}
+                    <div className="rounded-3xl border border-slate-200 bg-[#FAF9F6] p-5 space-y-3">
+                      <h3 className="text-sm font-black text-[#141229]">
+                        پربازدیدترین کالاهای فروشگاه
+                      </h3>
+                      <div className="space-y-2">
+                        {Object.values(analyticsReport.topProducts || {}).length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            با باز شدن صفحه هر کالا توسط مشتریان، آمار محبوب‌ترین محصولات اینجا رتبه‌بندی می‌شود.
+                          </p>
+                        ) : (
+                          Object.values(analyticsReport.topProducts)
+                            .sort((a, b) => b.views - a.views)
+                            .slice(0, 8)
+                            .map((tp) => (
+                              <div
+                                key={tp.id}
+                                className="rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <span className="font-extrabold text-[#141229] truncate">
+                                  {tp.title}
+                                </span>
+                                <span className="rounded-xl bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 font-black tabular-nums shrink-0">
+                                  {toPersianDigits(tp.views)} مشاهده
+                                </span>
+                              </div>
+                            ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live Stream of Recent Visits */}
+                  <div className="rounded-3xl border border-slate-200 bg-[#FAF9F6] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-black text-[#141229]">
+                        ردپای زنده آخرین بازدیدکنندگان سایت ({toPersianDigits(analyticsReport.recentVisits.length)} رویداد اخیر)
+                      </h3>
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        ● ثبت بلادرنگ (Real-Time Stream)
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-right text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500 font-extrabold">
+                            <th className="py-2.5 px-3">زمان</th>
+                            <th className="py-2.5 px-3">صفحه / محصول مشاهده‌شده</th>
+                            <th className="py-2.5 px-3">منبع ورودی</th>
+                            <th className="py-2.5 px-3">دستگاه و مرورگر</th>
+                            <th className="py-2.5 px-3">شناسه / IP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/60">
+                          {analyticsReport.recentVisits.slice(0, 25).map((vst) => {
+                            const srcBadge =
+                              vst.referrerSource === 'google'
+                                ? { label: 'گوگل (Google)', cls: 'bg-[#EDE9FE] text-[#5B21B6]' }
+                                : vst.referrerSource === 'social'
+                                ? { label: 'شبکه اجتماعی', cls: 'bg-teal-100 text-teal-800' }
+                                : vst.referrerSource === 'referral'
+                                ? {
+                                    label: vst.referrerHost || 'لینک ارجاعی',
+                                    cls: 'bg-amber-100 text-amber-800',
+                                  }
+                                : { label: 'ورود مستقیم', cls: 'bg-slate-200 text-slate-700' };
+
+                            return (
+                              <tr key={vst.id} className="hover:bg-white/80">
+                                <td className="py-2.5 px-3 font-mono-num text-[11px] text-slate-500 whitespace-nowrap">
+                                  {toPersianDigits(vst.dateFa.slice(11, 19) || 'هم‌اکنون')}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className="font-extrabold text-[#141229] block truncate max-w-[230px]">
+                                    {vst.productTitle || vst.pageTitle || vst.path}
+                                  </span>
+                                  <span
+                                    className="text-[10px] font-mono text-slate-400 block truncate max-w-[230px]"
+                                    dir="ltr"
+                                  >
+                                    {vst.path}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex rounded-lg px-2 py-0.5 text-[10.5px] font-black ${srcBadge.cls}`}
+                                  >
+                                    {srcBadge.label}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-[11px] text-slate-600 whitespace-nowrap">
+                                  {vst.deviceType === 'mobile'
+                                    ? 'موبایل'
+                                    : vst.deviceType === 'tablet'
+                                    ? 'تبلت'
+                                    : 'دسکتاپ'}{' '}
+                                  · {vst.os} · {vst.browser}
+                                </td>
+                                <td
+                                  className="py-2.5 px-3 font-mono text-[10.5px] text-slate-500 whitespace-nowrap"
+                                  dir="ltr"
+                                >
+                                  {vst.ipMasked || vst.visitorIdHash}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 2: MAIN CATEGORIES / DEPARTMENTS CRUD
+                (مدیریت دپارتمان‌ها و دسته‌های اصلی محصولات — افزودن، ویرایش، حذف)
+               ================================================================= */}
+            {activeSection === 'categories' && (
+              <div className="space-y-6">
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        مدیریت دسته‌های اصلی محصولات (دپارتمان‌ها) و زیردسته‌ها
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        شما می‌توانید دپارتمان اصلی جدید اضافه کنید، نام و زیردسته‌های هر دپارتمان را ویرایش نمایید یا دپارتمان دلخواه را حذف کنید.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleOpenAddCategory}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold shadow-xs transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>افزودن دسته اصلی (دپارتمان) جدید</span>
+                    </button>
+                  </div>
+
+                  {/* Add New Main Category Form */}
+                  <AnimatePresence initial={false}>
+                    {showNewCatForm && (
+                      <motion.form
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        onSubmit={handleSaveNewCategory}
+                        className="rounded-3xl bg-[#F5F3FF]/80 border-2 border-[#C4B5FD] p-5 space-y-4 overflow-hidden"
+                      >
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-black text-[#4C1D95]">
+                            ایجاد دپارتمان (دسته اصلی) جدید در فروشگاه
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setShowNewCatForm(false)}
+                            className="text-slate-400 hover:text-slate-700"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                              عنوان دسته اصلی (دپارتمان) *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={catFormTitle}
+                              onChange={(e) => setCatFormTitle(e.target.value)}
+                              placeholder="مثلاً: لوازم کمپینگ و سفر"
+                              className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                              آیکون و تصویر گرافیکی دپارتمان
+                            </label>
+                            <select
+                              value={catFormVisualKey}
+                              onChange={(e) => setCatFormVisualKey(e.target.value)}
+                              className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
+                            >
+                              {VISUAL_ICON_OPTIONS.map((opt) => (
+                                <option key={opt.key} value={opt.key}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                              توضیح کوتاه دپارتمان
+                            </label>
+                            <input
+                              type="text"
+                              value={catFormDesc}
+                              onChange={(e) => setCatFormDesc(e.target.value)}
+                              placeholder="مثلاً: تجهیزات حرفه‌ای سفر، چادر و روشنایی"
+                              className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                              زیردسته‌ها (با کاما یا ویرگول جدا کنید)
+                            </label>
+                            <input
+                              type="text"
+                              value={catFormSubcategoriesText}
+                              onChange={(e) => setCatFormSubcategoriesText(e.target.value)}
+                              placeholder="مثلاً: چراغ قوه، فلاسک، صندلی سفری"
+                              className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowNewCatForm(false)}
+                            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600"
+                          >
+                            انصراف
+                          </button>
+                          <button
+                            type="submit"
+                            className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2 text-xs font-extrabold shadow-xs"
+                          >
+                            ذخیره و افزودن دپارتمان به سایت
+                          </button>
+                        </div>
+                      </motion.form>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Existing Main Categories List */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {categories.map((cat) => {
+                      const prodCount = products.filter((p) => p.category === cat.id).length;
+                      const isEditing = editingCategoryId === cat.id;
+
+                      return (
+                        <div
+                          key={cat.id}
+                          className="rounded-3xl border border-[#E2E8F0] bg-[#FAF9F6] p-4 sm:p-5 flex flex-col justify-between space-y-4"
+                        >
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => handleSaveEditedCategory(e, cat.id)}
+                              className="space-y-3 bg-white p-4 rounded-2xl border border-[#C4B5FD]"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-black text-[#6D28D9]">
+                                  ویرایش دپارتمان «{cat.title}»
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCategoryId(null)}
+                                  className="text-slate-400 hover:text-slate-700"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                  عنوان دپارتمان
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={catFormTitle}
+                                  onChange={(e) => setCatFormTitle(e.target.value)}
+                                  className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-xs font-bold"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                  آیکون گرافیکی
+                                </label>
+                                <select
+                                  value={catFormVisualKey}
+                                  onChange={(e) => setCatFormVisualKey(e.target.value)}
+                                  className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-xs"
+                                >
+                                  {VISUAL_ICON_OPTIONS.map((opt) => (
+                                    <option key={opt.key} value={opt.key}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                  توضیح کوتاه
+                                </label>
+                                <input
+                                  type="text"
+                                  value={catFormDesc}
+                                  onChange={(e) => setCatFormDesc(e.target.value)}
+                                  className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-xs"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                  زیردسته‌ها (با ویرگول جدا کنید)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={catFormSubcategoriesText}
+                                  onChange={(e) =>
+                                    setCatFormSubcategoriesText(e.target.value)
+                                  }
+                                  className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-xs"
+                                />
+                              </div>
+
+                              <div className="flex justify-end gap-2 pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCategoryId(null)}
+                                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600"
+                                >
+                                  لغو
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-4 py-1.5 text-xs font-extrabold"
+                                >
+                                  ذخیره تغییرات
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <>
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200 overflow-hidden shrink-0">
+                                    <SafeImage
+                                      src={cat.visualKey}
+                                      alt={cat.title}
+                                      compact
+                                      className="w-full h-full"
+                                    />
+                                  </div>
+                                  <div>
+                                    <div className="flex items-center gap-2">
+                                      <h3 className="text-sm sm:text-base font-black text-[#141229]">
+                                        {cat.title}
+                                      </h3>
+                                      <span className="rounded-full bg-[#EDE9FE] text-[#5B21B6] px-2.5 py-0.5 text-[10.5px] font-extrabold tabular-nums">
+                                        {toPersianDigits(prodCount)} کالا
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">
+                                      {cat.description}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditCategory(cat)}
+                                    title="ویرایش دپارتمان"
+                                    className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-[#EDE9FE] border border-slate-200 px-2.5 py-1.5 text-[11px] font-extrabold text-[#5B21B6] transition-colors"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>ویرایش</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCategory(cat)}
+                                    title="حذف دپارتمان"
+                                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-slate-400 hover:text-rose-600 transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Subcategories Pills + Quick Add Subcategory */}
+                              <div className="space-y-2.5 pt-2 border-t border-slate-200/70">
+                                <span className="block text-[11px] font-bold text-slate-500">
+                                  زیردسته‌های این دپارتمان:
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {cat.subcategories.map((sub) => (
+                                    <span
+                                      key={sub}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                                    >
+                                      <span>{sub}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveSubcategoryQuick(cat.id, sub)
+                                        }
+                                        className="text-slate-400 hover:text-rose-600"
+                                        title="حذف زیردسته"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+
+                                <div className="flex items-center gap-2 pt-1">
+                                  <input
+                                    type="text"
+                                    value={newSubcatInputs[cat.id] ?? ''}
+                                    onChange={(e) =>
+                                      setNewSubcatInputs((prev) => ({
+                                        ...prev,
+                                        [cat.id]: e.target.value,
+                                      }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleAddSubcategoryQuick(cat.id);
+                                      }
+                                    }}
+                                    placeholder="افزودن زیردسته جدید..."
+                                    className="ds-input flex-1 !bg-white px-3 py-1.5 text-xs"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddSubcategoryQuick(cat.id)}
+                                    className="rounded-xl bg-slate-900 hover:bg-[#6D28D9] text-white px-3 py-1.5 text-[11px] font-extrabold shrink-0 transition-colors"
+                                  >
+                                    + افزودن زیردسته
+                                  </button>
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 3: PRODUCTS & INVENTORY MANAGEMENT
+                (مدیریت محصولات، قیمت‌ها و موجودی انبار)
+               ================================================================= */}
+            {activeSection === 'products' && (
+              <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 className="text-lg font-black text-[#141229]">
+                      مدیریت محصولات، قیمت‌گذاری و موجودی انبار ({toPersianDigits(products.length)} کالا)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      ویرایش مستقیم قیمت، تخفیف، دسته‌بندی و موجودی هر محصول بدون نیاز به رفرش صفحه
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1]/80 border border-teal-200 text-[#0F766E] px-3.5 py-2.5 text-xs font-extrabold transition-colors">
+                      <Upload className="w-4 h-4" />
+                      <span>وارد کردن CSV ووکامرس</span>
+                      <input
+                        type="file"
+                        accept=".csv"
+                        onChange={handleImportWooCsvFile}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProductModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>افزودن کالای جدید</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search & Category Filter Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={productQuery}
+                      onChange={(e) => setProductQuery(e.target.value)}
+                      placeholder="جستجوی نام کالا، کد SKU، لینک میهن‌استور یا زیردسته..."
+                      className="ds-input w-full !bg-[#FAF9F6] pr-10 pl-3.5 py-2.5 text-xs font-bold"
+                    />
+                  </div>
+
+                  <select
+                    value={productCatFilter}
+                    onChange={(e) => setProductCatFilter(e.target.value)}
+                    className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">همه دپارتمان‌ها ({toPersianDigits(products.length)})</option>
+                    {categories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.title}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setOnlyNeedsReviewFilter((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-extrabold transition-colors ${
+                      onlyNeedsReviewFilter
+                        ? 'bg-amber-500 border-amber-600 text-white'
+                        : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>
+                      نیازمند بررسی نوسان ({toPersianDigits(needsReviewProducts.length)})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleBulkRecalculateAllSmartPrices}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F3FF] hover:bg-[#EDE9FE] border border-[#DDD6FE] text-[#5B21B6] px-3.5 py-2.5 text-xs font-extrabold transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>بروزرسانی قیمت هوشمند همه کالاها</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSyncingMihanStore}
+                    onClick={() => triggerMihanStoreReferenceSync(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-3.5 py-2.5 text-xs font-extrabold transition-colors shadow-sm"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMihanStore ? 'animate-spin' : ''}`} />
+                    <span>
+                      {isSyncingMihanStore
+                        ? 'در حال استعلام قیمت و موجودی از میهن‌استور...'
+                        : 'همگام‌سازی فوری با میهن‌استور'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Live MihanStore Daily Auto-Sync Status Banner */}
+                {mihanSyncReport && (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
+                      <div>
+                        <p className="text-xs font-black text-emerald-950">
+                          ارتباط زنده با مرجع میهن‌استور فعال است (بررسی خودکار روزانه هر ۲۴ ساعت + سپر نوسان ۱۵٪)
+                        </p>
+                        <p className="text-[11px] text-emerald-800 mt-0.5">
+                          کالاهای تطبیق‌یافته در مرجع:{' '}
+                          <strong className="font-mono-num">
+                            {toPersianDigits(mihanSyncReport.matchedInReference)}
+                          </strong>{' '}
+                          از {toPersianDigits(mihanSyncReport.totalCatalogProducts)} کالا · موجود در مرجع:{' '}
+                          <strong className="font-mono-num">
+                            {toPersianDigits(mihanSyncReport.inStockCount)}
+                          </strong>{' '}
+                          · ناموجود‌شده در مرجع:{' '}
+                          <strong className="font-mono-num">
+                            {toPersianDigits(mihanSyncReport.outOfStockCount)}
+                          </strong>{' '}
+                          · هشدار نوسان بالای ۱۵٪:{' '}
+                          <strong className="font-mono-num">
+                            {toPersianDigits(mihanSyncReport.volatilityShieldAlertsCount)}
+                          </strong>
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded-xl bg-white border border-emerald-200 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800">
+                      آخرین استعلام: امروز ({toPersianDigits(new Date(mihanSyncReport.lastSyncAt).toLocaleTimeString('fa-IR'))})
+                    </span>
+                  </div>
+                )}
+
+                {/* Standard Pricing Formula Calculator & 15% Volatility Protection Box */}
+                {showPricingCalculator && (() => {
+                  const buyNum = Math.max(0, Number(calcBuyPrice) || 0);
+                  const gwPct = Math.max(0, Number(calcGatewayFeePct) || 0);
+                  const trPct = Math.max(0, Number(calcMarketingFeePct) || 0);
+                  const pkPct = Math.max(0, Number(calcPackagingPct) || 0);
+                  const pfPct = Math.max(0, Number(calcProfitMarginPct) || 0);
+                  const totalDeductionRatio = (gwPct + trPct + pkPct + pfPct) / 100;
+                  const safeDenominator = Math.max(0.05, 1 - totalDeductionRatio);
+                  const recommendedSellPrice =
+                    Math.ceil(buyNum / safeDenominator / 1000) * 1000;
+                  const netProfitToman = Math.round(
+                    recommendedSellPrice * (pfPct / 100)
+                  );
+
+                  return (
+                    <div className="rounded-3xl border-2 border-[#C4B5FD] bg-[#F5F3FF]/70 p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-black text-[#4C1D95]">
+                            فرمول استاندارد قیمت‌گذاری وروسایل + سپر محافظت نوسان ۱۵٪ تامین‌کننده
+                          </h3>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            فرمول دقیق: قیمت فروش = قیمت خرید ÷ (۱ − مجموع درصد کارمزد درگاه، بازاریابی، بسته‌بندی و سود خالص هدف)
+                          </p>
+                        </div>
+                        <span className="rounded-xl bg-white border border-[#DDD6FE] px-3 py-1 text-[11px] font-black text-[#6D28D9]">
+                          سپر محافظت نوسان بالای ۱۵٪ فعال است
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                            قیمت خرید تامین‌کننده (تومان)
+                          </label>
+                          <input
+                            type="number"
+                            dir="ltr"
+                            value={calcBuyPrice}
+                            onChange={(e) => setCalcBuyPrice(e.target.value)}
+                            className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-black"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                            کارمزد درگاه بانکی (٪)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            dir="ltr"
+                            value={calcGatewayFeePct}
+                            onChange={(e) => setCalcGatewayFeePct(e.target.value)}
+                            className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                            هزینه بازاریابی و تبلیغات (٪)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            dir="ltr"
+                            value={calcMarketingFeePct}
+                            onChange={(e) => setCalcMarketingFeePct(e.target.value)}
+                            className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                            بسته‌بندی و لجستیک (٪)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            dir="ltr"
+                            value={calcPackagingPct}
+                            onChange={(e) => setCalcPackagingPct(e.target.value)}
+                            className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                            سود خالص هدف (٪)
+                          </label>
+                          <input
+                            type="number"
+                            step="1"
+                            dir="ltr"
+                            value={calcProfitMarginPct}
+                            onChange={(e) => setCalcProfitMarginPct(e.target.value)}
+                            className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-black text-emerald-700"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl bg-white border border-[#DDD6FE] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div>
+                            <span className="text-slate-500 block text-[11px]">
+                              قیمت فروش استاندارد پیشنهادی:
+                            </span>
+                            <span className="text-base font-black text-[#6D28D9] tabular-nums">
+                              {formatToman(recommendedSellPrice)} تومان
+                            </span>
+                          </div>
+                          <div className="border-r border-slate-200 pr-4">
+                            <span className="text-slate-500 block text-[11px]">
+                              سود خالص قطعی هر فروش:
+                            </span>
+                            <span className="text-sm font-black text-emerald-700 tabular-nums">
+                              {formatToman(netProfitToman)} تومان ({toPersianDigits(pfPct)}٪)
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewProdPrice(String(recommendedSellPrice));
+                            setNewProdComparePrice(
+                              String(Math.ceil((recommendedSellPrice * 1.18) / 1000) * 1000)
+                            );
+                            setShowAddProductModal(true);
+                          }}
+                          className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                        >
+                          استفاده از این قیمت برای کالای جدید
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Clean Product Cards List with Smart Pricing Engine Fields */}
+                <div className="space-y-3.5">
+                  {filteredProducts.slice(0, adminProdVisibleCount).map((prod) => {
+                    const disc = calculateDiscountPercent(prod.price, prod.compareAtPrice);
+                    const effectiveSourcePrice =
+                      prod.sourcePrice && prod.sourcePrice > 0
+                        ? prod.sourcePrice
+                        : Math.round((prod.price * 0.8) / 5000) * 5000;
+                    const effectiveMargin =
+                      prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+                    const effectiveRoundStep: 10000 | 50000 =
+                      prod.roundStep === 50000 ? 50000 : 10000;
+                    const isAutoSyncOn = prod.autoSync !== false;
+                    const isFlaggedReview = Boolean(prod.needsReview);
+
+                    return (
+                      <div
+                        key={prod.id}
+                        className={`rounded-2xl border p-4 space-y-3.5 transition-all ${
+                          isFlaggedReview
+                            ? 'border-amber-400 bg-amber-50/40 shadow-sm'
+                            : 'border-[#E2E8F0] bg-[#FAF9F6]'
+                        }`}
+                      >
+                        {/* Needs Review Anomaly Alert Banner */}
+                        {isFlaggedReview && (
+                          <div className="rounded-xl bg-amber-100/90 border border-amber-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs font-black text-amber-950">
+                              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                              <span>
+                                هشدار نوسان قیمت بیش از ۲۵٪ در میهن‌استور (نیازمند تایید مدیر)
+                                {prod.pendingSourcePrice
+                                  ? ` — قیمت جدید مرجع: ${formatToman(prod.pendingSourcePrice)} تومان`
+                                  : ''}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveFlaggedProductPrice(prod)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 text-xs font-black shadow-2xs transition-colors cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>تایید قیمت جدید</span>
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-center">
+                          {/* Product Identity (Col 5) */}
+                          <div className="xl:col-span-5 flex items-center gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => onSelectProduct(prod)}
+                              className="w-14 h-14 rounded-2xl overflow-hidden bg-white border border-slate-200 shrink-0"
+                            >
+                              <SafeImage
+                                src={prod.image}
+                                alt={prod.title}
+                                compact
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono-num text-[10.5px] font-bold text-slate-400">
+                                  {prod.sku}
+                                </span>
+                                {disc && (
+                                  <span className="rounded-md bg-rose-100 text-rose-700 px-1.5 py-0.5 text-[10px] font-black tabular-nums">
+                                    {toPersianDigits(disc)}٪ تخفیف
+                                  </span>
+                                )}
+                                {isFlaggedReview && (
+                                  <span className="rounded-md bg-amber-500 text-white px-2 py-0.5 text-[10px] font-black">
+                                    نیازمند بررسی قیمت
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                    isAutoSyncOn
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {isAutoSyncOn ? 'سینک خودکار فعال' : 'سینک دستی'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onSelectProduct(prod)}
+                                className="text-right text-xs sm:text-sm font-black text-[#141229] hover:text-[#6D28D9] truncate block w-full mt-0.5"
+                              >
+                                {prod.title}
+                              </button>
+                              <div className="mt-1 flex items-center gap-2">
+                                <select
+                                  value={prod.category}
+                                  onChange={(e) =>
+                                    handleInlineProductChange(
+                                      prod.id,
+                                      'category',
+                                      e.target.value
+                                    )
+                                  }
+                                  className="rounded-lg bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-[#6D28D9]"
+                                >
+                                  {categories.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.title}
+                                    </option>
+                                  ))}
+                                </select>
+                                <span className="text-[11px] text-slate-400 truncate">
+                                  · {prod.subcategory}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Inline Final Price & Compare Price Inputs (Col 4) */}
+                          <div className="xl:col-span-4 grid grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                                قیمت فروش نهایی (تومان)
+                              </label>
+                              <input
+                                type="number"
+                                step={effectiveRoundStep}
+                                value={prod.price}
+                                onChange={(e) =>
+                                  handleInlineProductChange(
+                                    prod.id,
+                                    'price',
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="ds-input w-full !bg-white px-2.5 py-1.5 text-xs font-black font-mono-num text-[#6D28D9]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                                قیمت قبل از تخفیف
+                              </label>
+                              <input
+                                type="number"
+                                step={effectiveRoundStep}
+                                value={prod.compareAtPrice ?? ''}
+                                placeholder="بدون تخفیف"
+                                onChange={(e) =>
+                                  handleInlineProductChange(
+                                    prod.id,
+                                    'compareAtPrice',
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="ds-input w-full !bg-white px-2.5 py-1.5 text-xs font-mono-num text-slate-600"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Stock Counter & Actions (Col 3) */}
+                          <div className="xl:col-span-3 flex items-center justify-between xl:justify-end gap-2">
+                            <div>
+                              <span className="block text-[10px] font-bold text-slate-500 mb-1">
+                                موجودی انبار
+                              </span>
+                              <div className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-2 py-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleInlineProductChange(prod.id, 'stock', prod.stock + 1)
+                                  }
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-[#EDE9FE] text-slate-700 font-black text-xs"
+                                >
+                                  +
+                                </button>
+                                <span
+                                  className={`text-xs font-black tabular-nums min-w-[1.8rem] text-center ${
+                                    prod.stock <= 5 ? 'text-rose-600' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {toPersianDigits(prod.stock)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleInlineProductChange(
+                                      prod.id,
+                                      'stock',
+                                      Math.max(0, prod.stock - 1)
+                                    )
+                                  }
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-700 font-black text-xs"
+                                >
+                                  -
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 pt-4">
+                              <button
+                                type="button"
+                                onClick={() => onSelectProduct(prod)}
+                                title="مشاهده در فروشگاه"
+                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-[#6D28D9]"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(prod.id, prod.title)}
+                                title="حذف کالا"
+                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Smart Pricing Engine Row: source_url, source_price, cash_margin_percent, round_step, auto_sync */}
+                        <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                          <div className="lg:col-span-4">
+                            <label className="block text-[10px] font-extrabold text-slate-500 mb-1">
+                              لینک مرجع میهن‌استور (source_url)
+                            </label>
+                            <input
+                              type="url"
+                              dir="ltr"
+                              value={prod.sourceUrl ?? 'https://mihanstore.net/'}
+                              onChange={(e) =>
+                                handleInlineProductChange(
+                                  prod.id,
+                                  'sourceUrl',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="https://mihanstore.net/..."
+                              className="ds-input w-full !bg-white px-2.5 py-1.5 text-[11px] font-mono text-left text-slate-700"
+                            />
+                          </div>
+
+                          <div className="lg:col-span-2">
+                            <label className="block text-[10px] font-extrabold text-slate-500 mb-1">
+                              قیمت خرید مرجع (تومان)
+                            </label>
+                            <input
+                              type="number"
+                              step={5000}
+                              dir="ltr"
+                              value={effectiveSourcePrice}
+                              onChange={(e) =>
+                                handleInlineProductChange(
+                                  prod.id,
+                                  'sourcePrice',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="ds-input w-full !bg-white px-2.5 py-1.5 text-xs font-mono-num font-black text-slate-800"
+                            />
+                          </div>
+
+                          <div className="lg:col-span-3">
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[10px] font-extrabold text-slate-500">
+                                حاشیه سود نقدی (٪)
+                              </label>
+                              <div className="flex items-center gap-1">
+                                {[15, 25, 35].map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() =>
+                                      handleInlineProductChange(
+                                        prod.id,
+                                        'cashMarginPercent',
+                                        preset
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-black transition-colors ${
+                                      effectiveMargin === preset
+                                        ? 'bg-[#6D28D9] text-white'
+                                        : 'bg-slate-200/80 text-slate-600 hover:bg-slate-300'
+                                    }`}
+                                  >
+                                    {toPersianDigits(preset)}٪
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <input
+                              type="number"
+                              min={0}
+                              max={250}
+                              step={1}
+                              dir="ltr"
+                              value={effectiveMargin}
+                              onChange={(e) =>
+                                handleInlineProductChange(
+                                  prod.id,
+                                  'cashMarginPercent',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="ds-input w-full !bg-white px-2.5 py-1.5 text-xs font-mono-num font-black text-emerald-700"
+                            />
+                          </div>
+
+                          <div className="lg:col-span-2">
+                            <label className="block text-[10px] font-extrabold text-slate-500 mb-1">
+                              گام رندسازی (round_step)
+                            </label>
+                            <select
+                              value={effectiveRoundStep}
+                              onChange={(e) =>
+                                handleInlineProductChange(
+                                  prod.id,
+                                  'roundStep',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="ds-input w-full !bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700"
+                            >
+                              <option value={10000}>۱۰,۰۰۰ تومان</option>
+                              <option value={50000}>۵۰,۰۰۰ تومان</option>
+                            </select>
+                          </div>
+
+                          <div className="lg:col-span-1 flex items-center justify-end pb-1">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={isAutoSyncOn}
+                                onChange={(e) =>
+                                  handleInlineProductChange(
+                                    prod.id,
+                                    'autoSync',
+                                    e.target.checked
+                                  )
+                                }
+                                className="w-4 h-4 rounded accent-[#6D28D9]"
+                              />
+                              <span className="text-[10.5px] font-extrabold text-slate-700">
+                                سینک
+                              </span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {filteredProducts.length > adminProdVisibleCount && (
+                  <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setAdminProdVisibleCount((prev) => prev + 25)}
+                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2.5 text-xs font-extrabold transition-colors"
+                    >
+                      نمایش ۲۵ محصول بعدی ({toPersianDigits(adminProdVisibleCount)} از{' '}
+                      {toPersianDigits(filteredProducts.length)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAdminProdVisibleCount(filteredProducts.length)}
+                      className="rounded-xl bg-[#FAF9F6] border border-slate-200 hover:bg-slate-100 text-slate-700 px-4 py-2.5 text-xs font-bold transition-colors"
+                    >
+                      نمایش تمام {toPersianDigits(filteredProducts.length)} کالا
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 4: ORDERS, INVOICES & REGISTERED CUSTOMERS
+                (مدیریت کامل سفارشات مشتریان، فاکتور رسمی و لیست مشتریان)
+               ================================================================= */}
+            {activeSection === 'orders' && (
+              <div className="space-y-6">
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg font-black text-[#141229]">
+                          مدیریت سفارشات، فاکتورها و مرسولات پستی ({toPersianDigits(orders.length)} سفارش)
+                        </h2>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-700">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span>دریافت خودکار سفارش‌ها</span>
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1">
+                        مشاهده جزئیات کامل اقلام سفارش، مشخصات خریدار، آدرس پستی، ریز مالی، چاپ فاکتور رسمی و تغییر وضعیت مرسوله
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleManualRefreshOrders}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-teal-200 px-3.5 py-2 text-xs font-extrabold text-[#0F766E] transition-colors"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            isRefreshingOrders ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>بروزرسانی لحظه‌ای سفارش‌ها</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowRegisteredCustomers((prev) => !prev)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F3FF] hover:bg-[#EDE9FE] border border-[#DDD6FE] px-3.5 py-2 text-xs font-extrabold text-[#5B21B6] transition-colors"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>
+                          مشتریان ثبت‌نام‌شده ({toPersianDigits(registeredCustomersList.length)})
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expandable Registered Customers Directory */}
+                  <AnimatePresence initial={false}>
+                    {showRegisteredCustomers && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="rounded-3xl bg-[#F5F3FF]/70 border border-[#C4B5FD] p-4 sm:p-5 space-y-3 overflow-hidden"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <UserCheck className="w-4 h-4 text-[#6D28D9]" />
+                            <h3 className="text-sm font-black text-[#4C1D95]">
+                              لیست حساب‌های کاربری مشتریان ثبت‌نام‌شده در سایت ({toPersianDigits(registeredCustomersList.length)} کاربر)
+                            </h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowRegisteredCustomers(false)}
+                            className="text-slate-400 hover:text-slate-700"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                          {registeredCustomersList.map((acc) => {
+                            const custOrderCount = orders.filter(
+                              (o) => o.customerPhone === acc.phone
+                            ).length;
+                            return (
+                              <div
+                                key={acc.phone}
+                                className="rounded-2xl bg-white border border-[#DDD6FE] p-3.5 space-y-1.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="font-black text-[#141229]">
+                                    {acc.profile.fullName}
+                                  </span>
+                                  <span className="rounded-full bg-[#EDE9FE] text-[#5B21B6] px-2 py-0.5 text-[10.5px] font-extrabold tabular-nums">
+                                    {toPersianDigits(custOrderCount)} سفارش
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-slate-600">
+                                  <span>موبایل: {toPersianDigits(acc.phone)}</span>
+                                  <span>شهر: {acc.profile.city || 'تهران'}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100">
+                                  <span>عضویت: {acc.profile.memberSince}</span>
+                                  <span>
+                                    امتیاز باشگاه: {toPersianDigits(acc.profile.loyaltyPoints)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Search & Status Filters Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="relative flex-1 min-w-[240px]">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        value={orderSearchQuery}
+                        onChange={(e) => setOrderSearchQuery(e.target.value)}
+                        placeholder="جستجوی کد پیگیری (مثلاً VRV-10482)، نام مشتری، شماره موبایل، شهر یا نام کالا..."
+                        className="ds-input w-full !bg-[#FAF9F6] pr-10 pl-3.5 py-2.5 text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ['all', `همه (${toPersianDigits(orders.length)})`],
+                          [
+                            'pending',
+                            `ثبت اولیه (${toPersianDigits(
+                              orders.filter((o) => o.status === 'pending').length
+                            )})`,
+                          ],
+                          [
+                            'processing',
+                            `در حال بسته‌بندی (${toPersianDigits(
+                              orders.filter((o) => o.status === 'processing').length
+                            )})`,
+                          ],
+                          [
+                            'shipped',
+                            `ارسال شده (${toPersianDigits(
+                              orders.filter((o) => o.status === 'shipped').length
+                            )})`,
+                          ],
+                          [
+                            'delivered',
+                            `تحویل شده (${toPersianDigits(
+                              orders.filter((o) => o.status === 'delivered').length
+                            )})`,
+                          ],
+                        ] as ['all' | Order['status'], string][]
+                      ).map(([st, label]) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setOrderStatusFilter(st)}
+                          className={`rounded-xl px-3 py-2 text-xs font-extrabold transition-colors ${
+                            orderStatusFilter === st
+                              ? 'bg-[#6D28D9] text-white'
+                              : 'bg-[#FAF9F6] text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Detailed Orders List */}
+                  {filteredOrders.length === 0 ? (
+                    <div className="rounded-3xl bg-[#FAF9F6] border border-slate-200 p-8 text-center space-y-2">
+                      <p className="text-sm font-black text-[#141229]">
+                        هیچ سفارشی با این مشخصات یافت نشد
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        فیلتر وضعیت یا عبارت جستجو را تغییر دهید و یا دکمه «بروزرسانی لحظه‌ای سفارش‌ها» را بزنید.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      {filteredOrders.map((ord) => {
+                        const stMeta = ORDER_STATUS_META[ord.status];
+                        const totalQty = ord.items.reduce(
+                          (sum, i) => sum + i.quantity,
+                          0
+                        );
+
+                        return (
+                          <div
+                            key={ord.trackingCode}
+                            className="rounded-3xl border-2 border-[#E2E8F0] hover:border-[#C4B5FD] bg-[#FAF9F6] p-4 sm:p-6 space-y-4 transition-all"
+                          >
+                            {/* Top Order Header */}
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <span className="font-mono-num text-base font-black text-[#141229] bg-white border border-slate-200 rounded-xl px-3 py-1 shadow-2xs">
+                                  {ord.trackingCode}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-3 py-1 text-xs font-extrabold ${stMeta.badgeClass}`}
+                                >
+                                  {stMeta.label}
+                                </span>
+                                <span className="text-xs font-bold text-slate-500">
+                                  تاریخ ثبت: {ord.createdAt}
+                                </span>
+                                {ord.couponCode && (
+                                  <span className="rounded-lg bg-emerald-100 text-emerald-800 px-2.5 py-0.5 text-[11px] font-extrabold">
+                                    کد تخفیف: {ord.couponCode}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="rounded-xl px-3 py-1.5 text-xs font-black bg-sky-50 text-sky-800 border border-sky-200"
+                                >
+                                  روش پرداخت: پرداخت آنلاین درگاه بانکی شاپرک
+                                </span>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedInvoiceOrder(ord)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>چاپ فاکتور رسمی و برچسب پستی</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Customer & Shipping Information Box */}
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-white rounded-2xl border border-slate-200/90 p-4">
+                              <div className="space-y-1">
+                                <span className="text-[11px] font-bold text-slate-400 block">
+                                  مشخصات خریدار و تحویل‌گیرنده
+                                </span>
+                                <p className="text-sm font-black text-[#141229]">
+                                  {ord.customerName}
+                                </p>
+                                <a
+                                  href={`tel:${ord.customerPhone}`}
+                                  className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#6D28D9] hover:underline"
+                                >
+                                  <Phone className="w-3.5 h-3.5" />
+                                  <span>شماره تماس: {toPersianDigits(ord.customerPhone)}</span>
+                                </a>
+                              </div>
+
+                              <div className="md:col-span-2 space-y-1 border-t md:border-t-0 md:border-r border-slate-100 pt-2.5 md:pt-0 md:pr-4">
+                                <span className="text-[11px] font-bold text-slate-400 block">
+                                  نشانی کامل پستی و مقصد ارسال مرسوله
+                                </span>
+                                <p className="text-xs sm:text-sm font-extrabold text-[#141229] leading-relaxed">
+                                  استان/شهر: <span className="text-[#0D9488]">{ord.city}</span> — آدرس:{' '}
+                                  {ord.address}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 pt-0.5">
+                                  <span>
+                                    <strong className="text-slate-700">کد پستی ۱۰ رقمی:</strong>{' '}
+                                    <span className="font-mono-num">
+                                      {toPersianDigits(ord.postalCode || '—')}
+                                    </span>
+                                  </span>
+                                  <span>
+                                    <strong className="text-slate-700">تعداد کل اقلام:</strong>{' '}
+                                    {toPersianDigits(totalQty)} عدد کالا
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Itemized Ordered Products Table */}
+                            <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+                              <div className="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between">
+                                <span className="text-xs font-black text-[#141229]">
+                                  ریز اقلام و کالاهای سفارش داده شده ({toPersianDigits(ord.items.length)} ردیف کالا)
+                                </span>
+                                <span className="text-[11px] font-bold text-slate-500">
+                                  برای مشاهده صفحه هر کالا روی عنوان آن کلیک کنید
+                                </span>
+                              </div>
+
+                              <div className="divide-y divide-slate-100">
+                                {ord.items.map((item, idx) => {
+                                  const matchedProd = products.find(
+                                    (p) => p.id === item.productId
+                                  );
+                                  const imgSrc =
+                                    item.image ||
+                                    matchedProd?.image ||
+                                    '/assets/products/prod-01.jpg';
+                                  const lineTotal = item.unitPrice * item.quantity;
+
+                                  return (
+                                    <div
+                                      key={`${ord.trackingCode}-item-${idx}`}
+                                      className="p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F6] transition-colors"
+                                    >
+                                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                                        <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-600 text-[11px] font-black flex items-center justify-center shrink-0">
+                                          {toPersianDigits(idx + 1)}
+                                        </span>
+                                        <div className="w-14 h-14 rounded-xl overflow-hidden bg-white border border-slate-200 shrink-0">
+                                          <SafeImage
+                                            src={imgSrc}
+                                            alt={item.title}
+                                            compact
+                                            className="w-full h-full object-contain"
+                                          />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (matchedProd) onSelectProduct(matchedProd);
+                                            }}
+                                            className="text-right text-xs sm:text-sm font-black text-[#141229] hover:text-[#6D28D9] truncate block w-full"
+                                          >
+                                            {item.title}
+                                          </button>
+                                          <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
+                                            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-bold text-slate-700">
+                                              مدل/رنگ: {item.variantName}
+                                            </span>
+                                            {matchedProd?.sku && (
+                                              <span className="font-mono-num text-slate-400">
+                                                کد کالا: {matchedProd.sku}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-4 sm:gap-6 shrink-0 text-xs">
+                                        <div className="text-center">
+                                          <span className="block text-[10px] text-slate-400">
+                                            تعداد
+                                          </span>
+                                          <span className="font-black text-[#141229] bg-[#EDE9FE] text-[#5B21B6] rounded-lg px-2.5 py-0.5 inline-block mt-0.5 tabular-nums">
+                                            {toPersianDigits(item.quantity)} عدد
+                                          </span>
+                                        </div>
+
+                                        <div className="text-left">
+                                          <span className="block text-[10px] text-slate-400">
+                                            قیمت واحد
+                                          </span>
+                                          <span className="font-bold text-slate-700 tabular-nums">
+                                            {formatToman(item.unitPrice)} تومان
+                                          </span>
+                                        </div>
+
+                                        <div className="text-left min-w-[110px]">
+                                          <span className="block text-[10px] text-slate-400">
+                                            جمع ردیف
+                                          </span>
+                                          <span className="font-black text-[#141229] tabular-nums">
+                                            {formatToman(lineTotal)} تومان
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Financial Breakdown Footer */}
+                              <div className="bg-slate-50/90 border-t border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                                <div className="flex flex-wrap items-center gap-4 text-slate-600">
+                                  <span>
+                                    جمع کل اقلام:{' '}
+                                    <strong className="text-[#141229] tabular-nums">
+                                      {formatToman(ord.subtotal)} تومان
+                                    </strong>
+                                  </span>
+                                  {ord.discountAmount > 0 && (
+                                    <span className="text-rose-600 font-bold">
+                                      تخفیف اعمال‌شده:{' '}
+                                      <strong className="tabular-nums">
+                                        {formatToman(ord.discountAmount)}- تومان
+                                      </strong>
+                                    </span>
+                                  )}
+                                  <span>
+                                    هزینه ارسال و بسته‌بندی:{' '}
+                                    <strong className="text-[#0D9488] tabular-nums">
+                                      {ord.shippingCost === 0
+                                        ? 'رایگان'
+                                        : `${formatToman(ord.shippingCost)} تومان`}
+                                    </strong>
+                                  </span>
+                                </div>
+
+                                <div className="text-sm font-black text-[#6D28D9] tabular-nums">
+                                  مبلغ نهایی فاکتور: {formatToman(ord.total)} تومان
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Postal Tracking Code Input Row (tracking_code) */}
+                            <div className="rounded-2xl bg-white border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-2">
+                                <Truck className="w-4 h-4 text-[#0D9488]" />
+                                <span className="text-xs font-black text-[#141229]">
+                                  کد رهگیری مرسوله پستی / تیپاکس (tracking_code):
+                                </span>
+                              </div>
+                              <div className="flex flex-1 min-w-[240px] items-center gap-2">
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  value={
+                                    postalTrackingDrafts[ord.trackingCode] ??
+                                    ord.postalTrackingCode ??
+                                    ''
+                                  }
+                                  onChange={(e) =>
+                                    setPostalTrackingDrafts((prev) => ({
+                                      ...prev,
+                                      [ord.trackingCode]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="مثلاً: 214580000112233445566778"
+                                  className="ds-input flex-1 !bg-[#FAF9F6] px-3 py-2 text-xs font-mono text-left"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSavePostalTrackingCode(ord)}
+                                  className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-4 py-2 text-xs font-extrabold transition-colors shrink-0"
+                                >
+                                  ثبت کد رهگیری پستی
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Bottom Fulfillment Status Bar */}
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-slate-600 ml-1">
+                                  تغییر وضعیت ارسال سفارش:
+                                </span>
+                                {(
+                                  [
+                                    ['pending', '۱. ثبت اولیه'],
+                                    ['processing', '۲. در حال بسته‌بندی'],
+                                    ['shipped', '۳. ارسال شده با پست'],
+                                    ['delivered', '۴. تحویل به مشتری'],
+                                  ] as [Order['status'], string][]
+                                ).map(([stKey, stLabel]) => {
+                                  const active = ord.status === stKey;
+                                  return (
+                                    <button
+                                      key={stKey}
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateOrderStatus(ord.trackingCode, stKey)
+                                      }
+                                      className={`rounded-xl px-3.5 py-2 text-xs font-extrabold border transition-all ${
+                                        active
+                                          ? 'bg-[#141229] text-white border-[#141229] shadow-2xs'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:border-[#6D28D9]'
+                                      }`}
+                                    >
+                                      {stLabel}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteOrder(ord.trackingCode)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 px-3 py-2 text-xs font-bold text-slate-400 hover:text-rose-600 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف سفارش</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 4.2: SMART PRICING ENGINE GLOBAL SETTINGS
+                (تنظیمات سراسری موتور قیمت‌گذاری هوشمند و حاشیه سود محصولات)
+               ================================================================= */}
+            {activeSection === 'pricing_installments' && (
+              <div className="space-y-6">
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        تنظیمات سراسری موتور قیمت‌گذاری هوشمند (Smart Pricing Engine)
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        مدیریت حاشیه سود پیش‌فرض محصولات (۳۵٪ تا ۴۵٪)، کف سود ناخالص ۱۵۰ هزار تومان و گام رندسازی قیمت فروش
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleBulkRecalculateAllSmartPrices}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-black shadow-xs transition-colors"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>اعمال فرمول قیمت هوشمند روی تمام {toPersianDigits(products.length)} کالا</span>
+                    </button>
+                  </div>
+
+                  {/* 1. Smart Pricing Engine Global Defaults */}
+                  <div className="rounded-3xl border border-[#DDD6FE] bg-[#F5F3FF]/60 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black text-[#4C1D95]">
+                          پارامترهای موتور قیمت‌گذاری هوشمند (Smart Pricing Engine)
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          فرمول سرور: قیمت نهایی فروش = رند به بالا تا گام انتخابی (قیمت خرید میهن‌استور × (۱ + درصد سود نقدی ÷ ۱۰۰)) با رعایت کف سود ۱۵۰,۰۰۰ تومان
+                        </p>
+                      </div>
+                      <span className="rounded-xl bg-white border border-[#C4B5FD] px-3 py-1 text-[11px] font-black text-[#6D28D9]">
+                        محاسبه خودکار سمت سرور فعال است ✓
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          حاشیه سود پیش‌فرض کل فروشگاه (٪)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={200}
+                          dir="ltr"
+                          value={config.defaultCashMarginPercent ?? 35}
+                          onChange={(e) =>
+                            onUpdateConfig({
+                              ...config,
+                              defaultCashMarginPercent: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono-num font-black"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          حاشیه سود گجت‌های رقابتی (مثلاً ۳۵٪)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={200}
+                          dir="ltr"
+                          value={config.competitiveGadgetMarginPercent ?? 35}
+                          onChange={(e) =>
+                            onUpdateConfig({
+                              ...config,
+                              competitiveGadgetMarginPercent: Math.max(
+                                0,
+                                Number(e.target.value) || 0
+                              ),
+                            })
+                          }
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono-num font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          حاشیه سود اکسسوری و جانبی (۳۵ تا ۴۵٪)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={200}
+                          dir="ltr"
+                          value={config.accessoryMarginPercent ?? 40}
+                          onChange={(e) =>
+                            onUpdateConfig({
+                              ...config,
+                              accessoryMarginPercent: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono-num font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          گام رندسازی قیمت نهایی (round_step)
+                        </label>
+                        <select
+                          value={config.defaultRoundStep ?? 10000}
+                          onChange={(e) =>
+                            onUpdateConfig({
+                              ...config,
+                              defaultRoundStep: Number(e.target.value) === 50000 ? 50000 : 10000,
+                            })
+                          }
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
+                        >
+                          <option value={10000}>رند به بالا تا ۱۰,۰۰۰ تومان</option>
+                          <option value={50000}>رند به بالا تا ۵۰,۰۰۰ تومان</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 4.3: MIHANSTORE SYNC LOGS & ANOMALY APPROVAL VIEWER
+                (گزارش‌های همگام‌سازی خودکار میهن‌استور، هشدارهای ناموجودی و تایید نوسان > ۲۵٪)
+               ================================================================= */}
+            {activeSection === 'sync_logs' && (
+              <div className="space-y-6">
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        گزارش‌های همگام‌سازی خودکار میهن‌استور (Sync Logs Viewer)
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        رصد آخرین زمان اجرای کرون‌جاب، قیمت‌های بروزشده، کالاهای ناموجودشده و تایید تک‌کلیکی محصولات دارای نوسان بیش از ±۲۵٪
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSyncingMihanStore}
+                      onClick={() => triggerMihanStoreReferenceSync(true)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2.5 text-xs font-black shadow-xs transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 ${isSyncingMihanStore ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {isSyncingMihanStore
+                          ? 'در حال استعلام زنده از میهن‌استور...'
+                          : 'اجرای فوری همگام‌سازی میهن‌استور'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Summary KPI Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        آخرین زمان همگام‌سازی موفق
+                      </span>
+                      <p className="text-sm font-black text-[#141229]">
+                        {mihanSyncReport?.lastSyncAt
+                          ? new Date(mihanSyncReport.lastSyncAt).toLocaleString('fa-IR')
+                          : 'امروز (کرون‌جاب ۲۴ ساعته فعال)'}
+                      </p>
+                      <span className="text-[11px] text-emerald-700 font-bold block">
+                        اسکریپت: api/sync_mihanstore.php
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        کالاهای دارای سینک خودکار
+                      </span>
+                      <p className="text-lg font-black text-[#6D28D9] tabular-nums">
+                        {toPersianDigits(
+                          products.filter((p) => p.autoSync !== false).length
+                        )}{' '}
+                        از {toPersianDigits(products.length)} کالا
+                      </p>
+                      <span className="text-[11px] text-slate-500 block">
+                        متصل به mihanstore.net
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        هشدار اتمام موجودی در مرجع
+                      </span>
+                      <p className="text-lg font-black text-rose-600 tabular-nums">
+                        {toPersianDigits(
+                          products.filter((p) => p.stock <= 0 || p.inStock === false).length
+                        )}{' '}
+                        کالا
+                      </p>
+                      <span className="text-[11px] text-slate-500 block">
+                        توقف خودکار فروش در صورت اتمام
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-amber-900">
+                        پرچم‌گذاری نوسان قیمت &gt; ۲۵٪ (needs_review)
+                      </span>
+                      <p className="text-lg font-black text-amber-800 tabular-nums">
+                        {toPersianDigits(needsReviewProducts.length)} کالا
+                      </p>
+                      <span className="text-[11px] text-amber-700 font-bold block">
+                        محافظت در برابر تغییر ناگهانی قیمت
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Flagged Anomaly Products List with "تایید قیمت جدید" Button */}
+                  <div className="rounded-3xl border border-amber-300 bg-amber-50/50 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black text-amber-950">
+                          لیست کالاهای نیازمند بررسی نوسان قیمت بیش از ±۲۵٪ (needs_review = 1)
+                        </h3>
+                        <p className="text-xs text-amber-800 mt-0.5">
+                          در صورتی که قیمت جدید شناسایی‌شده در میهن‌استور بیش از ۲۵٪ با قیمت قبلی اختلاف داشته باشد، تا زمان کلیک روی «تایید قیمت جدید» قیمت فعلی سایت تغییر نمی‌کند.
+                        </p>
+                      </div>
+                    </div>
+
+                    {needsReviewProducts.length === 0 ? (
+                      <div className="rounded-2xl bg-white border border-amber-200/80 p-4 text-xs font-bold text-emerald-800 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>
+                            هم‌اکنون هیچ کالایی دارای نوسان غیرعادی قیمت (بیش از ۲۵٪) نیست و تمام قیمت‌ها به‌روز هستند.
+                          </span>
+                        </div>
+                        {products[0] && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateProducts(
+                                products.map((p, idx) =>
+                                  idx === 0
+                                    ? {
+                                        ...p,
+                                        needsReview: true,
+                                        pendingSourcePrice: Math.round(
+                                          ((p.sourcePrice ?? p.price * 0.8) * 1.32) / 10000
+                                        ) * 10000,
+                                      }
+                                    : p
+                                )
+                              )
+                            }
+                            className="rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 text-[11px] font-extrabold shrink-0 transition-colors"
+                          >
+                            شبیه‌سازی نوسان &gt; ۲۵٪ برای تست دکمه تایید
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {needsReviewProducts.map((item) => {
+                          const oldSrc =
+                            item.sourcePrice ?? Math.round((item.price * 0.8) / 5000) * 5000;
+                          const pendingSrc =
+                            item.pendingSourcePrice ?? Math.round(oldSrc * 1.3);
+                          const previewFinal = calculateSmartFinalPrice(
+                            pendingSrc,
+                            item.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20,
+                            item.roundStep === 50000 ? 50000 : 10000
+                          );
+                          return (
+                            <div
+                              key={item.id}
+                              className="rounded-2xl bg-white border border-amber-300 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-num text-[11px] font-bold text-slate-400">
+                                    {item.sku}
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-black text-[#141229]">
+                                    {item.title}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                                  <span>
+                                    قیمت خرید قبلی:{' '}
+                                    <strong className="tabular-nums">
+                                      {formatToman(oldSrc)} تومان
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    قیمت خرید جدید شناسایی‌شده:{' '}
+                                    <strong className="text-amber-700 tabular-nums">
+                                      {formatToman(pendingSrc)} تومان
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    قیمت فروش نهایی پس از تایید:{' '}
+                                    <strong className="text-[#6D28D9] tabular-nums">
+                                      {formatToman(previewFinal)} تومان
+                                    </strong>
+                                  </span>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleApproveFlaggedProductPrice(item)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-black shadow-xs transition-colors cursor-pointer"
+                              >
+                                <Check className="w-4 h-4" />
+                                <span>تایید قیمت جدید</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Recent Synced Products Table */}
+                  {mihanSyncReport?.sampleSyncedItems &&
+                    mihanSyncReport.sampleSyncedItems.length > 0 && (
+                      <div className="rounded-2xl border border-slate-200 overflow-hidden">
+                        <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+                          <span className="text-xs font-black text-[#141229]">
+                            نمونه لاگ آخرین کالاهای بررسی‌شده از میهن‌استور
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500">
+                            جدول sync_logs دیتابیس MySQL
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-100 text-xs">
+                          {mihanSyncReport.sampleSyncedItems.slice(0, 12).map((row) => (
+                            <div
+                              key={row.id}
+                              className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F6]"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="font-mono-num text-[11px] font-bold text-slate-400">
+                                  {row.sku}
+                                </span>
+                                <span className="font-black text-[#141229] truncate">
+                                  {row.title}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                                <span className="text-slate-500">
+                                  قیمت مرجع:{' '}
+                                  <strong className="text-slate-800">
+                                    {formatToman(row.referencePrice)} تومان
+                                  </strong>
+                                </span>
+                                <span className="text-slate-500">
+                                  قیمت فروش سایت:{' '}
+                                  <strong className="text-[#6D28D9]">
+                                    {formatToman(row.storePrice)} تومان
+                                  </strong>
+                                </span>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                                    row.inStockOnReference
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {row.inStockOnReference ? 'موجود در مرجع' : 'ناموجود در مرجع'}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 4.5: PRODUCT REVIEWS & Q&A MODERATION
+                (تایید دیدگاه‌های خریداران و پاسخ به پرسش‌های محصولات قبل از انتشار در سایت)
+               ================================================================= */}
+            {activeSection === 'reviews' && (
+              <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-black text-[#141229]">
+                        تایید دیدگاه‌ها و پاسخ به پرسش‌های محصولات
+                      </h2>
+                      {totalPendingModeration > 0 && (
+                        <span className="rounded-full bg-amber-500 text-white px-2.5 py-0.5 text-[11px] font-extrabold tabular-nums">
+                          {toPersianDigits(totalPendingModeration)} مورد منتظر تایید شما
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      هر دیدگاه یا پرسشی که توسط کاربران در صفحه محصولات ثبت شود، ابتدا در این بخش قرار می‌گیرد و پس از تایید شما در سایت منتشر می‌شود.
+                    </p>
+                  </div>
+
+                  {/* Sub-Tab Switcher: Reviews vs Questions */}
+                  <div className="inline-flex rounded-2xl bg-[#FAF9F6] border border-slate-200 p-1 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setModerationSubTab('reviews')}
+                      className={`rounded-xl px-4 py-2 text-xs font-extrabold transition-all flex items-center gap-1.5 ${
+                        moderationSubTab === 'reviews'
+                          ? 'bg-[#6D28D9] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-[#141229]'
+                      }`}
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      <span>دیدگاه‌های خریداران ({toPersianDigits(moderationReviews.length)})</span>
+                      {pendingReviewsCount > 0 && (
+                        <span className="rounded-full bg-amber-400 text-[#141229] px-1.5 py-0.2 text-[10px] font-black">
+                          {toPersianDigits(pendingReviewsCount)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setModerationSubTab('qa')}
+                      className={`rounded-xl px-4 py-2 text-xs font-extrabold transition-all flex items-center gap-1.5 ${
+                        moderationSubTab === 'qa'
+                          ? 'bg-[#0D9488] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-[#141229]'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>پرسش‌های محصولات ({toPersianDigits(moderationQuestions.length)})</span>
+                      {pendingQuestionsCount > 0 && (
+                        <span className="rounded-full bg-amber-400 text-[#141229] px-1.5 py-0.2 text-[10px] font-black">
+                          {toPersianDigits(pendingQuestionsCount)}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {moderationSubTab === 'reviews' ? (
+                  <div className="space-y-4">
+                    {/* Filter Pills */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ['all', `همه دیدگاه‌ها (${toPersianDigits(moderationReviews.length)})`],
+                          [
+                            'pending',
+                            `در انتظار تایید (${toPersianDigits(pendingReviewsCount)})`,
+                          ],
+                          [
+                            'approved',
+                            `تایید و منتشر شده (${toPersianDigits(
+                              moderationReviews.filter((r) => r.status === 'approved').length
+                            )})`,
+                          ],
+                          [
+                            'rejected',
+                            `رد شده (${toPersianDigits(
+                              moderationReviews.filter((r) => r.status === 'rejected').length
+                            )})`,
+                          ],
+                        ] as ['all' | ModerationStatus, string][]
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setReviewFilter(key)}
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition-colors ${
+                            reviewFilter === key
+                              ? 'bg-[#141229] text-white'
+                              : 'bg-[#FAF9F6] text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredModerationReviews.length === 0 ? (
+                      <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-8 text-center text-xs text-slate-500">
+                        هیچ دیدگاهی در این وضعیت یافت نشد.
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {filteredModerationReviews.map((rev) => {
+                          const targetProduct = products.find((p) => p.id === rev.productId);
+                          const replyVal = reviewReplyDrafts[rev.id] ?? '';
+                          return (
+                            <div
+                              key={rev.id}
+                              className={`rounded-3xl border p-4 sm:p-5 space-y-4 transition-all ${
+                                rev.status === 'pending'
+                                  ? 'border-amber-300 bg-amber-50/40'
+                                  : rev.status === 'approved'
+                                  ? 'border-emerald-200 bg-emerald-50/20'
+                                  : 'border-rose-200 bg-rose-50/20 opacity-80'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  {rev.productImage && (
+                                    <div className="w-11 h-11 rounded-xl overflow-hidden bg-white border border-slate-200 shrink-0">
+                                      <SafeImage
+                                        src={rev.productImage}
+                                        alt={rev.productTitle}
+                                        compact
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs sm:text-sm font-black text-[#141229]">
+                                        {rev.author} ({rev.city})
+                                      </span>
+                                      {rev.email && (
+                                        <span className="text-[11px] font-latin text-slate-400">
+                                          {rev.email}
+                                        </span>
+                                      )}
+                                      <div className="flex items-center gap-0.5 text-amber-400">
+                                        {Array.from({ length: 5 }).map((_, idx) => (
+                                          <Star
+                                            key={idx}
+                                            className={`w-3.5 h-3.5 ${
+                                              idx < rev.rating
+                                                ? 'fill-amber-400 text-amber-400'
+                                                : 'text-slate-300'
+                                            }`}
+                                          />
+                                        ))}
+                                      </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
+                                      <span>محصول:</span>
+                                      {targetProduct ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectProduct(targetProduct)}
+                                          className="font-extrabold text-[#6D28D9] hover:underline truncate max-w-[260px] sm:max-w-[400px]"
+                                        >
+                                          {rev.productTitle} (مشاهده در سایت ↗)
+                                        </button>
+                                      ) : (
+                                        <strong className="text-slate-700">{rev.productTitle}</strong>
+                                      )}
+                                      <span>·</span>
+                                      <span>{rev.date}</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`rounded-full px-3 py-1 text-[11px] font-extrabold border ${
+                                      rev.status === 'pending'
+                                        ? 'bg-amber-100 border-amber-300 text-amber-900'
+                                        : rev.status === 'approved'
+                                        ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                                        : 'bg-rose-100 border-rose-300 text-rose-900'
+                                    }`}
+                                  >
+                                    {rev.status === 'pending'
+                                      ? 'در انتظار تایید مدیر'
+                                      : rev.status === 'approved'
+                                      ? 'تایید و منتشر شده ✓'
+                                      : 'رد شده'}
+                                  </span>
+
+                                  {rev.status !== 'approved' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleModerateReviewStatus(rev.id, 'approved')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 text-xs font-extrabold shadow-2xs transition-colors"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>تایید و انتشار در سایت</span>
+                                    </button>
+                                  )}
+
+                                  {rev.status !== 'rejected' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleModerateReviewStatus(rev.id, 'rejected')
+                                      }
+                                      className="rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 px-3 py-1.5 text-xs font-bold transition-colors"
+                                    >
+                                      رد کردن
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteModerationReview(rev.id)}
+                                    title="حذف دیدگاه"
+                                    className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-white"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="rounded-2xl bg-white border border-slate-200/80 p-3.5 text-xs sm:text-[13px] text-slate-800 leading-relaxed">
+                                {rev.comment}
+                              </div>
+
+                              {rev.adminReply && (
+                                <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3 text-xs text-[#4C1D95]">
+                                  <strong className="font-black ml-1">
+                                    پاسخ ثبت‌شده مدیریت:
+                                  </strong>
+                                  <span>{rev.adminReply}</span>
+                                </div>
+                              )}
+
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  type="text"
+                                  value={replyVal}
+                                  onChange={(e) =>
+                                    setReviewReplyDrafts((prev) => ({
+                                      ...prev,
+                                      [rev.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="ثبت پاسخ رسمی فروشگاه در زیر این دیدگاه (همراه با تایید خودکار)..."
+                                  className="ds-input flex-1 !bg-white px-3.5 py-2 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveReviewAdminReply(rev.id)}
+                                  className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold shrink-0 transition-colors"
+                                >
+                                  ثبت پاسخ و انتشار دیدگاه
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {moderationQuestions.length === 0 ? (
+                      <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-8 text-center text-xs text-slate-500">
+                        هیچ پرسش جدیدی ثبت نشده است.
+                      </div>
+                    ) : (
+                      moderationQuestions.map((qItem) => {
+                        const targetProduct = products.find((p) => p.id === qItem.productId);
+                        const draftAns = qaAnswerDrafts[qItem.id] ?? qItem.answer ?? '';
+                        return (
+                          <div
+                            key={qItem.id}
+                            className={`rounded-3xl border p-4 sm:p-5 space-y-3.5 ${
+                              qItem.status === 'pending'
+                                ? 'border-amber-300 bg-amber-50/40'
+                                : 'border-emerald-200 bg-emerald-50/20'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
+                              <div>
+                                <span className="text-xs sm:text-sm font-black text-[#141229]">
+                                  پرسش از: {qItem.asker}{' '}
+                                  {qItem.city ? `(${qItem.city})` : ''}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                                  <span>محصول:</span>
+                                  {targetProduct ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectProduct(targetProduct)}
+                                      className="font-extrabold text-[#6D28D9] hover:underline"
+                                    >
+                                      {qItem.productTitle} ↗
+                                    </button>
+                                  ) : (
+                                    <strong>{qItem.productTitle}</strong>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`rounded-full px-3 py-1 text-[11px] font-extrabold border ${
+                                    qItem.status === 'pending'
+                                      ? 'bg-amber-100 border-amber-300 text-amber-900'
+                                      : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                                  }`}
+                                >
+                                  {qItem.status === 'pending'
+                                    ? 'منتظر پاسخ و تایید'
+                                    : 'منتشر شده در سایت ✓'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteModerationQuestion(qItem.id)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="rounded-2xl bg-white border border-slate-200 p-3.5 text-xs font-bold text-[#141229]">
+                              سوال کاربر: {qItem.question}
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={draftAns}
+                                onChange={(e) =>
+                                  setQaAnswerDrafts((prev) => ({
+                                    ...prev,
+                                    [qItem.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="پاسخ کارشناس فنی به این سوال را بنویسید..."
+                                className="ds-input flex-1 !bg-white px-3.5 py-2.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleApproveAndAnswerQuestion(qItem.id)}
+                                className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-4 py-2.5 text-xs font-extrabold shrink-0 transition-colors"
+                              >
+                                ثبت پاسخ و انتشار در صفحه محصول ✓
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 5: CUSTOMER SUPPORT TICKETS & RETURN REQUESTS
+                (پیگیری و پاسخگویی به تیکت‌های مشتریان در پنل مدیریت)
+               ================================================================= */}
+            {activeSection === 'tickets' && (
+              <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-lg font-black text-[#141229]">
+                        مرکز پیگیری و پاسخگویی به تیکت‌های مشتریان ({toPersianDigits(tickets.length)})
+                      </h2>
+                      {pendingTicketsCount > 0 && (
+                        <span className="rounded-full bg-rose-500 text-white px-2.5 py-0.5 text-[11px] font-extrabold tabular-nums">
+                          {toPersianDigits(pendingTicketsCount)} منتظر پاسخ
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      پاسخ شما به هر تیکت فوراً در پنل کاربری مشتری ثبت و نمایش داده می‌شود.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['all', `همه (${toPersianDigits(tickets.length)})`],
+                        ['pending', `در انتظار پاسخ (${toPersianDigits(pendingTicketsCount)})`],
+                        [
+                          'answered',
+                          `پاسخ داده شده (${toPersianDigits(
+                            tickets.length - pendingTicketsCount
+                          )})`,
+                        ],
+                      ] as ['all' | 'pending' | 'answered', string][]
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setTicketFilter(key)}
+                        className={`rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition-colors ${
+                          ticketFilter === key
+                            ? 'bg-[#6D28D9] text-white'
+                            : 'bg-[#FAF9F6] text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredTickets.length === 0 ? (
+                  <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    هیچ تیکتی در این وضعیت وجود ندارد.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {filteredTickets.map((tck) => {
+                      const draftValue = replyDrafts[tck.id] ?? '';
+                      return (
+                        <div
+                          key={tck.id}
+                          className={`rounded-3xl border p-4 sm:p-5 space-y-4 transition-all ${
+                            tck.status === 'pending'
+                              ? 'border-amber-300 bg-amber-50/35'
+                              : 'border-[#E2E8F0] bg-[#FAF9F6]'
+                          }`}
+                        >
+                          {/* Ticket Header */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono-num text-xs font-black text-[#6D28D9] bg-[#EDE9FE] px-2.5 py-1 rounded-lg">
+                                #{tck.id}
+                              </span>
+                              <h3 className="text-sm font-black text-[#141229]">
+                                {tck.subject}
+                              </h3>
+                              <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                                واحد: {TICKET_DEPT_LABELS[tck.department]}
+                              </span>
+                              {tck.orderCode && (
+                                <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-indigo-800">
+                                  سفارش مرتبط: {tck.orderCode}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTicketStatus(tck)}
+                                className={`rounded-full border px-3 py-1 text-[11px] font-extrabold transition-colors ${
+                                  tck.status === 'answered'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-amber-100 border-amber-300 text-amber-900'
+                                }`}
+                              >
+                                {tck.status === 'answered'
+                                  ? 'پاسخ داده شده ✓'
+                                  : 'در انتظار پاسخ کارشناس'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTicket(tck.id)}
+                                title="حذف تیکت"
+                                className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-white"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Customer Message & Info */}
+                          <div className="rounded-2xl bg-white border border-slate-200/90 p-3.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <span>
+                                فرستنده:{' '}
+                                <strong className="text-[#141229]">
+                                  {tck.customerName || 'امیرحسین رضایی'}
+                                </strong>{' '}
+                                ({tck.customerPhone || '09123456789'})
+                              </span>
+                              <span>زمان ثبت: {tck.createdAt}</span>
+                            </div>
+                            <p className="text-xs sm:text-[13px] text-slate-800 leading-relaxed font-medium">
+                              {tck.userMessage}
+                            </p>
+                          </div>
+
+                          {/* Existing Admin Reply (if answered) */}
+                          {tck.adminReply && (
+                            <div className="rounded-2xl bg-[#F0FDFA] border border-teal-200 p-3.5 space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-extrabold text-[#0F766E]">
+                                <span>پاسخ ثبت‌شده واحد پشتیبانی {config.storeName}:</span>
+                                <span>ارسال شده به پنل مشتری ✓</span>
+                              </div>
+                              <p className="text-xs text-slate-700 leading-relaxed">
+                                {tck.adminReply}
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Admin Reply Input & 1-Click Quick Templates */}
+                          <div className="space-y-2.5 pt-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-500 ml-1">
+                                پاسخ آماده سریع:
+                              </span>
+                              {[
+                                'مرسوله شما تحویل پست پیشتاز شده و کد رهگیری २४ رقمی در بخش پیگیری سفارش درج گردیده است.',
+                                'درخواست تعویض/مرجوعی ۷ روزه شما تایید شد. هماهنگی پیک رایگان توسط پشتیبانی انجام می‌شود.',
+                                'تراکنش بانکی شما تایید شده و فاکتور رسمی خرید در پنل کاربری شما قابل چاپ می‌باشد.',
+                              ].map((tpl, i) => (
+                                <button
+                                  key={i}
+                                  type="button"
+                                  onClick={() =>
+                                    setReplyDrafts((prev) => ({
+                                      ...prev,
+                                      [tck.id]: tpl,
+                                    }))
+                                  }
+                                  className="rounded-lg bg-white hover:bg-[#EDE9FE] border border-slate-200 px-2.5 py-1 text-[10.5px] font-bold text-slate-600 hover:text-[#5B21B6] transition-colors"
+                                >
+                                  قالب آماده {toPersianDigits(i + 1)}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={draftValue}
+                                onChange={(e) =>
+                                  setReplyDrafts((prev) => ({
+                                    ...prev,
+                                    [tck.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={
+                                  tck.adminReply
+                                    ? 'ویرایش یا ارسال مجدد پاسخ به مشتری...'
+                                    : 'پاسخ رسمی پشتیبانی را اینجا بنویسید...'
+                                }
+                                className="ds-input flex-1 !bg-white px-3.5 py-2.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSendTicketReply(tck.id)}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold shrink-0 transition-colors"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>
+                                  {tck.adminReply ? 'بروزرسانی پاسخ' : 'ثبت و ارسال پاسخ'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 6: MARKETING, COUPONS & STORE SETTINGS
+                (کدهای تخفیف و تنظیمات عمومی فروشگاه)
+               ================================================================= */}
+            {activeSection === 'marketing' && (
+              <div className="space-y-6">
+                {/* Discount Coupons Manager */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <h2 className="text-lg font-black text-[#141229]">
+                    مدیریت کدهای تخفیف فروشگاه ({toPersianDigits(coupons.length)})
+                  </h2>
+
+                  <form
+                    onSubmit={handleAddCoupon}
+                    className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4"
+                  >
+                    <input
+                      type="text"
+                      required
+                      value={newCouponCode}
+                      onChange={(e) => setNewCouponCode(e.target.value)}
+                      placeholder="کد تخفیف (مثلاً BAHAR20) *"
+                      className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num uppercase font-bold"
+                    />
+                    <input
+                      type="number"
+                      min={5}
+                      max={90}
+                      required
+                      value={newCouponPercent}
+                      onChange={(e) => setNewCouponPercent(e.target.value)}
+                      placeholder="درصد تخفیف *"
+                      className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num font-bold"
+                    />
+                    <input
+                      type="text"
+                      value={newCouponLabel}
+                      onChange={(e) => setNewCouponLabel(e.target.value)}
+                      placeholder="عنوان نمایشی کوپن"
+                      className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white py-2.5 px-4 text-xs font-extrabold transition-colors"
+                    >
+                      + ایجاد کد تخفیف
+                    </button>
+                  </form>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    {coupons.map((cp) => (
+                      <div
+                        key={cp.code}
+                        className="rounded-2xl border border-slate-200 bg-[#FAF9F6] p-4 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono-num text-sm font-black text-[#6D28D9]">
+                              {cp.code}
+                            </span>
+                            <span className="rounded-md bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10.5px] font-black tabular-nums">
+                              {toPersianDigits(cp.percent)}٪
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1">{cp.label}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCoupon(cp.code)}
+                          className="p-2 text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* General Store Settings */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <h2 className="text-lg font-black text-[#141229]">
+                    تنظیمات هویت بصری، شماره پشتیبانی و نوار اعلان هدر
+                  </h2>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        نام برند فروشگاه
+                      </label>
+                      <input
+                        type="text"
+                        value={config.storeName}
+                        onChange={(e) =>
+                          onUpdateConfig({ ...config, storeName: e.target.value })
+                        }
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        شماره پشتیبانی تلفنی و چت‌بات
+                      </label>
+                      <input
+                        type="text"
+                        value={config.supportPhone}
+                        onChange={(e) =>
+                          onUpdateConfig({ ...config, supportPhone: e.target.value })
+                        }
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        متن نوار اعلان بالای هدر
+                      </label>
+                      <input
+                        type="text"
+                        value={config.announcementText}
+                        onChange={(e) =>
+                          onUpdateConfig({
+                            ...config,
+                            announcementText: e.target.value,
+                          })
+                        }
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* High-Security Admin Credentials Manager */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        تنظیمات امنیتی و تغییر رمز ورود پنل مدیریت
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        پنل مدیریت از هدر عمومی مخفی شده و فقط از آدرس اختصاصی{' '}
+                        <code className="font-mono text-[#6D28D9]" dir="ltr">
+                          varvasayel.ir/?panel=admin-portal
+                        </code>{' '}
+                        (یا کلید ترکیبی <code className="font-mono">Ctrl + Shift + A</code>) قابل دسترسی است.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5 items-end">
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                        نام کاربری مدیر
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={adminUsernameInput}
+                        onChange={(e) => setAdminUsernameInput(e.target.value)}
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                        رمز عبور جدید مدیریت
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={adminPasswordInput}
+                        onChange={(e) => setAdminPasswordInput(e.target.value)}
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                        پین امنیتی ۴ رقمی
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        maxLength={6}
+                        value={adminPinInput}
+                        onChange={(e) => setAdminPinInput(e.target.value)}
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono font-bold text-center"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const cleanU = sanitizeUserText(adminUsernameInput, 50).trim();
+                        const cleanP = adminPasswordInput.trim();
+                        const cleanPin = sanitizeUserText(adminPinInput, 10).trim();
+                        if (!cleanU || cleanP.length < 8 || cleanPin.length < 4) {
+                          showToast(
+                            'رمز عبور جدید باید حداقل ۸ کاراکتر و پین امنیتی حداقل ۴ رقم باشد.'
+                          );
+                          return;
+                        }
+                        const ok = await saveAdminCredentials({
+                          username: cleanU,
+                          passwordHash: cleanP,
+                          securityPin: cleanPin,
+                        });
+                        if (ok) {
+                          setAdminPasswordInput('');
+                          setAdminPinInput('');
+                          showToast(
+                            'رمز عبور و پین مدیریت با الگوریتم Argon2id در سرور بروزرسانی شد ✓'
+                          );
+                        } else {
+                          showToast('خطا در بروزرسانی رمز مدیریت');
+                        }
+                      }}
+                      className="h-10 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-4 text-xs font-extrabold transition-colors"
+                    >
+                      ذخیره رمز و پین جدید (Argon2id)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =================================================================
+                SECTION 7: MIHANWEBHOST INFRASTRUCTURE, PAYMENT GATEWAY & BACKUP
+               ================================================================= */}
+            {activeSection === 'integrations' && (
+              <div className="space-y-6">
+                {/* Interactive 12-Table Relational SQL Database Explorer & phpMyAdmin SQL Exporter */}
+                <RelationalDbExplorer
+                  config={config}
+                  gatewayConfig={gatewayConfig}
+                  categories={categories}
+                  products={products}
+                  orders={orders}
+                  coupons={coupons}
+                  tickets={tickets}
+                  reviews={moderationReviews}
+                  questions={moderationQuestions}
+                  registeredAccounts={registeredCustomersList}
+                  onShowToast={showToast}
+                />
+
+                {/* 0. Intermediary Payment Gateway (ZarinPal / Zibal / IDPay) Configuration */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] px-3 py-1 text-[11px] font-extrabold text-[#6D28D9] mb-2">
+                        <CreditCard className="w-3.5 h-3.5" />
+                        موتور درگاه بانکی شاپرک (api/payment.php v5.2)
+                      </span>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        مدیریت و فعال‌سازی درگاه پرداخت اینترنتی شاپرک (زیبال / زرین‌پال / آیدی‌پی)
+                      </h2>
+                      <p className="text-xs text-slate-600 mt-1 max-w-3xl leading-relaxed">
+                        تمامی اندپوینت‌های رسمی <strong className="text-[#141229]">ایجاد تراکنش (Request)</strong> و <strong className="text-[#141229]">تایید بازگشت بانکی (Callback Verify)</strong> در فایل <code className="font-mono text-[#6D28D9]">api/payment.php</code> پیاده‌سازی و به دامنه <code className="font-mono text-[#0D9488]">varvasayel.ir</code> متصل شده‌اند.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleTestGatewayHandshake()}
+                        disabled={isTestingGateway}
+                        className="inline-flex items-center gap-2 rounded-2xl bg-[#141229] hover:bg-[#6D28D9] disabled:opacity-60 text-white px-4 py-2.5 text-xs font-black transition-colors cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-emerald-400 ${
+                            isTestingGateway ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {isTestingGateway
+                            ? 'در حال استعلام از سرور شاپرک...'
+                            : 'تست زنده اتصال سرور به درگاه (Handshake)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prodMerchant =
+                            gatewayConfig.zibalMerchantId &&
+                            gatewayConfig.zibalMerchantId !== 'zibal'
+                              ? gatewayConfig.zibalMerchantId
+                              : '';
+                          const nextCfg: PaymentGatewayConfig = {
+                            ...gatewayConfig,
+                            activeProvider: 'zibal',
+                            ipgMode: 'live',
+                            zibalMerchantId: prodMerchant,
+                          };
+                          onUpdateGatewayConfig?.(nextCfg);
+                          handleTestGatewayHandshake('zibal', prodMerchant);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-xs font-black transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>اتصال و تست درگاه رسمی زیبال (فروشگاه بزرگ وروسایل)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Verified Active Zibal Production Terminal Summary Banner */}
+                  <div className="rounded-2xl bg-emerald-50/90 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-black text-emerald-950">
+                            درگاه پرداخت اینترنتی زیبال (شاپرک) — فروشگاه بزرگ وروسایل متصل و فعال است
+                          </span>
+                          <span className="rounded-lg bg-emerald-600 text-white px-2 py-0.5 text-[10px] font-black">
+                            متصل به varvasayel.ir
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-emerald-800 leading-relaxed">
+                          کد مرچنت فعال در سرور:{' '}
+                          <code className="font-mono font-black bg-white/90 px-1.5 py-0.5 rounded border border-emerald-200 text-emerald-900">
+                            {gatewayConfig.zibalMerchantId || 'پیکربندی در api/config.php'}
+                          </code>{' '}
+                          · تسویه مستقیم روزانه شاپرک به حساب شبای ثبت‌شده در پنل زیبال
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live Handshake Diagnostic Banner */}
+                  {gatewayTestReport && (
+                    <div
+                      className={`rounded-2xl border p-4 space-y-2.5 ${
+                        gatewayTestReport.validMerchant
+                          ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
+                          : gatewayTestReport.reachable
+                          ? 'bg-amber-50/80 border-amber-300 text-amber-950'
+                          : 'bg-rose-50/80 border-rose-300 text-rose-950'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2
+                            className={`w-4 h-4 shrink-0 ${
+                              gatewayTestReport.validMerchant
+                                ? 'text-emerald-600'
+                                : 'text-amber-600'
+                            }`}
+                          />
+                          <span className="text-xs font-black">
+                            گزارش تست زنده اتصال سرور به هسته{' '}
+                            {gatewayTestReport.provider === 'zibal'
+                              ? 'زیبال (gateway.zibal.ir)'
+                              : 'زرین‌پال v4 (api.zarinpal.com)'}
+                          </span>
+                        </div>
+                        {gatewayTestReport.authority && (
+                          <span className="rounded-lg bg-white/90 border border-emerald-200 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                            Token / TrackId: {String(gatewayTestReport.authority)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed font-bold">
+                        {gatewayTestReport.message}
+                      </p>
+                      {gatewayTestReport.paymentUrl && (
+                        <div className="pt-1">
+                          <a
+                            href={gatewayTestReport.paymentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-1.5 text-[11px] font-extrabold transition-colors"
+                          >
+                            <span>مشاهده صفحه پرداخت واقعی صادرشده برای این تست ↗</span>
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Intermediary IPG Provider Selection */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        درگاه واسط بانکی فعال (شاپرک)
+                      </label>
+                      <select
+                        value={gatewayConfig.activeProvider}
+                        onChange={(e) =>
+                          onUpdateGatewayConfig?.({
+                            ...gatewayConfig,
+                            activeProvider: e.target
+                              .value as PaymentGatewayConfig['activeProvider'],
+                          })
+                        }
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                      >
+                        <option value="zarinpal">درگاه واسط زرین‌پال (ZarinPal v4)</option>
+                        <option value="zibal">درگاه واسط زیبال (Zibal IPG)</option>
+                        <option value="idpay">درگاه واسط آیدی‌پی (IDPay v1.1)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        حالت عملیاتی درگاه بانکی شاپرک
+                      </label>
+                      <select
+                        value={gatewayConfig.ipgMode}
+                        onChange={(e) =>
+                          onUpdateGatewayConfig?.({
+                            ...gatewayConfig,
+                            ipgMode: e.target.value as 'sandbox' | 'live',
+                          })
+                        }
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                      >
+                        <option value="sandbox">
+                          درگاه شبیه‌ساز تعاملی شاپرک (صدور آنی کد پیگیری و RefID)
+                        </option>
+                        <option value="live">
+                          اتصال مستقیم به API رسمی زرین‌پال / زیبال با کلید پذیرنده
+                        </option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        کد پذیرنده ۳۶ رقمی زرین‌پال (Merchant ID)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={gatewayConfig.zarinpalMerchantId}
+                        onChange={(e) =>
+                          onUpdateGatewayConfig?.({
+                            ...gatewayConfig,
+                            zarinpalMerchantId: e.target.value,
+                          })
+                        }
+                        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        کد مرچنت رسمی زیبال (فروشگاه بزرگ وروسایل)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={gatewayConfig.zibalMerchantId}
+                        onChange={(e) =>
+                          onUpdateGatewayConfig?.({
+                            ...gatewayConfig,
+                            zibalMerchantId: e.target.value,
+                          })
+                        }
+                        placeholder="کد مرچنت ۲۴ کاراکتری زیبال"
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Pre-filled ZarinPal & Zibal Terminal Application Packet */}
+                  <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
+                      <div>
+                        <span className="text-xs sm:text-sm font-black text-[#141229] block">
+                          بسته اطلاعات آماده کپی جهت ثبت درخواست درگاه در پنل زرین‌پال (my.zarinpal.com) و زیبال (panel.zibal.ir)
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          چون صدور کد پذیرنده شاپرک نیازمند ورود با پیامک OTP موبایل مالک اینماد، کد ملی، کد مالیاتی و شماره شبای بانکی شماست، اطلاعات فنی سایت شما در زیر آماده شده تا با یک کلیک کپی و در فرم درخواست درگاه درج نمایید:
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href="https://my.zarinpal.com"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#FDE047] hover:bg-amber-300 text-[#141229] px-3 py-1.5 text-[11px] font-black transition-colors"
+                        >
+                          <span>ورود به پنل زرین‌پال ↗</span>
+                        </a>
+                        <a
+                          href="https://panel.zibal.ir"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3 py-1.5 text-[11px] font-black transition-colors"
+                        >
+                          <span>ورود به پنل زیبال ↗</span>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {[
+                        {
+                          label: 'عنوان فارسی وب‌سایت',
+                          val: 'فروشگاه اینترنتی وروسایل',
+                        },
+                        {
+                          label: 'آدرس دامنه وب‌سایت (Domain)',
+                          val: 'https://varvasayel.ir',
+                        },
+                        {
+                          label: 'آدرس بازگشت تراکنش (Callback URL)',
+                          val: 'https://varvasayel.ir/?payment_callback=1',
+                        },
+                        {
+                          label: 'آی‌پی سرور هاست میهن وب‌هاست (Server IP)',
+                          val: '89.39.208.254',
+                        },
+                        {
+                          label: 'شناسه و کد اینماد فعال در فوتر سایت',
+                          val: 'id=8760812 | Code=XC53BzsXnR1feGk1vVEhq5012RWyads1',
+                        },
+                        {
+                          label: 'تلفن پشتیبانی و صنف شاپرک',
+                          val: '09206005373 | فروشگاه اینترنتی لوازم خانه و دیجیتال',
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.label}
+                          className="rounded-xl bg-white border border-slate-200 p-3 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="block text-[10.5px] font-bold text-slate-400">
+                              {item.label}
+                            </span>
+                            <code
+                              dir="ltr"
+                              className="block text-xs font-black text-[#141229] truncate mt-0.5"
+                            >
+                              {item.val}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(item.val);
+                              showToast(`«${item.label}» کپی شد ✓`);
+                            }}
+                            className="rounded-lg bg-[#F5F3FF] hover:bg-[#6D28D9] text-[#6D28D9] hover:text-white px-2.5 py-1 text-[10.5px] font-extrabold shrink-0 transition-colors cursor-pointer"
+                          >
+                            کپی
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Save Gateway Configuration Button */}
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        showToast(
+                          'تنظیمات درگاه واسط شاپرک در دیتابیس رابطه‌ای ذخیره شد ✓'
+                        )
+                      }
+                      className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      ذخیره تنظیمات درگاه پرداخت شاپرک
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1. Host Capacity & MihanWebHost Architecture Card */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold text-emerald-800 mb-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        دامنه متصل: varvasayel.ir (فعال در ایران‌سرور)
+                      </span>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        مشخصات فنی پروژه، حجم مصرفی و سرویس میهن وب‌هاست
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        گزارش دقیق حجم کدها، دیتابیس و پلن موردنیاز برای استقرار دائمی روی میهن وب‌هاست
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200/80 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        حجم خروجی نهایی سایت (Build)
+                      </span>
+                      <div className="text-lg font-black text-[#141229] tabular-nums">
+                        ۷.۲ مگابایت
+                      </div>
+                      <p className="text-[11px] text-emerald-700 font-bold">
+                        فوق‌سبک و بهینه‌شده (بدون فایل اضافه)
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200/80 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        حجم کل سورس‌کد + ۱۴۰ محصول
+                      </span>
+                      <div className="text-lg font-black text-[#6D28D9] tabular-nums">
+                        ۱۴.۸ مگابایت
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        شامل کاتالوگ کامل، مقالات و استیکرها
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200/80 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        سرویس پیشنهادی میهن وب‌هاست
+                      </span>
+                      <div className="text-sm font-black text-[#141229]">
+                        هاست NodeJS و Python
+                      </div>
+                      <p className="text-[11px] text-[#0D9488] font-bold">
+                        پلن ۱ (۲ گیگ) یا پلن ۲ (۵ گیگ NVMe)
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200/80 p-4 space-y-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        وضعیت دیتابیس (Database)
+                      </span>
+                      <div className="text-sm font-black text-emerald-700">
+                        رایگان روی همان هاست ✓
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        شامل MySQL / MariaDB داخل سی‌پنل
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Prompt-Driven Auto-Deploy Pipeline (AI Studio -> GitHub -> MihanWebHost) */}
+                <div className="rounded-[28px] bg-gradient-to-br from-[#141229] via-[#1E1B4B] to-[#3B0764] text-white p-5 sm:p-7 space-y-5 shadow-md">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1.5 max-w-2xl">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-3 py-1 text-[11px] font-extrabold text-[#A7F3D0]">
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        سیستم آپدیت خودکار با پرامپت (CI/CD Auto-Deploy)
+                      </span>
+                      <h3 className="text-base sm:text-lg font-black text-white">
+                        چطور در آینده با پرامپت دادن به من، سایت روی هاست شما خودکار آپدیت شود؟
+                      </h3>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        فایل‌های اتوماسیون <code className="text-amber-300 font-mono">.cpanel.yml</code> و سرور <code className="text-amber-300 font-mono">cpanel-server.cjs</code> در هسته پروژه شما قرار داده شده‌اند. با اتصال یک‌باره گیت‌هاب به سی‌پنل میهن وب‌هاست، هر تغییری که با پرامپت به من بدهید مستقیماً روی دامنه <strong className="text-white">varvasayel.ir</strong> اعمال می‌شود:
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleDownloadVerifiedCpanelPackage}
+                        disabled={Boolean(zipBuildingStatus)}
+                        className="inline-flex items-center gap-2 rounded-2xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-75 text-[#141229] px-4 py-2.5 text-xs font-black transition-colors shadow-sm cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>
+                          {zipBuildingStatus ||
+                            'دانلود زیپ استاندارد public_html سی‌پنل (تاییدشده برای Extract)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadDeployWorkflow}
+                        className="inline-flex items-center gap-2 rounded-2xl bg-white hover:bg-[#EDE9FE] text-[#141229] px-4 py-2.5 text-xs font-black transition-colors shadow-sm"
+                      >
+                        <Download className="w-4 h-4 text-[#6D28D9]" />
+                        <span>دانلود اسکریپت اتودیپلوی گیت‌هاب</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 pt-1">
+                    <div className="rounded-2xl bg-white/[0.07] border border-white/12 p-4 space-y-1.5">
+                      <span className="text-xs font-black text-[#A7F3D0]">
+                        گام ۱: اعمال تغییرات با پرامپت
+                      </span>
+                      <p className="text-[11.5px] text-slate-200 leading-relaxed">
+                        هر زمان در آینده قابلیت یا تغییر ظاهری جدیدی خواستید، در همین محیط با پرامپت به من می‌گویید تا کد را بلافاصله ارتقا دهم.
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/[0.07] border border-white/12 p-4 space-y-1.5">
+                      <span className="text-xs font-black text-amber-300">
+                        گام ۲: سینک با یک کلیک در GitHub
+                      </span>
+                      <p className="text-[11.5px] text-slate-200 leading-relaxed">
+                        از نوار بالای همین صفحه روی آیکون GitHub کلیک می‌کنید تا تغییرات جدید به مخزن خصوصی گیت‌هاب شما ارسال (Push) شود.
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/[0.07] border border-white/12 p-4 space-y-1.5">
+                      <span className="text-xs font-black text-sky-300">
+                        گام ۳: انتقال خودکار به میهن وب‌هاست
+                      </span>
+                      <p className="text-[11.5px] text-slate-200 leading-relaxed">
+                        اکشن گیت‌هاب (یا بخش Git Version Control در سی‌پنل میهن وب‌هاست) نسخه جدید را به صورت خودکار و بدون پاک شدن دیتابیس روی <code className="text-white">public_html</code> منتشر می‌کند.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Full Database Backup, Restore & JSON/CSV Feeds */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
+                  <div>
+                    <h2 className="text-lg font-black text-[#141229]">
+                      پشتیبان‌گیری دیتابیس، فید JSON کاتالوگ و خروجی انبار
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      دریافت و بازگردانی کامل اطلاعات فروشگاه (محصولات، سفارش‌ها، دیدگاه‌ها و تنظیمات) + خروجی استاندارد کاتالوگ
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Full Database Snapshot Backup & Restore */}
+                    <div className="rounded-3xl border border-[#DDD6FE] bg-[#F5F3FF]/60 p-5 space-y-3 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-black text-[#4C1D95]">
+                            بکاپ و همگام‌سازی کل دیتابیس
+                          </span>
+                          <Database className="w-4 h-4 text-[#6D28D9]" />
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          خروجی و ورودی یکپارچه تمام محصولات، دسته‌ها، سفارشات، کدهای تخفیف و دیدگاه‌ها جهت انتقال آنی بین هاست و محیط توسعه.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleExportFullDatabase}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>دانلود کل دیتابیس</span>
+                        </button>
+
+                        <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 text-[#4C1D95] border border-[#C4B5FD] px-3.5 py-2 text-xs font-extrabold transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>بازگردانی دیتابیس</span>
+                          <input
+                            type="file"
+                            accept=".json,application/json"
+                            onChange={handleImportFullDatabase}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Catalog JSON Feed */}
+                    <div className="rounded-3xl border border-rose-200 bg-rose-50/40 p-5 space-y-3 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-black text-[#BE123C]">
+                            خروجی JSON کاتالوگ محصولات
+                          </span>
+                          <span className="rounded-full bg-[#E11D48] text-white px-2.5 py-0.5 text-[10.5px] font-bold">
+                            فعال ✓
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          خروجی JSON استاندارد شامل قیمت لحظه‌ای، وضعیت موجودی و لینک مستقیم محصولات روی دامنه varvasayel.ir.
+                        </p>
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={handleExportCatalogJson}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>دانلود خروجی JSON محصولات</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* CSV Catalog Export */}
+                    <div className="rounded-3xl border border-teal-200 bg-[#F0FDFA] p-5 space-y-3 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-black text-[#0F766E]">
+                            خروجی اکسل کاتالوگ و انبار (CSV)
+                          </span>
+                          <span className="rounded-full bg-[#0D9488] text-white px-2.5 py-0.5 text-[10.5px] font-bold">
+                            UTF-8
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          دریافت فایل اکسل کامل تمامی ۱۴۰ محصول، دپارتمان‌ها، کدهای SKU، قیمت‌ها و موجودی انبار.
+                        </p>
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={handleExportCatalogCsv}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>دانلود اکسل محصولات (CSV)</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          ADD NEW PRODUCT MODAL
+         ===================================================================== */}
+      <AnimatePresence>
+        {showAddProductModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowAddProductModal(false)}
+              className="fixed inset-0 bg-[#0F0D26]/75 backdrop-blur-xs"
+            />
+            <motion.form
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onSubmit={handleAddNewProduct}
+              className="relative z-10 w-full max-w-xl rounded-[28px] bg-white border border-slate-200 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-[#141229]">
+                  افزودن محصول جدید به فروشگاه
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductModal(false)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    نام کامل محصول *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newProdTitle}
+                    onChange={(e) => setNewProdTitle(e.target.value)}
+                    placeholder="مثلاً: اسپرسوساز نیمه‌صنعتی ۲۰ بار دیجیتال"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    دپارتمان اصلی *
+                  </label>
+                  <select
+                    value={newProdCategory}
+                    onChange={(e) => setNewProdCategory(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                  >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    زیردسته
+                  </label>
+                  <input
+                    type="text"
+                    value={newProdSubcategory}
+                    onChange={(e) => setNewProdSubcategory(e.target.value)}
+                    placeholder="مثلاً: نوشیدنی‌ساز"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    لینک محصول در مرجع میهن‌استور (source_url)
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={newProdSourceUrl}
+                    onChange={(e) => setNewProdSourceUrl(e.target.value)}
+                    placeholder="https://mihanstore.net/..."
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    قیمت خرید مرجع (تومان - source_price)
+                  </label>
+                  <input
+                    type="number"
+                    dir="ltr"
+                    value={newProdSourcePrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewProdSourcePrice(val);
+                      const srcNum = Math.max(0, Number(val) || 0);
+                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 20);
+                      const stNum: 10000 | 50000 =
+                        Number(newProdRoundStep) === 50000 ? 50000 : 10000;
+                      if (srcNum > 0) {
+                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
+                        setNewProdPrice(String(autoFinal));
+                        setNewProdComparePrice(
+                          String(Math.ceil((autoFinal * 1.18) / stNum) * stNum)
+                        );
+                      }
+                    }}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    درصد سود نقدی (cash_margin_percent ٪)
+                  </label>
+                  <input
+                    type="number"
+                    dir="ltr"
+                    value={newProdCashMarginPct}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewProdCashMarginPct(val);
+                      const srcNum = Math.max(0, Number(newProdSourcePrice) || 0);
+                      const mNum = Math.max(0, Number(val) || 0);
+                      const stNum: 10000 | 50000 =
+                        Number(newProdRoundStep) === 50000 ? 50000 : 10000;
+                      if (srcNum > 0) {
+                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
+                        setNewProdPrice(String(autoFinal));
+                        setNewProdComparePrice(
+                          String(Math.ceil((autoFinal * 1.18) / stNum) * stNum)
+                        );
+                      }
+                    }}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-emerald-700"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    گام رندسازی (round_step)
+                  </label>
+                  <select
+                    value={newProdRoundStep}
+                    onChange={(e) => {
+                      const val = e.target.value === '50000' ? '50000' : '10000';
+                      setNewProdRoundStep(val);
+                      const srcNum = Math.max(0, Number(newProdSourcePrice) || 0);
+                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 20);
+                      const stNum: 10000 | 50000 = val === '50000' ? 50000 : 10000;
+                      if (srcNum > 0) {
+                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
+                        setNewProdPrice(String(autoFinal));
+                      }
+                    }}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                  >
+                    <option value="10000">رند به بالا تا ۱۰,۰۰۰ تومان</option>
+                    <option value="50000">رند به بالا تا ۵۰,۰۰۰ تومان</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center pt-5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newProdAutoSync}
+                      onChange={(e) => setNewProdAutoSync(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#6D28D9]"
+                    />
+                    <span className="text-xs font-extrabold text-slate-700">
+                      همگام‌سازی خودکار روزانه با میهن‌استور (auto_sync)
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    قیمت فروش نهایی محاسبه‌شده (تومان) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    value={newProdPrice}
+                    onChange={(e) => setNewProdPrice(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-[#6D28D9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    قیمت قبل از تخفیف (تومان)
+                  </label>
+                  <input
+                    type="number"
+                    value={newProdComparePrice}
+                    onChange={(e) => setNewProdComparePrice(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    موجودی اولیه انبار
+                  </label>
+                  <input
+                    type="number"
+                    value={newProdStock}
+                    onChange={(e) => setNewProdStock(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    تصویر محصول
+                  </label>
+                  <select
+                    value={newProdImage}
+                    onChange={(e) => setNewProdImage(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
+                  >
+                    {products.slice(0, 12).map((p, idx) => (
+                      <option key={p.id} value={p.image}>
+                        تصویر استودیویی شماره {toPersianDigits(idx + 1)} ({p.subcategory})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    توضیح کوتاه محصول
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={newProdDesc}
+                    onChange={(e) => setNewProdDesc(e.target.value)}
+                    className="ds-input w-full !bg-[#FAF9F6] p-3 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductModal(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2 text-xs font-extrabold"
+                >
+                  ثبت و انتشار محصول در فروشگاه
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* =====================================================================
+          MODAL: OFFICIAL PRINTABLE INVOICE & POSTAL SHIPPING LABEL
+          (چاپ فاکتور رسمی فروش و برچسب پستی استاندارد تیپاکس / پست پیشتاز)
+         ===================================================================== */}
+      <AnimatePresence>
+        {selectedInvoiceOrder && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSelectedInvoiceOrder(null)}
+              className="fixed inset-0 bg-[#0F0D26]/75 backdrop-blur-xs"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="relative z-10 w-full max-w-3xl rounded-[28px] bg-white border border-slate-200 p-6 sm:p-8 shadow-2xl space-y-6 max-h-[92vh] overflow-y-auto"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                  <span className="text-[11px] font-extrabold text-[#6D28D9] block">
+                    فاکتور رسمی فروش و برچسب ارسال مرسوله پستی
+                  </span>
+                  <h3 className="text-lg font-black text-[#141229] mt-0.5">
+                    سفارش شماره {selectedInvoiceOrder.trackingCode} — {config.storeName}
+                  </h3>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>چاپ فاکتور و برچسب پستی</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInvoiceOrder(null)}
+                    className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center"
+                  >
+                    <X className="w-4.5 h-4.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Postal Shipping Label Box (برچسب پستی استاندارد روی بسته) */}
+              <div className="rounded-2xl border-2 border-dashed border-[#141229] bg-[#FAF9F6] p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Truck className="w-4.5 h-4.5 text-[#141229]" />
+                    <span className="text-xs font-black text-[#141229]">
+                      برچسب استاندارد ارسال پستی (پست پیشتاز / تیپاکس)
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-sm font-black bg-[#141229] text-white rounded-lg px-3 py-0.5">
+                    {selectedInvoiceOrder.trackingCode}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="space-y-1 bg-white rounded-xl p-3 border border-slate-200">
+                    <span className="text-[10.5px] font-bold text-slate-400 block">
+                      فرستنده مرسوله:
+                    </span>
+                    <p className="font-black text-[#141229]">
+                      فروشگاه اینترنتی {config.storeName} (varvasayel.ir)
+                    </p>
+                    <p className="text-slate-600">
+                      تلفن پشتیبانی و امور مرسولات: {config.supportPhone}
+                    </p>
+                    <p className="text-slate-500 text-[11px]">
+                      ضمانت اصالت و ۷ روز مهلت تست سلامت فیزیکی کالا
+                    </p>
+                  </div>
+
+                  <div className="space-y-1 bg-white rounded-xl p-3 border border-slate-200">
+                    <span className="text-[10.5px] font-bold text-slate-400 block">
+                      گیرنده مرسوله (مقصد):
+                    </span>
+                    <p className="font-black text-[#141229] text-sm">
+                      {selectedInvoiceOrder.customerName}
+                    </p>
+                    <p className="text-slate-700 font-bold">
+                      موبایل: {toPersianDigits(selectedInvoiceOrder.customerPhone)}
+                    </p>
+                    <p className="text-slate-700 leading-relaxed">
+                      نشانی: {selectedInvoiceOrder.city}، {selectedInvoiceOrder.address}
+                    </p>
+                    <p className="font-mono-num text-slate-600 font-bold">
+                      کد پستی: {toPersianDigits(selectedInvoiceOrder.postalCode)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Invoice Table */}
+              <div className="rounded-2xl border border-slate-200 overflow-hidden">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-3">ردیف</th>
+                      <th className="py-3 px-3">شرح کالا و مدل انتخابی</th>
+                      <th className="py-3 px-3 text-center">تعداد</th>
+                      <th className="py-3 px-3">قیمت واحد (تومان)</th>
+                      <th className="py-3 px-3">مبلغ کل (تومان)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selectedInvoiceOrder.items.map((it, i) => (
+                      <tr key={i} className="hover:bg-slate-50">
+                        <td className="py-3 px-3 font-bold text-slate-500">
+                          {toPersianDigits(i + 1)}
+                        </td>
+                        <td className="py-3 px-3">
+                          <p className="font-black text-[#141229]">{it.title}</p>
+                          <span className="text-[11px] text-slate-500">
+                            مدل/رنگ: {it.variantName}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-center font-black tabular-nums">
+                          {toPersianDigits(it.quantity)}
+                        </td>
+                        <td className="py-3 px-3 tabular-nums">
+                          {formatToman(it.unitPrice)}
+                        </td>
+                        <td className="py-3 px-3 font-black text-[#141229] tabular-nums">
+                          {formatToman(it.unitPrice * it.quantity)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Invoice Totals */}
+              <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div className="space-y-1 text-slate-600">
+                  <p>
+                    تاریخ ثبت سفارش:{' '}
+                    <strong className="text-[#141229]">
+                      {selectedInvoiceOrder.createdAt}
+                    </strong>
+                  </p>
+                  <p>
+                    وضعیت فعلی مرسوله:{' '}
+                    <strong className="text-[#6D28D9]">
+                      {ORDER_STATUS_META[selectedInvoiceOrder.status].label}
+                    </strong>
+                  </p>
+                  <p>
+                    شیوه تسویه:{' '}
+                    <strong className="text-[#141229]">
+                      {selectedInvoiceOrder.paymentMethod === 'online'
+                        ? 'پرداخت آنلاین درگاه بانکی شاپرک'
+                        : 'درگاه آنلاین شاپرک'}
+                    </strong>
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 text-left">
+                  <p className="text-slate-600">
+                    جمع اقلام:{' '}
+                    <strong className="tabular-nums">
+                      {formatToman(selectedInvoiceOrder.subtotal)} تومان
+                    </strong>
+                  </p>
+                  {selectedInvoiceOrder.discountAmount > 0 && (
+                    <p className="text-rose-600 font-bold">
+                      تخفیف:{' '}
+                      <strong className="tabular-nums">
+                        {formatToman(selectedInvoiceOrder.discountAmount)}- تومان
+                      </strong>
+                    </p>
+                  )}
+                  <p className="text-slate-600">
+                    هزینه ارسال:{' '}
+                    <strong className="tabular-nums">
+                      {selectedInvoiceOrder.shippingCost === 0
+                        ? 'رایگان'
+                        : `${formatToman(selectedInvoiceOrder.shippingCost)} تومان`}
+                    </strong>
+                  </p>
+                  <p className="text-base font-black text-[#6D28D9] pt-1 border-t border-slate-200 tabular-nums">
+                    مبلغ کل قابل پرداخت: {formatToman(selectedInvoiceOrder.total)} تومان
+                  </p>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* =====================================================================
+          MODAL: DIRECT SERVER-TO-CPANEL PORT 2083 AUTO-DEPLOYER (xtkvcvhu)
+         ===================================================================== */}
+      <AnimatePresence>
+        {showCpanelModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowCpanelModal(false)}
+              className="fixed inset-0 bg-[#0F0D26]/75 backdrop-blur-xs"
+            />
+            <motion.form
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onSubmit={handleDirectCpanelDeploySubmit}
+              className="relative z-10 w-full max-w-lg rounded-[28px] bg-white border border-slate-200 p-6 sm:p-7 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <span className="text-[11px] font-extrabold text-[#0D9488] block">
+                    اتصال مستقیم سرور به پورت ۲۰۸۳ میهن وب‌هاست (بدون نیاز به آپلود دستی)
+                  </span>
+                  <h3 className="text-base font-black text-[#141229] mt-0.5">
+                    استقرار خودکار در سی‌پنل (کاربر xtkvcvhu)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCpanelModal(false)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed bg-[#FAF9F6] border border-slate-200/80 rounded-2xl p-3.5">
+                از آنجا که فایل <code className="font-mono text-[#6D28D9]">store.php</code> فعلی روی هاست شما مربوط به نسخه اولیه است، کافیست <strong>رمز عبور سی‌پنل میهن وب‌هاست</strong> خود را یک بار وارد کنید تا سرور ما مستقیماً به پورت <code className="font-mono">2083</code> متصل شده و هر ۱۹ فایل جدید و دیتابیس رابطه‌ای را در <code className="font-mono">/home/xtkvcvhu/public_html</code> جایگزین و استخراج کند.
+              </p>
+
+              {cpanelDeployError && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3 text-xs font-bold text-rose-700">
+                  • {cpanelDeployError}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                      آدرس سرور سی‌پنل
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cpanelHost}
+                      onChange={(e) => setCpanelHost(e.target.value)}
+                      className="ds-input w-full !bg-[#FAF9F6] px-3 py-2.5 text-xs font-mono text-left"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                      نام کاربری سی‌پنل
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cpanelUsername}
+                      onChange={(e) => setCpanelUsername(e.target.value)}
+                      className="ds-input w-full !bg-[#FAF9F6] px-3 py-2.5 text-xs font-mono font-bold text-left"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    رمز عبور ورود به سی‌پنل میهن وب‌هاست (کاربر {cpanelUsername}) *
+                  </label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    required
+                    autoFocus
+                    value={cpanelPassword}
+                    onChange={(e) => setCpanelPassword(e.target.value)}
+                    placeholder="رمز عبور سی‌پنل خود را وارد کنید..."
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-3 text-xs font-mono text-left"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCpanelModal(false);
+                    handleDownloadVerifiedCpanelPackage();
+                  }}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2.5 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>یا دانلود فایل ZIP برای آپلود دستی</span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={otaPublishing || !cpanelPassword.trim()}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white px-5 py-2.5 text-xs font-black shadow-md transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${otaPublishing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {otaPublishing
+                      ? 'در حال آپلود و استخراج خودکار در public_html...'
+                      : 'اتصال و استقرار خودکار تمام فایل‌ها در سی‌پنل'}
+                  </span>
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

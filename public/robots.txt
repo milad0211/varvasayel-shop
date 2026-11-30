@@ -1,0 +1,17 @@
+User-agent: *
+Allow: /
+Allow: /api/sitemap.php
+Disallow: /admin
+Disallow: /admin-portal
+Disallow: /api/storage/
+Disallow: /api/config.php
+Disallow: /api/store.php
+Disallow: /api/payment.php
+Disallow: /api/sync_mihanstore.php
+Disallow: /api/sync_webhook.php
+Disallow: /api/migrate_json_to_mysql.php
+Disallow: /api/cleanup_catalog.php
+Disallow: /api/localize_images.php
+Disallow: /*?payment_callback=
+
+Sitemap: https://varvasayel.ir/sitemap.xml

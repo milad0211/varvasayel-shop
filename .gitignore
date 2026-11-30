@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+*.zip
+public/api/config.php
+public/api/storage/
+public/cpanel-files-manifest.json
+cpanel-files-manifest.json
+.antigravity/
+.agents/
+public/assets/aistudio/

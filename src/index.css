@@ -1,0 +1,234 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: "Vazirmatn", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-latin: "Plus Jakarta Sans", "Vazirmatn", sans-serif;
+    --font-mono: "JetBrains Mono", "Vazirmatn", ui-monospace, monospace;
+
+    /* Refined Corporate Pastel & Royal Brand System */
+    --ds-canvas: #faf9f6;
+    --ds-surface: #ffffff;
+    --ds-surface-muted: #f4f3fa;
+    --ds-border: #e6e4f0;
+    --ds-border-strong: #cfcbe2;
+
+    --ds-ink: #141229;
+    --ds-ink-secondary: #4a4766;
+    --ds-ink-muted: #6e6a8a;
+
+    /* Primary Brand Accent (Royal Amethyst Violet — distinct from demo) */
+    --ds-accent: #6d28d9;
+    --ds-accent-ink: #ffffff;
+    --ds-secondary-accent: #0d9488;
+    --ds-warm-accent: #f97316;
+
+    /* Curated Pastel Surface Palette */
+    --ds-pastel-lime: #eef8c6;
+    --ds-pastel-mint: #d8f8df;
+    --ds-pastel-aqua: #d4f5ee;
+    --ds-pastel-sky: #d4f0fc;
+    --ds-pastel-lavender: #ede9fe;
+    --ds-pastel-peach: #ffedd5;
+    --ds-pastel-rose: #fce7f3;
+
+    --ds-success: #059669;
+    --ds-danger: #e11d48;
+
+    --ds-radius-sm: 0.75rem;
+    --ds-radius-md: 1rem;
+    --ds-radius-lg: 1.5rem;
+
+    --ds-shadow-soft: 0 6px 24px -6px rgba(20, 18, 41, 0.05);
+    --ds-shadow-lift: 0 20px 40px -14px rgba(109, 40, 217, 0.14), 0 6px 16px -6px rgba(20, 18, 41, 0.06);
+    --ds-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: var(--ds-canvas);
+    color: var(--ds-ink);
+    overflow-x: clip;
+    max-width: 100vw;
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--ds-canvas);
+    color: var(--ds-ink);
+    font-feature-settings: "ss01";
+    line-height: 1.75;
+    overflow-x: clip;
+    max-width: 100vw;
+    margin: 0;
+    padding: 0;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    line-height: 1.45;
+    letter-spacing: -0.01em;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ds-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .ds-surface {
+    background-color: var(--ds-surface);
+    border-color: var(--ds-border);
+  }
+
+  .ds-card {
+    background-color: var(--ds-surface);
+    border: 1px solid var(--ds-border);
+    border-radius: var(--ds-radius-lg);
+    box-shadow: var(--ds-shadow-soft);
+  }
+
+  .ds-card-interactive {
+    background-color: var(--ds-surface);
+    border: 1px solid var(--ds-border);
+    border-radius: var(--ds-radius-lg);
+    box-shadow: var(--ds-shadow-soft);
+    transition:
+      transform 220ms var(--ds-ease),
+      box-shadow 220ms var(--ds-ease),
+      border-color 220ms var(--ds-ease);
+  }
+
+  .ds-card-interactive:hover {
+    transform: translateY(-4px);
+    border-color: var(--ds-border-strong);
+    box-shadow: var(--ds-shadow-lift);
+  }
+
+  .ds-btn-primary {
+    background-color: var(--ds-accent);
+    color: var(--ds-accent-ink);
+    border-radius: 9999px;
+    font-weight: 700;
+    transition:
+      transform 160ms var(--ds-ease),
+      filter 160ms var(--ds-ease),
+      box-shadow 160ms var(--ds-ease);
+  }
+
+  .ds-btn-primary:hover:not(:disabled) {
+    filter: brightness(0.95);
+    box-shadow: 0 10px 24px -6px color-mix(in srgb, var(--ds-accent) 55%, transparent);
+  }
+
+  .ds-btn-primary:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .ds-btn-dark-pill {
+    background-color: #141229;
+    color: #ffffff;
+    border-radius: 9999px;
+    font-weight: 600;
+    transition:
+      transform 160ms var(--ds-ease),
+      background-color 160ms var(--ds-ease),
+      box-shadow 160ms var(--ds-ease);
+  }
+
+  .ds-btn-dark-pill:hover:not(:disabled) {
+    background-color: #262246;
+    box-shadow: 0 10px 22px -8px rgba(20, 18, 41, 0.35);
+  }
+
+  .ds-btn-secondary {
+    background-color: var(--ds-surface);
+    color: var(--ds-ink);
+    border: 1px solid var(--ds-border);
+    border-radius: 9999px;
+    font-weight: 600;
+    transition:
+      background-color 150ms var(--ds-ease),
+      border-color 150ms var(--ds-ease),
+      transform 150ms var(--ds-ease);
+  }
+
+  .ds-btn-secondary:hover:not(:disabled) {
+    background-color: var(--ds-surface-muted);
+    border-color: var(--ds-border-strong);
+  }
+
+  .ds-btn-secondary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .ds-input {
+    background-color: var(--ds-surface);
+    border: 1px solid var(--ds-border);
+    border-radius: var(--ds-radius-md);
+    color: var(--ds-ink);
+    transition:
+      background-color 150ms var(--ds-ease),
+      border-color 150ms var(--ds-ease),
+      box-shadow 150ms var(--ds-ease);
+  }
+
+  .ds-input:focus {
+    background-color: #ffffff;
+    border-color: var(--ds-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 16%, transparent);
+    outline: none;
+  }
+}
+
+.font-latin {
+  font-family: var(--font-latin);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.ds-studio-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(20, 18, 41, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 18, 41, 0.03) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

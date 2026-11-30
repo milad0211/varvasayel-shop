@@ -1,0 +1,711 @@
+<?php
+/**
+ * Varvasayel (varvasayel.ir) — Idempotent JSON-to-MySQL PDO Migration Script & Endpoint
+ *
+ * ویژگی‌ها:
+ * ۱. محافظت‌شده با کلید امنیتی `CRON_SECRET_KEY` تعریف‌شده در `api/config.php`
+ *    (ارسال از طریق هدر `X-Cron-Secret`، هدر `Authorization: Bearer <CRON_SECRET_KEY>` یا پارامتر `?secret=...`).
+ * ۲. اجرای خودکار اسکیمای normalized InnoDB (`utf8mb4_unicode_ci`) از فایل `varvasayel-mysql-schema.sql`.
+ * ۳. انتقال ۱۰۰٪ Idempotent (بدون ایجاد رکورد تکراری در اجراهای مجدد) از فایل
+ *    `api/storage/varvasayel_store_db.json` به جداول MySQL (`products`, `orders`, `order_items`,
+ *    `transactions`, `installment_requests`, `settings`, `admin_users`) با استفاده از Prepared Statements و تراکنش اتمیک PDO.
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/json; charset=utf-8');
+header('X-Content-Type-Options: nosniff');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+
+/**
+ * Loads configuration from `api/config.php` if present, falling back to `api/config.example.php`.
+ */
+function loadVarvasayelAppConfig(): array {
+    $liveConfigPath = __DIR__ . '/config.php';
+    $exampleConfigPath = __DIR__ . '/config.example.php';
+    $cfg = [];
+    if (file_exists($exampleConfigPath)) {
+        $loadedExample = require $exampleConfigPath;
+        if (is_array($loadedExample)) {
+            $cfg = $loadedExample;
+        }
+    }
+    if (file_exists($liveConfigPath)) {
+        $loadedLive = require $liveConfigPath;
+        if (is_array($loadedLive)) {
+            $cfg = array_replace_recursive($cfg, $loadedLive);
+        }
+    }
+    return $cfg;
+}
+
+/**
+ * Establishes a MySQL PDO connection (InnoDB utf8mb4_unicode_ci) with prepared statements.
+ * If MySQL credentials are not yet configured on a staging/local environment, falls back to PDO SQLite
+ * outside webroot so all operations still execute via 100% PDO prepared statements & SQL transactions.
+ */
+function connectVarvasayelPdo(array $appConfig): array {
+    $dbCfg = $appConfig['db'] ?? [];
+    $host = trim((string)($dbCfg['host'] ?? 'localhost'));
+    $port = (int)($dbCfg['port'] ?? 3306);
+    $dbname = trim((string)($dbCfg['database'] ?? ''));
+    $user = trim((string)($dbCfg['username'] ?? ''));
+    $pass = (string)($dbCfg['password'] ?? '');
+    $charset = trim((string)($dbCfg['charset'] ?? 'utf8mb4')) ?: 'utf8mb4';
+
+    $pdoOptions = [
+        PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES   => false,
+    ];
+
+    $strictMysql = (bool)($dbCfg['strict_mysql'] ?? false);
+    $hasLiveConfigFile = file_exists(__DIR__ . '/config.php');
+
+    if ($dbname !== '' && $user !== '' && ($pass !== '' || $user === 'root')) {
+        try {
+            $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=%s', $host, $port, $dbname, $charset);
+            $pdo = new PDO($dsn, $user, $pass, $pdoOptions);
+            $pdo->exec("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci");
+            return ['pdo' => $pdo, 'driver' => 'mysql', 'database' => $dbname];
+        } catch (PDOException $e) {
+            $mysqlError = $e->getMessage();
+            if ($strictMysql && $hasLiveConfigFile) {
+                http_response_code(503);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'DATABASE_TEMPORARILY_UNAVAILABLE',
+                    'error' => 'ارتباط با دیتابیس اصلی فروشگاه موقتاً برقرار نیست. لطفاً چند لحظه دیگر مجدداً تلاش کنید.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        }
+    } elseif ($strictMysql && $hasLiveConfigFile) {
+        http_response_code(503);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => 'MYSQL_CONFIG_INCOMPLETE',
+            'error' => 'تنظیمات اتصال به دیتابیس MySQL در فایل api/config.php کامل نیست.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // Secure PDO SQLite fallback outside webroot (still 100% PDO prepared statements & atomic SQL transactions)
+    $parentDir = @dirname(__DIR__, 2);
+    $storageDir = ($parentDir && $parentDir !== '/' && @is_writable($parentDir))
+        ? ($parentDir . '/.varvasayel_private_data')
+        : (__DIR__ . '/storage');
+    if (!is_dir($storageDir)) {
+        @mkdir($storageDir, 0700, true);
+    }
+    $sqlitePath = $storageDir . '/varvasayel_pdo.sqlite';
+    $pdo = new PDO('sqlite:' . $sqlitePath, null, null, $pdoOptions);
+    $pdo->exec('PRAGMA journal_mode = WAL;');
+    $pdo->exec('PRAGMA synchronous = NORMAL;');
+    $pdo->exec('PRAGMA foreign_keys = ON;');
+    $pdo->exec('PRAGMA busy_timeout = 5000;');
+
+    return [
+        'pdo' => $pdo,
+        'driver' => 'sqlite',
+        'database' => $sqlitePath,
+        'mysqlPendingReason' => $mysqlError ?? 'MySQL password not yet set in api/config.php; using PDO SQLite WAL engine',
+    ];
+}
+
+/**
+ * Ensures all 9 normalized tables (`products`, `orders`, `order_items`, `transactions`,
+ * `installment_requests`, `sync_logs`, `settings`, `admin_users`, `stock_reservations`) exist.
+ */
+function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
+    if ($driver === 'mysql') {
+        $sqlFile = __DIR__ . '/varvasayel-mysql-schema.sql';
+        if (file_exists($sqlFile)) {
+            $rawSql = (string)file_get_contents($sqlFile);
+            $statements = array_filter(array_map('trim', explode(';', $rawSql)));
+            foreach ($statements as $stmt) {
+                if ($stmt !== '' && strpos($stmt, '--') !== 0) {
+                    $pdo->exec($stmt);
+                }
+            }
+        }
+        try {
+            $colCheck = $pdo->query("SHOW COLUMNS FROM `products` LIKE 'pending_source_price'");
+            if (!$colCheck || !$colCheck->fetch()) {
+                $pdo->exec("ALTER TABLE `products` ADD COLUMN `pending_source_price` BIGINT UNSIGNED NULL DEFAULT NULL AFTER `source_price`");
+            }
+        } catch (Throwable $e) {
+            // Ignore if already exists
+        }
+        return;
+    }
+
+    // Compatible DDL for PDO SQLite fallback engine
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS products (
+            id TEXT PRIMARY KEY,
+            sku TEXT NOT NULL DEFAULT '',
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            english_subtitle TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'home_living',
+            subcategory TEXT NOT NULL DEFAULT '',
+            brand TEXT NOT NULL DEFAULT 'Varvasayel Original',
+            short_description TEXT NULL,
+            description TEXT NULL,
+            image_url TEXT NOT NULL,
+            images_json TEXT NULL,
+            source_url TEXT NULL,
+            source_price INTEGER NOT NULL DEFAULT 0,
+            pending_source_price INTEGER NULL DEFAULT NULL,
+            cash_margin_percent REAL NOT NULL DEFAULT 18.00,
+            round_step INTEGER NOT NULL DEFAULT 1000,
+            final_price INTEGER NOT NULL DEFAULT 0,
+            compare_at_price INTEGER NULL DEFAULT NULL,
+            stock_qty INTEGER NOT NULL DEFAULT 0,
+            in_stock INTEGER NOT NULL DEFAULT 1,
+            featured INTEGER NOT NULL DEFAULT 0,
+            warranty TEXT NOT NULL DEFAULT 'گارانتی اصالت و سلامت فیزیکی وروسایل',
+            variants_json TEXT NULL,
+            specs_json TEXT NULL,
+            auto_sync INTEGER NOT NULL DEFAULT 1,
+            needs_review INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_code TEXT NOT NULL UNIQUE,
+            customer_name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            city TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL,
+            postal_code TEXT NOT NULL DEFAULT '',
+            shipping_method TEXT NOT NULL DEFAULT 'pishtaz',
+            payment_type TEXT NOT NULL DEFAULT 'cash',
+            payment_method_raw TEXT NOT NULL DEFAULT 'online',
+            payment_status TEXT NOT NULL DEFAULT 'pending',
+            payment_gateway TEXT NOT NULL DEFAULT 'zibal',
+            coupon_code TEXT NULL DEFAULT NULL,
+            discount_amount INTEGER NOT NULL DEFAULT 0,
+            subtotal INTEGER NOT NULL DEFAULT 0,
+            shipping_cost INTEGER NOT NULL DEFAULT 0,
+            total_amount INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            tracking_code TEXT NOT NULL,
+            created_at_label TEXT NOT NULL DEFAULT 'هم‌اکنون',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS order_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            product_id TEXT NOT NULL,
+            product_title TEXT NOT NULL,
+            variant_name TEXT NOT NULL DEFAULT 'نسخه اصلی',
+            unit_price INTEGER NOT NULL DEFAULT 0,
+            quantity INTEGER NOT NULL DEFAULT 1,
+            image_url TEXT NULL,
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            gateway TEXT NOT NULL,
+            authority TEXT NOT NULL,
+            ref_id TEXT NULL DEFAULT NULL,
+            amount INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            raw_response TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (gateway, authority),
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS installment_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            down_payment INTEGER NOT NULL DEFAULT 0,
+            remaining_amount INTEGER NOT NULL DEFAULT 0,
+            months INTEGER NOT NULL DEFAULT 4,
+            monthly_rate REAL NOT NULL DEFAULT 0.00,
+            monthly_payment INTEGER NOT NULL DEFAULT 0,
+            cheque_status TEXT NOT NULL DEFAULT 'pending_review',
+            admin_note TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS sync_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ran_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            checked_count INTEGER NOT NULL DEFAULT 0,
+            updated_count INTEGER NOT NULL DEFAULT 0,
+            flagged_count INTEGER NOT NULL DEFAULT 0,
+            error_count INTEGER NOT NULL DEFAULT 0,
+            details_json TEXT NULL
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS admin_users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'superadmin',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS stock_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            items_json TEXT NOT NULL,
+            amount_toman INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'reserved'
+        );
+    ");
+    try {
+        $pdo->exec("ALTER TABLE products ADD COLUMN pending_source_price INTEGER NULL DEFAULT NULL");
+    } catch (Throwable $e) {
+        // Ignore if column already exists in SQLite
+    }
+}
+
+/**
+ * Generates a URL-safe unique slug for a product.
+ */
+function buildProductUniqueSlug(string $id, string $sku, string $title): string {
+    $cleanId = preg_replace('/[^a-zA-Z0-9_-]/', '-', strtolower(trim($id)));
+    $cleanSku = preg_replace('/[^a-zA-Z0-9_-]/', '-', strtolower(trim($sku)));
+    $base = $cleanSku !== '' ? ($cleanId . '-' . $cleanSku) : $cleanId;
+    return substr($base ?: ('prod-' . md5($title)), 0, 180);
+}
+
+/**
+ * Idempotently imports JSON store data (`varvasayel_store_db.json`) into normalized MySQL PDO tables.
+ */
+function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $jsonState): array {
+    ensureVarvasayelNormalizedSchema($pdo, $driver);
+
+    $products = isset($jsonState['products']) && is_array($jsonState['products']) ? $jsonState['products'] : [];
+    $orders = isset($jsonState['orders']) && is_array($jsonState['orders']) ? $jsonState['orders'] : [];
+
+    $migratedProducts = 0;
+    $migratedOrders = 0;
+    $migratedItems = 0;
+    $migratedSettings = 0;
+
+    $pdo->beginTransaction();
+    try {
+        // 1. Idempotent Products Upsert (with server-side Smart Pricing Engine auto-calculation)
+        if ($driver === 'mysql') {
+            $prodStmt = $pdo->prepare("
+                INSERT INTO `products` (
+                    `id`, `sku`, `slug`, `title`, `english_subtitle`, `category`, `subcategory`,
+                    `brand`, `short_description`, `description`, `image_url`, `images_json`,
+                    `source_url`, `source_price`, `pending_source_price`, `cash_margin_percent`, `round_step`,
+                    `final_price`, `compare_at_price`, `stock_qty`, `in_stock`, `featured`,
+                    `warranty`, `variants_json`, `specs_json`, `auto_sync`, `needs_review`
+                ) VALUES (
+                    :id, :sku, :slug, :title, :english_subtitle, :category, :subcategory,
+                    :brand, :short_description, :description, :image_url, :images_json,
+                    :source_url, :source_price, :pending_source_price, :cash_margin_percent, :round_step,
+                    :final_price, :compare_at_price, :stock_qty, :in_stock, :featured,
+                    :warranty, :variants_json, :specs_json, :auto_sync, :needs_review
+                )
+                ON DUPLICATE KEY UPDATE
+                    `sku` = VALUES(`sku`),
+                    `title` = VALUES(`title`),
+                    `english_subtitle` = VALUES(`english_subtitle`),
+                    `category` = VALUES(`category`),
+                    `subcategory` = VALUES(`subcategory`),
+                    `brand` = VALUES(`brand`),
+                    `short_description` = VALUES(`short_description`),
+                    `description` = VALUES(`description`),
+                    `image_url` = VALUES(`image_url`),
+                    `images_json` = VALUES(`images_json`),
+                    `source_url` = VALUES(`source_url`),
+                    `source_price` = VALUES(`source_price`),
+                    `pending_source_price` = VALUES(`pending_source_price`),
+                    `cash_margin_percent` = VALUES(`cash_margin_percent`),
+                    `round_step` = VALUES(`round_step`),
+                    `final_price` = VALUES(`final_price`),
+                    `compare_at_price` = VALUES(`compare_at_price`),
+                    `stock_qty` = VALUES(`stock_qty`),
+                    `in_stock` = VALUES(`in_stock`),
+                    `featured` = VALUES(`featured`),
+                    `warranty` = VALUES(`warranty`),
+                    `variants_json` = VALUES(`variants_json`),
+                    `specs_json` = VALUES(`specs_json`),
+                    `auto_sync` = VALUES(`auto_sync`),
+                    `needs_review` = VALUES(`needs_review`)
+            ");
+        } else {
+            $prodStmt = $pdo->prepare("
+                INSERT INTO products (
+                    id, sku, slug, title, english_subtitle, category, subcategory,
+                    brand, short_description, description, image_url, images_json,
+                    source_url, source_price, pending_source_price, cash_margin_percent, round_step,
+                    final_price, compare_at_price, stock_qty, in_stock, featured,
+                    warranty, variants_json, specs_json, auto_sync, needs_review
+                ) VALUES (
+                    :id, :sku, :slug, :title, :english_subtitle, :category, :subcategory,
+                    :brand, :short_description, :description, :image_url, :images_json,
+                    :source_url, :source_price, :pending_source_price, :cash_margin_percent, :round_step,
+                    :final_price, :compare_at_price, :stock_qty, :in_stock, :featured,
+                    :warranty, :variants_json, :specs_json, :auto_sync, :needs_review
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    sku = excluded.sku,
+                    title = excluded.title,
+                    english_subtitle = excluded.english_subtitle,
+                    category = excluded.category,
+                    subcategory = excluded.subcategory,
+                    brand = excluded.brand,
+                    short_description = excluded.short_description,
+                    description = excluded.description,
+                    image_url = excluded.image_url,
+                    images_json = excluded.images_json,
+                    source_url = excluded.source_url,
+                    source_price = excluded.source_price,
+                    pending_source_price = excluded.pending_source_price,
+                    cash_margin_percent = excluded.cash_margin_percent,
+                    round_step = excluded.round_step,
+                    final_price = excluded.final_price,
+                    compare_at_price = excluded.compare_at_price,
+                    stock_qty = excluded.stock_qty,
+                    in_stock = excluded.in_stock,
+                    featured = excluded.featured,
+                    warranty = excluded.warranty,
+                    variants_json = excluded.variants_json,
+                    specs_json = excluded.specs_json,
+                    auto_sync = excluded.auto_sync,
+                    needs_review = excluded.needs_review
+            ");
+        }
+
+        foreach ($products as $p) {
+            if (!is_array($p) || empty($p['id'])) continue;
+            $pid = trim((string)$p['id']);
+            $sku = trim((string)($p['sku'] ?? ''));
+            $title = trim((string)($p['title'] ?? ''));
+            $rawIncomingPrice = max(0, (int)($p['price'] ?? $p['final_price'] ?? 0));
+
+            $cashMarginPercent = isset($p['cashMarginPercent'])
+                ? (float)$p['cashMarginPercent']
+                : (isset($p['cash_margin_percent']) ? (float)$p['cash_margin_percent'] : 18.00);
+            $roundStep = max(100, (int)($p['roundStep'] ?? $p['round_step'] ?? 10000));
+
+            $explicitSourcePrice = isset($p['sourcePrice'])
+                ? (int)$p['sourcePrice']
+                : (isset($p['source_price']) ? (int)$p['source_price'] : 0);
+
+            if ($explicitSourcePrice > 0 && !empty($p['recalculateFromSource'])) {
+                $sourcePrice = $explicitSourcePrice;
+                $finalPrice = (int)(ceil(($sourcePrice * (1.0 + ($cashMarginPercent / 100.0))) / $roundStep) * $roundStep);
+            } elseif ($explicitSourcePrice > 0 && $rawIncomingPrice <= 0) {
+                $sourcePrice = $explicitSourcePrice;
+                $finalPrice = (int)(ceil(($sourcePrice * (1.0 + ($cashMarginPercent / 100.0))) / $roundStep) * $roundStep);
+            } else {
+                $finalPrice = $rawIncomingPrice;
+                $sourcePrice = $explicitSourcePrice > 0
+                    ? $explicitSourcePrice
+                    : (int)(round(($finalPrice / (1.0 + ($cashMarginPercent / 100.0))) / 1000) * 1000);
+            }
+
+            $pendingSourcePrice = array_key_exists('pendingSourcePrice', $p)
+                ? ($p['pendingSourcePrice'] !== null ? (int)$p['pendingSourcePrice'] : null)
+                : (array_key_exists('pending_source_price', $p) && $p['pending_source_price'] !== null ? (int)$p['pending_source_price'] : null);
+
+            $stockQty = max(0, (int)($p['stock'] ?? $p['stock_qty'] ?? 0));
+            $imageUrl = (string)($p['image'] ?? $p['image_url'] ?? '');
+            $imagesArr = isset($p['images']) && is_array($p['images']) ? $p['images'] : [$imageUrl];
+
+            $autoSyncVal = array_key_exists('autoSync', $p)
+                ? ((int)(bool)$p['autoSync'])
+                : (array_key_exists('auto_sync', $p) ? ((int)(bool)$p['auto_sync']) : 1);
+            $needsReviewVal = array_key_exists('needsReview', $p)
+                ? ((int)(bool)$p['needsReview'])
+                : (!empty($p['needs_review']) ? 1 : 0);
+
+            $slug = buildProductUniqueSlug($pid, $sku, $title);
+            $prodStmt->execute([
+                ':id'                   => $pid,
+                ':sku'                  => $sku,
+                ':slug'                 => $slug,
+                ':title'                => $title,
+                ':english_subtitle'     => (string)($p['englishSubtitle'] ?? ''),
+                ':category'             => (string)($p['category'] ?? 'home_living'),
+                ':subcategory'          => (string)($p['subcategory'] ?? ''),
+                ':brand'                => (string)($p['brand'] ?? 'Varvasayel Original'),
+                ':short_description'    => (string)($p['shortDescription'] ?? ''),
+                ':description'          => (string)($p['description'] ?? ''),
+                ':image_url'            => $imageUrl,
+                ':images_json'          => json_encode($imagesArr, JSON_UNESCAPED_UNICODE),
+                ':source_url'           => (string)($p['sourceUrl'] ?? $p['source_url'] ?? ('https://mihanstore.net/product/' . $slug)),
+                ':source_price'         => $sourcePrice,
+                ':pending_source_price' => $pendingSourcePrice,
+                ':cash_margin_percent'  => $cashMarginPercent,
+                ':round_step'           => $roundStep,
+                ':final_price'          => $finalPrice,
+                ':compare_at_price'     => !empty($p['compareAtPrice']) ? (int)$p['compareAtPrice'] : null,
+                ':stock_qty'            => $stockQty,
+                ':in_stock'             => $stockQty > 0 ? 1 : 0,
+                ':featured'             => !empty($p['featured']) ? 1 : 0,
+                ':warranty'             => (string)($p['warranty'] ?? 'گارانتی اصالت و سلامت فیزیکی وروسایل'),
+                ':variants_json'        => json_encode($p['variants'] ?? [], JSON_UNESCAPED_UNICODE),
+                ':specs_json'           => json_encode($p['specs'] ?? [], JSON_UNESCAPED_UNICODE),
+                ':auto_sync'            => $autoSyncVal,
+                ':needs_review'         => $needsReviewVal,
+            ]);
+            $migratedProducts++;
+        }
+
+        // 2. Idempotent Orders, Order Items & Transactions Upsert
+        $checkOrderStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :order_code LIMIT 1");
+        $insertOrderStmt = $pdo->prepare("
+            INSERT INTO orders (
+                order_code, customer_name, phone, city, address, postal_code,
+                shipping_method, payment_type, payment_method_raw, payment_status,
+                payment_gateway, coupon_code, discount_amount, subtotal,
+                shipping_cost, total_amount, status, tracking_code, created_at_label
+            ) VALUES (
+                :order_code, :customer_name, :phone, :city, :address, :postal_code,
+                :shipping_method, :payment_type, :payment_method_raw, :payment_status,
+                :payment_gateway, :coupon_code, :discount_amount, :subtotal,
+                :shipping_cost, :total_amount, :status, :tracking_code, :created_at_label
+            )
+        ");
+        $insertItemStmt = $pdo->prepare("
+            INSERT INTO order_items (
+                order_id, product_id, product_title, variant_name, unit_price, quantity, image_url
+            ) VALUES (
+                :order_id, :product_id, :product_title, :variant_name, :unit_price, :quantity, :image_url
+            )
+        ");
+        $insertTxStmt = $pdo->prepare("
+            INSERT INTO transactions (
+                order_id, gateway, authority, ref_id, amount, status, raw_response
+            ) VALUES (
+                :order_id, :gateway, :authority, :ref_id, :amount, :status, :raw_response
+            )
+        ");
+
+        foreach ($orders as $ord) {
+            if (!is_array($ord)) continue;
+            $orderCode = trim((string)($ord['trackingCode'] ?? $ord['order_code'] ?? ''));
+            if ($orderCode === '') continue;
+
+            $checkOrderStmt->execute([':order_code' => $orderCode]);
+            $existingRow = $checkOrderStmt->fetch();
+            if ($existingRow) {
+                continue; // Idempotent: skip already migrated order
+            }
+
+            $rawPayMethod = (string)($ord['paymentMethod'] ?? 'online');
+            $paymentType = $rawPayMethod === 'snapppay'
+                ? 'bnpl'
+                : ($rawPayMethod === 'installment' ? 'installment' : 'cash');
+
+            $insertOrderStmt->execute([
+                ':order_code'         => $orderCode,
+                ':customer_name'      => (string)($ord['customerName'] ?? ''),
+                ':phone'              => (string)($ord['customerPhone'] ?? $ord['phone'] ?? ''),
+                ':city'               => (string)($ord['city'] ?? ''),
+                ':address'            => (string)($ord['address'] ?? ''),
+                ':postal_code'        => (string)($ord['postalCode'] ?? ''),
+                ':shipping_method'    => (string)($ord['shippingMethod'] ?? 'pishtaz'),
+                ':payment_type'       => $paymentType,
+                ':payment_method_raw' => $rawPayMethod,
+                ':payment_status'     => (string)($ord['paymentStatus'] ?? 'paid'),
+                ':payment_gateway'    => (string)($ord['paymentGateway'] ?? 'zibal'),
+                ':coupon_code'        => !empty($ord['couponCode']) ? (string)$ord['couponCode'] : null,
+                ':discount_amount'    => max(0, (int)($ord['discountAmount'] ?? 0)),
+                ':subtotal'           => max(0, (int)($ord['subtotal'] ?? 0)),
+                ':shipping_cost'      => max(0, (int)($ord['shippingCost'] ?? 0)),
+                ':total_amount'       => max(0, (int)($ord['total'] ?? 0)),
+                ':status'             => (string)($ord['status'] ?? 'pending'),
+                ':tracking_code'      => $orderCode,
+                ':created_at_label'   => (string)($ord['createdAt'] ?? 'هم‌اکنون'),
+            ]);
+
+            $orderId = (int)$pdo->lastInsertId();
+            $migratedOrders++;
+
+            $items = isset($ord['items']) && is_array($ord['items']) ? $ord['items'] : [];
+            foreach ($items as $it) {
+                if (!is_array($it)) continue;
+                $insertItemStmt->execute([
+                    ':order_id'      => $orderId,
+                    ':product_id'    => (string)($it['productId'] ?? ''),
+                    ':product_title' => (string)($it['title'] ?? ''),
+                    ':variant_name'  => (string)($it['variantName'] ?? 'نسخه اصلی'),
+                    ':unit_price'    => max(0, (int)($it['unitPrice'] ?? 0)),
+                    ':quantity'      => max(1, (int)($it['quantity'] ?? 1)),
+                    ':image_url'     => (string)($it['image'] ?? ''),
+                ]);
+                $migratedItems++;
+            }
+
+            $authority = trim((string)($ord['paymentAuthority'] ?? ''));
+            if ($authority !== '') {
+                try {
+                    $insertTxStmt->execute([
+                        ':order_id'     => $orderId,
+                        ':gateway'      => (string)($ord['paymentGateway'] ?? 'zibal'),
+                        ':authority'    => $authority,
+                        ':ref_id'       => (string)($ord['paymentRefId'] ?? ''),
+                        ':amount'       => max(0, (int)($ord['total'] ?? 0)) * 10,
+                        ':status'       => ($ord['paymentStatus'] ?? '') === 'paid' ? 'verified' : 'pending',
+                        ':raw_response' => json_encode(['migratedFromJson' => true], JSON_UNESCAPED_UNICODE),
+                    ]);
+                } catch (Throwable $ignoreDuplicateTx) {
+                }
+            }
+        }
+
+        // 3. Idempotent Settings Upsert (config, gatewayConfig, categories, coupons, tickets, reviews, questions, registeredAccounts)
+        $settingsKeys = [
+            'config',
+            'gatewayConfig',
+            'categories',
+            'coupons',
+            'tickets',
+            'reviews',
+            'questions',
+            'registeredAccounts',
+        ];
+        if ($driver === 'mysql') {
+            $settingStmt = $pdo->prepare("
+                INSERT INTO `settings` (`setting_key`, `setting_value`)
+                VALUES (:k, :v)
+                ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`)
+            ");
+        } else {
+            $settingStmt = $pdo->prepare("
+                INSERT INTO settings (setting_key, setting_value)
+                VALUES (:k, :v)
+                ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value
+            ");
+        }
+
+        foreach ($settingsKeys as $sKey) {
+            if (array_key_exists($sKey, $jsonState)) {
+                $settingStmt->execute([
+                    ':k' => $sKey,
+                    ':v' => json_encode($jsonState[$sKey], JSON_UNESCAPED_UNICODE),
+                ]);
+                $migratedSettings++;
+            }
+        }
+
+        // 4. Ensure default SuperAdmin exists in `admin_users` table ONLY if explicitly provided in config
+        $checkAdminStmt = $pdo->prepare("SELECT id FROM admin_users WHERE username = :u LIMIT 1");
+        $checkAdminStmt->execute([':u' => 'admin']);
+        if (!$checkAdminStmt->fetch()) {
+            $cfgForAdmin = loadVarvasayelAppConfig();
+            $initPass = trim((string)($cfgForAdmin['security']['ADMIN_INITIAL_PASSWORD'] ?? $cfgForAdmin['security']['ADMIN_DEFAULT_PASSWORD'] ?? ''));
+            $initPin = trim((string)($cfgForAdmin['security']['ADMIN_DEFAULT_PIN'] ?? '0000')) ?: '0000';
+            if ($initPass !== '') {
+                $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+                $defaultCompositeHash = password_hash('vrv_pepper_v5:admin:' . $initPass . ':' . $initPin, $algo);
+                $insAdmin = $pdo->prepare("
+                    INSERT INTO admin_users (username, password_hash, role)
+                    VALUES (:u, :h, 'superadmin')
+                ");
+                $insAdmin->execute([
+                    ':u' => 'admin',
+                    ':h' => $defaultCompositeHash,
+                ]);
+            }
+        }
+
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+
+    return [
+        'ok'               => true,
+        'driver'           => $driver,
+        'migratedProducts' => $migratedProducts,
+        'migratedOrders'   => $migratedOrders,
+        'migratedItems'    => $migratedItems,
+        'migratedSettings' => $migratedSettings,
+        'timestamp'        => date('c'),
+    ];
+}
+
+// ============================================================================
+// Direct HTTP / CLI Execution Handler (Protected by CRON_SECRET_KEY)
+// ============================================================================
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    $appConfig = loadVarvasayelAppConfig();
+    $expectedSecret = trim((string)($appConfig['security']['CRON_SECRET_KEY'] ?? ''));
+
+    $providedSecret = trim((string)(
+        $_SERVER['HTTP_X_CRON_SECRET']
+        ?? $_GET['secret']
+        ?? $_POST['secret']
+        ?? ''
+    ));
+    if ($providedSecret === '') {
+        $authHeader = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        if (stripos($authHeader, 'Bearer ') === 0) {
+            $providedSecret = trim(substr($authHeader, 7));
+        }
+    }
+
+    $isCli = (PHP_SAPI === 'cli');
+    if (!$isCli && ($expectedSecret === '' || $providedSecret === '' || !hash_equals($expectedSecret, $providedSecret))) {
+        http_response_code(403);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => 'FORBIDDEN_MIGRATION_KEY',
+            'error' => 'دسترسی غیرمجاز: اجرای اسکریپت مهاجرت دیتابیس نیازمند کلید امنیتی CRON_SECRET_KEY معتبر است.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    try {
+        $conn = connectVarvasayelPdo($appConfig);
+        /** @var PDO $pdo */
+        $pdo = $conn['pdo'];
+        $driver = (string)$conn['driver'];
+
+        // Locate existing JSON store file
+        $parentDir = @dirname(__DIR__, 2);
+        $candidatePaths = [
+            ($parentDir ? $parentDir . '/.varvasayel_private_data/varvasayel_store_db.json' : ''),
+            __DIR__ . '/storage/varvasayel_store_db.json',
+            __DIR__ . '/storage/store_data.json',
+        ];
+
+        $sourceJsonFile = null;
+        $jsonState = [];
+        foreach ($candidatePaths as $path) {
+            if ($path !== '' && file_exists($path)) {
+                $raw = @file_get_contents($path);
+                $dec = $raw ? json_decode($raw, true) : null;
+                if (is_array($dec)) {
+                    $sourceJsonFile = $path;
+                    $jsonState = $dec;
+                    break;
+                }
+            }
+        }
+
+        $result = runIdempotentJsonToMysqlMigration($pdo, $driver, $jsonState);
+        $result['sourceJsonFound'] = $sourceJsonFile !== null;
+        $result['database'] = $conn['database'];
+        echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+    } catch (Throwable $err) {
+        http_response_code(500);
+        echo json_encode([
+            'ok'    => false,
+            'error' => 'خطا در مهاجرت داده‌ها به دیتابیس MySQL PDO: ' . $err->getMessage(),
+        ], JSON_UNESCAPED_UNICODE);
+    }
+    exit;
+}

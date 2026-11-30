@@ -1,0 +1,1926 @@
+import {
+  Award,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  CreditCard,
+  FileText,
+  Gift,
+  Heart,
+  HelpCircle,
+  LogOut,
+  MapPin,
+  MessageSquarePlus,
+  Package,
+  PackageCheck,
+  PhoneCall,
+  Plus,
+  Printer,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  Truck,
+  User,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  Coupon,
+  CustomerAddress,
+  CustomerProfile,
+  Order,
+  Product,
+  SupportTicket,
+  ThemeConfig,
+} from '../types';
+import {
+  formatToman,
+  toPersianDigits,
+} from '../utils/format';
+import {
+  isPlaceholderCustomerPhone,
+  normalizeIranPhone,
+  updateCustomerAccountPassword,
+} from './CustomerAuthView';
+import { SafeImage } from './SafeImage';
+
+export type CustomerTab = 'overview' | 'orders' | 'addresses' | 'wishlist' | 'tickets';
+
+interface CustomerDashboardViewProps {
+  config: ThemeConfig;
+  customer: CustomerProfile;
+  orders: Order[];
+  products: Product[];
+  wishlistIds: string[];
+  coupons: Coupon[];
+  initialTab?: CustomerTab;
+  onTabChange?: (tab: CustomerTab) => void;
+  onUpdateCustomer: (updated: CustomerProfile) => void;
+  onSelectProduct: (product: Product) => void;
+  onQuickAdd: (product: Product, variantId: string) => void;
+  onToggleWishlist: (productId: string) => void;
+  onOpenTracking: (trackingCode: string) => void;
+  onBrowseShop: () => void;
+  onLogout?: () => void;
+}
+
+const STATUS_LABELS: Record<
+  Order['status'],
+  { label: string; color: string; bg: string }
+> = {
+  pending: {
+    label: 'ثبت اولیه',
+    color: 'text-amber-800',
+    bg: 'bg-amber-50 border-amber-200',
+  },
+  processing: {
+    label: 'در حال بسته‌بندی',
+    color: 'text-violet-800',
+    bg: 'bg-violet-50 border-violet-200',
+  },
+  shipped: {
+    label: 'ارسال شده با پست',
+    color: 'text-teal-800',
+    bg: 'bg-teal-50 border-teal-200',
+  },
+  delivered: {
+    label: 'تحویل شده به مشتری',
+    color: 'text-emerald-800',
+    bg: 'bg-emerald-50 border-emerald-200',
+  },
+};
+
+export function CustomerDashboardView({
+  config,
+  customer,
+  orders,
+  products,
+  wishlistIds,
+  coupons,
+  initialTab = 'overview',
+  onTabChange,
+  onUpdateCustomer,
+  onSelectProduct,
+  onQuickAdd,
+  onToggleWishlist,
+  onOpenTracking,
+  onBrowseShop,
+  onLogout,
+}: CustomerDashboardViewProps) {
+  const [activeTab, setActiveTab] = useState<CustomerTab>(initialTab);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
+  const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const myNormPhone = useMemo(() => {
+    if (isPlaceholderCustomerPhone(customer.phone)) return '';
+    return normalizeIranPhone(customer.phone);
+  }, [customer.phone]);
+
+  // Filter orders strictly to only those belonging to the logged-in customer (excluding legacy demo codes)
+  const customerOrders = useMemo(() => {
+    const demoCodes = new Set(['VRV-10482', 'VRV-10924', 'VRV-10815']);
+    const myName = (customer.fullName || '').trim().toLowerCase();
+    return orders.filter((o) => {
+      if (!o || demoCodes.has(o.trackingCode)) return false;
+      const ordPhone = normalizeIranPhone(o.customerPhone || '');
+      if (myNormPhone && ordPhone === myNormPhone) return true;
+      if (!myNormPhone && myName && (o.customerName || '').trim().toLowerCase() === myName) {
+        return true;
+      }
+      return false;
+    });
+  }, [orders, myNormPhone, customer.fullName]);
+
+  // Filter tickets strictly to only those belonging to the logged-in customer (excluding legacy demo tickets)
+  const customerTickets = useMemo(() => {
+    const demoTicketIds = new Set(['TCK-4105', 'TCK-4091']);
+    const myName = (customer.fullName || '').trim().toLowerCase();
+    return (customer.tickets || []).filter((t) => {
+      if (!t || demoTicketIds.has(t.id)) return false;
+      const tPhone = normalizeIranPhone(t.customerPhone || '');
+      if (myNormPhone && tPhone === myNormPhone) return true;
+      if (myName && (t.customerName || '').trim().toLowerCase() === myName) return true;
+      return false;
+    });
+  }, [customer.tickets, myNormPhone, customer.fullName]);
+
+  // Filter out legacy demo addresses
+  const customerAddresses = useMemo(() => {
+    return (customer.addresses || []).filter(
+      (a) =>
+        a &&
+        !(
+          (a.id === 'addr-1' || a.id === 'addr-2') &&
+          normalizeIranPhone(a.phone || '') === '09123456789'
+        )
+    );
+  }, [customer.addresses]);
+
+  // Real purchase total and real earned loyalty points from actual orders
+  const totalPurchasedAmount = useMemo(
+    () => customerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
+    [customerOrders]
+  );
+  const earnedLoyaltyPoints = useMemo(
+    () =>
+      customerOrders.reduce(
+        (sum, o) => sum + Math.max(10, Math.round((Number(o.total) || 0) / 50000)),
+        0
+      ),
+    [customerOrders]
+  );
+
+  // Profile Edit State
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [fullName, setFullName] = useState(customer.fullName);
+  const [phone, setPhone] = useState(
+    isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone
+  );
+  const [email, setEmail] = useState(customer.email);
+  const [nationalCode, setNationalCode] = useState(customer.nationalCode);
+  const [city, setCity] = useState(customer.city);
+  const [profileSavedToast, setProfileSavedToast] = useState(false);
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
+
+  // Quick Phone & City Completion State (for Google-authenticated users without phone/city)
+  const [quickPhoneInput, setQuickPhoneInput] = useState('');
+  const [quickCityInput, setQuickCityInput] = useState(customer.city || '');
+  const [quickPhoneError, setQuickPhoneError] = useState<string | null>(null);
+
+  // Password Change State
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [passwordStatusMsg, setPasswordStatusMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  // Live Server Order Tracking Lookup State
+  const [lookupTrackingCode, setLookupTrackingCode] = useState('');
+  const [lookupPhone, setLookupPhone] = useState(
+    isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone
+  );
+  const [isLookingUpOrder, setIsLookingUpOrder] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookedUpOrder, setLookedUpOrder] = useState<Order | null>(null);
+
+  // Sync profile inputs when active customer changes
+  useEffect(() => {
+    setFullName(customer.fullName);
+    const cleanPhone = isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone;
+    setPhone(cleanPhone);
+    setLookupPhone(cleanPhone);
+    setEmail(customer.email);
+    setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
+    setCity(customer.city);
+    setQuickCityInput(customer.city || '');
+  }, [customer]);
+
+  // New Address Form State
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [addrTitle, setAddrTitle] = useState('');
+  const [addrRecipient, setAddrRecipient] = useState(customer.fullName);
+  const [addrPhone, setAddrPhone] = useState(
+    isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone
+  );
+  const [addrCity, setAddrCity] = useState(customer.city);
+  const [addrPostalCode, setAddrPostalCode] = useState('');
+  const [addrFull, setAddrFull] = useState('');
+
+  // New Support Ticket Form State
+  const [showTicketForm, setShowTicketForm] = useState(false);
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketDept, setTicketDept] = useState<SupportTicket['department']>('tracking');
+  const [ticketOrderCode, setTicketOrderCode] = useState(
+    customerOrders[0]?.trackingCode ?? ''
+  );
+  const [ticketMsg, setTicketMsg] = useState('');
+  const [ticketSavedToast, setTicketSavedToast] = useState(false);
+
+  const wishlistedProducts = products.filter((p) => wishlistIds.includes(p.id));
+
+  const handleSelectTab = (tab: CustomerTab) => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
+
+  const handleSaveProfile = (e: FormEvent) => {
+    e.preventDefault();
+    setProfileErrorMsg(null);
+    const trimmedPhone = phone.trim();
+    let formattedPhone = '';
+    if (trimmedPhone) {
+      const norm = normalizeIranPhone(trimmedPhone);
+      if (!/^09\d{9}$/.test(norm) || norm === '09120000000') {
+        setProfileErrorMsg(
+          'لطفاً یک شماره موبایل واقعی ۱۱ رقمی (شروع با ۰۹) وارد نمایید.'
+        );
+        return;
+      }
+      formattedPhone = toPersianDigits(norm);
+    }
+    onUpdateCustomer({
+      ...customer,
+      fullName: fullName.trim() || customer.fullName,
+      phone: formattedPhone,
+      email: email.trim(),
+      nationalCode: nationalCode.trim(),
+      city: city.trim(),
+      loyaltyPoints: earnedLoyaltyPoints,
+      addresses: customerAddresses,
+      tickets: customerTickets,
+    });
+    setEditingProfile(false);
+    setProfileSavedToast(true);
+    window.setTimeout(() => setProfileSavedToast(false), 2500);
+  };
+
+  const handleQuickPhoneSave = (e: FormEvent) => {
+    e.preventDefault();
+    setQuickPhoneError(null);
+    const norm = normalizeIranPhone(quickPhoneInput || customer.phone);
+    if (!/^09\d{9}$/.test(norm) || norm === '09120000000') {
+      setQuickPhoneError('لطفاً شماره موبایل ۱۱ رقمی معتبر خود (شروع با ۰۹) را وارد کنید.');
+      return;
+    }
+    const cleanCityVal = (quickCityInput || customer.city || '').trim();
+    if (cleanCityVal.length < 2) {
+      setQuickPhoneError('لطفاً نام شهر محل سکونت خود را وارد نمایید.');
+      return;
+    }
+    const formatted = toPersianDigits(norm);
+    onUpdateCustomer({
+      ...customer,
+      phone: formatted,
+      city: cleanCityVal,
+      loyaltyPoints: earnedLoyaltyPoints,
+      addresses: customerAddresses,
+      tickets: customerTickets,
+    });
+    setQuickPhoneInput('');
+    setProfileSavedToast(true);
+    window.setTimeout(() => setProfileSavedToast(false), 2500);
+  };
+
+  const handlePasswordChangeSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setPasswordStatusMsg(null);
+    if (newPasswordInput.length < 6) {
+      setPasswordStatusMsg({
+        ok: false,
+        text: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.',
+      });
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setPasswordStatusMsg({
+        ok: false,
+        text: 'رمز عبور جدید و تکرار آن با یکدیگر مطابقت ندارند.',
+      });
+      return;
+    }
+    const result = await updateCustomerAccountPassword(customer, newPasswordInput);
+    setPasswordStatusMsg({ ok: result.ok, text: result.message });
+    if (result.ok) {
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+    }
+  };
+
+  const handleLiveOrderLookup = async (e: FormEvent) => {
+    e.preventDefault();
+    setLookupError(null);
+    setLookedUpOrder(null);
+    const code = lookupTrackingCode.trim().toUpperCase();
+    const normPh = normalizeIranPhone(lookupPhone);
+    if (!code) {
+      setLookupError('لطفاً کد رهگیری سفارش (مثلاً VRV-10500) را وارد نمایید.');
+      return;
+    }
+    if (!/^09\d{9}$/.test(normPh)) {
+      setLookupError('لطفاً شماره موبایل ۱۱ رقمی ثبت‌شده در سفارش را وارد نمایید.');
+      return;
+    }
+    setIsLookingUpOrder(true);
+    try {
+      const res = await fetch('/api/store.php?action=track_order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackingCode: code,
+          customerPhone: normPh,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+        setLookedUpOrder(data.orders[0] as Order);
+      } else {
+        // Also check local orders state with strict 11-digit phone match
+        const localMatch = orders.find(
+          (o) =>
+            o.trackingCode.toUpperCase() === code &&
+            normalizeIranPhone(o.customerPhone) === normPh
+        );
+        if (localMatch) {
+          setLookedUpOrder(localMatch);
+        } else {
+          setLookupError(
+            data?.error || 'سفارشی با این کد رهگیری و شماره موبایل یافت نشد.'
+          );
+        }
+      }
+    } catch {
+      setLookupError('خطا در برقراری ارتباط با سرور رهگیری سفارش.');
+    } finally {
+      setIsLookingUpOrder(false);
+    }
+  };
+
+  const handleAddAddress = (e: FormEvent) => {
+    e.preventDefault();
+    if (!addrTitle.trim() || !addrFull.trim() || !addrCity.trim()) return;
+    const normAddrPhone = normalizeIranPhone(addrPhone);
+    const cleanAddrPhone = /^09\d{9}$/.test(normAddrPhone)
+      ? toPersianDigits(normAddrPhone)
+      : myNormPhone
+      ? toPersianDigits(myNormPhone)
+      : '';
+    const newAddr: CustomerAddress = {
+      id: `addr-${Date.now()}`,
+      title: addrTitle.trim(),
+      recipientName: addrRecipient.trim() || customer.fullName,
+      phone: cleanAddrPhone,
+      city: addrCity.trim(),
+      postalCode: addrPostalCode.trim(),
+      fullAddress: addrFull.trim(),
+      isDefault: customerAddresses.length === 0,
+    };
+    onUpdateCustomer({
+      ...customer,
+      city: customer.city || addrCity.trim(),
+      addresses: [newAddr, ...customerAddresses],
+      tickets: customerTickets,
+    });
+    setAddrTitle('');
+    setAddrPostalCode('');
+    setAddrFull('');
+    setShowAddressForm(false);
+  };
+
+  const handleSetDefaultAddress = (id: string) => {
+    onUpdateCustomer({
+      ...customer,
+      addresses: customerAddresses.map((a) => ({
+        ...a,
+        isDefault: a.id === id,
+      })),
+      tickets: customerTickets,
+    });
+  };
+
+  const handleDeleteAddress = (id: string) => {
+    onUpdateCustomer({
+      ...customer,
+      addresses: customerAddresses.filter((a) => a.id !== id),
+      tickets: customerTickets,
+    });
+  };
+
+  const handleCreateTicket = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ticketSubject.trim() || !ticketMsg.trim()) return;
+    const newTicket: SupportTicket = {
+      id: `TCK-${Math.floor(4200 + Math.random() * 5000)}`,
+      subject: ticketSubject.trim(),
+      department: ticketDept,
+      orderCode: ticketOrderCode || undefined,
+      customerName: customer.fullName,
+      customerPhone: myNormPhone ? toPersianDigits(myNormPhone) : customer.email || '—',
+      status: 'pending',
+      createdAt: new Intl.DateTimeFormat('fa-IR', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date()),
+      userMessage: ticketMsg.trim(),
+    };
+    const nextTickets = [newTicket, ...customerTickets];
+    onUpdateCustomer({
+      ...customer,
+      addresses: customerAddresses,
+      tickets: nextTickets,
+    });
+    // Also persist directly to server via public customer ticket endpoint
+    fetch('/api/store.php?action=submit_ticket', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: newTicket }),
+    }).catch(() => {
+      // ignore if offline
+    });
+    setTicketSubject('');
+    setTicketMsg('');
+    setShowTicketForm(false);
+    setTicketSavedToast(true);
+    window.setTimeout(() => setTicketSavedToast(false), 3000);
+  };
+
+  const handleCopyCoupon = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCoupon(code);
+      window.setTimeout(() => setCopiedCoupon(null), 1800);
+    } catch {
+      setCopiedCoupon(null);
+    }
+  };
+
+  return (
+    <div className="bg-[#FAF9F6] min-h-screen py-7 sm:py-10 pb-24 md:pb-16">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 space-y-6">
+        {/* =====================================================================
+            TOP CUSTOMER HERO & LOYALTY PROFILE BANNER
+           ===================================================================== */}
+        <section className="rounded-[32px] bg-gradient-to-br from-[#1E1B4B] via-[#2E1065] to-[#141229] text-white p-5 sm:p-8 shadow-lg relative overflow-hidden">
+          <div className="absolute -top-24 -left-24 w-72 h-72 rounded-full bg-[#6D28D9]/35 blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -right-24 w-72 h-72 rounded-full bg-[#0D9488]/25 blur-3xl pointer-events-none" />
+
+          <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            {/* Customer Identity */}
+            <div className="lg:col-span-7 flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[#6D28D9] via-[#DB2777] to-[#0D9488] p-0.5 shadow-lg shrink-0">
+                <div className="w-full h-full rounded-[22px] bg-[#141229] flex items-center justify-center text-xl font-black text-white">
+                  {customer.fullName.charAt(0)}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#34D399]/20 border border-[#34D399]/40 px-2.5 py-0.5 text-[11px] font-extrabold text-[#A7F3D0]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>مشتری ویژه تاییدشده</span>
+                  </span>
+                  <span className="text-xs text-slate-300">
+                    عضویت از {customer.memberSince}
+                  </span>
+                </div>
+                <h1 className="text-xl sm:text-2xl font-black text-white">
+                  خوش آمدید، {customer.fullName}
+                </h1>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  <span className="font-mono-num">
+                    موبایل:{' '}
+                    {myNormPhone ? (
+                      toPersianDigits(myNormPhone)
+                    ) : (
+                      <strong className="text-amber-300 font-bold">
+                        ثبت نشده (نیاز به تکمیل)
+                      </strong>
+                    )}
+                  </span>
+                  {customer.email && (
+                    <>
+                      <span>·</span>
+                      <span dir="ltr" className="text-slate-300">
+                        {customer.email}
+                      </span>
+                    </>
+                  )}
+                  <span>·</span>
+                  <span>
+                    شهر:{' '}
+                    {customer.city ? (
+                      customer.city
+                    ) : (
+                      <strong className="text-amber-300 font-bold">
+                        ثبت نشده (نیاز به تکمیل)
+                      </strong>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfile((prev) => !prev)}
+                    className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11px] font-bold text-white transition-colors"
+                  >
+                    {editingProfile ? 'بستن ویرایش مشخصات' : 'ویرایش مشخصات فردی'}
+                  </button>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 text-xs font-extrabold shadow-sm transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>خروج از حساب کاربری</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Real Total Purchases & Real Loyalty Points Cards */}
+            <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[#A7F3D0] font-bold">
+                  <span>مجموع خریدهای قطعی شما</span>
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <p className="text-base sm:text-lg font-black text-white tabular-nums">
+                  {formatToman(totalPurchasedAmount)}{' '}
+                  <span className="text-[11px] font-normal text-slate-300">تومان</span>
+                </p>
+                <span className="block text-[10.5px] text-slate-300">
+                  در {toPersianDigits(customerOrders.length)} سفارش · ۷ روز ضمانت اصالت
+                </span>
+              </div>
+
+              <div className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-amber-300 font-bold">
+                  <span>امتیاز باشگاه مشتریان</span>
+                  <Award className="w-4 h-4" />
+                </div>
+                <p className="text-base sm:text-lg font-black text-white tabular-nums">
+                  {toPersianDigits(earnedLoyaltyPoints)}{' '}
+                  <span className="text-[11px] font-normal text-slate-300">امتیاز</span>
+                </p>
+                <span className="block text-[10.5px] text-slate-300">
+                  به ازای هر ۵۰ هزار تومان خرید، ۱ امتیاز
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Inline Profile Edit Drawer */}
+          <AnimatePresence initial={false}>
+            {editingProfile && (
+              <motion.form
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                onSubmit={handleSaveProfile}
+                className="relative z-10 mt-6 pt-5 border-t border-white/15 overflow-hidden space-y-3"
+              >
+                {profileErrorMsg && (
+                  <div className="rounded-xl bg-rose-500/20 border border-rose-400/40 px-3.5 py-2 text-xs font-bold text-rose-200">
+                    • {profileErrorMsg}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">
+                      نام و نام خانوادگی
+                    </label>
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      className="w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs text-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">
+                      شماره موبایل ۱۱ رقمی (۰۹...)
+                    </label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      placeholder="09123456789"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      className="w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-mono-num text-left text-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">
+                      کد ملی (جهت فاکتور رسمی)
+                    </label>
+                    <input
+                      type="text"
+                      value={nationalCode}
+                      onChange={(e) => setNationalCode(e.target.value)}
+                      className="w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-mono-num text-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">شهر</label>
+                    <input
+                      type="text"
+                      placeholder="مثلاً: شیراز، مشهد، تهران..."
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs text-white focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="submit"
+                      className="w-full rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white py-2 px-4 text-xs font-extrabold transition-colors"
+                    >
+                      ذخیره مشخصات حساب
+                    </button>
+                  </div>
+                </div>
+              </motion.form>
+            )}
+          </AnimatePresence>
+
+          {profileSavedToast && (
+            <div className="relative z-10 mt-4 rounded-xl bg-emerald-500/20 border border-emerald-400/40 px-4 py-2 text-xs font-bold text-emerald-200">
+              ✓ اطلاعات حساب کاربری شما با موفقیت بروزرسانی شد.
+            </div>
+          )}
+        </section>
+
+        {/* =====================================================================
+            MAIN 2-COLUMN CUSTOMER PORTAL LAYOUT (Sidebar Tabs + Content)
+           ===================================================================== */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Right Navigation Sidebar (Col-Span-3) */}
+          <aside className="lg:col-span-3 rounded-[28px] bg-white border border-[#E8E6F2] p-3.5 space-y-1.5 shadow-2xs lg:sticky lg:top-24">
+            {(
+              [
+                ['overview', 'پیشخوان حساب کاربری', User, null],
+                ['orders', 'سفارش‌ها و فاکتورهای من', Package, customerOrders.length],
+                ['addresses', 'دفترچه آدرس‌های ارسال', MapPin, customerAddresses.length],
+                ['wishlist', 'علاقه‌مندی‌ها و کد تخفیف', Heart, wishlistedProducts.length],
+                ['tickets', 'تیکت پشتیبانی و مرجوعی', HelpCircle, customerTickets.length],
+              ] as [CustomerTab, string, typeof Wallet, number | null][]
+            ).map(([key, label, Icon, badgeCount]) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectTab(key)}
+                  className={`w-full flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-xs font-extrabold transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#6D28D9] text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-[#FAF9F6] hover:text-[#6D28D9]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{label}</span>
+                  </span>
+                  {badgeCount !== null && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#EDE9FE] text-[#5B21B6]'
+                      }`}
+                    >
+                      {toPersianDigits(badgeCount)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="pt-2 mt-2 border-t border-slate-100 space-y-2">
+              <button
+                type="button"
+                onClick={onBrowseShop}
+                className="w-full flex items-center justify-center gap-2 rounded-2xl bg-[#FAF9F6] hover:bg-[#EDE9FE] text-[#5B21B6] px-3.5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>بازگشت به ویترین فروشگاه</span>
+              </button>
+
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 px-3.5 py-2.5 text-xs font-extrabold transition-all cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>خروج از حساب کاربری</span>
+                </button>
+              )}
+            </div>
+          </aside>
+
+          {/* Left Main Content Panel (Col-Span-9) */}
+          <div className="lg:col-span-9 space-y-6">
+            {/* -----------------------------------------------------------------
+                TAB 1: OVERVIEW, MOBILE & CITY COMPLETION, LIVE ORDER LOOKUP & SECURITY
+               ----------------------------------------------------------------- */}
+            {activeTab === 'overview' && (
+              <div className="space-y-6">
+                {/* Mobile Number & City Completion Banner (Shown if user has not entered phone or city) */}
+                {(!myNormPhone || !customer.city) && (
+                  <form
+                    onSubmit={handleQuickPhoneSave}
+                    className="rounded-[28px] border-2 border-amber-300 bg-amber-50/90 p-5 space-y-3 shadow-2xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm sm:text-base font-black text-amber-950">
+                          تکمیل شماره موبایل و شهر محل سکونت (جهت اتصال خودکار سفارش‌ها و ارسال مرسوله)
+                        </h2>
+                        <p className="text-xs text-amber-800 mt-0.5">
+                          لطفاً شماره موبایل ۱۱ رقمی و نام شهر خود را وارد نمایید تا سفارش‌ها و فاکتورهای شما به این حساب متصل شوند.
+                        </p>
+                      </div>
+                    </div>
+                    {quickPhoneError && (
+                      <p className="text-xs font-bold text-rose-700">• {quickPhoneError}</p>
+                    )}
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={quickPhoneInput || (myNormPhone ? myNormPhone : '')}
+                        onChange={(e) => setQuickPhoneInput(e.target.value)}
+                        placeholder="شماره موبایل (0912...)"
+                        className="ds-input !bg-white px-4 py-2.5 text-xs font-mono-num font-black text-left sm:w-52"
+                      />
+                      <input
+                        type="text"
+                        value={quickCityInput}
+                        onChange={(e) => setQuickCityInput(e.target.value)}
+                        placeholder="نام شهر خود را وارد کنید..."
+                        className="ds-input !bg-white px-4 py-2.5 text-xs font-bold sm:w-52"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                      >
+                        ثبت شماره موبایل و شهر در حساب
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* 4 Summary Metric Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                  <div className="rounded-3xl bg-white border border-[#E8E6F2] p-4 space-y-1">
+                    <span className="text-[11px] font-bold text-slate-400">کل سفارش‌ها</span>
+                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(customerOrders.length)} سفارش
+                    </p>
+                    <span className="text-[10.5px] text-emerald-600 font-bold">
+                      همراه با ضمانت ۷ روزه
+                    </span>
+                  </div>
+
+                  <div className="rounded-3xl bg-white border border-[#E8E6F2] p-4 space-y-1">
+                    <span className="text-[11px] font-bold text-slate-400">
+                      سفارش در حال ارسال
+                    </span>
+                    <p className="text-xl font-black text-[#6D28D9] tabular-nums">
+                      {toPersianDigits(
+                        customerOrders.filter((o) => o.status !== 'delivered').length
+                      )}{' '}
+                      مرسوله
+                    </p>
+                    <span className="text-[10.5px] text-slate-500">پست پیشتاز / تیپاکس</span>
+                  </div>
+
+                  <div className="rounded-3xl bg-white border border-[#E8E6F2] p-4 space-y-1">
+                    <span className="text-[11px] font-bold text-slate-400">
+                      کالاهای علاقه‌مندی
+                    </span>
+                    <p className="text-xl font-black text-[#E11D48] tabular-nums">
+                      {toPersianDigits(wishlistedProducts.length)} کالا
+                    </p>
+                    <span className="text-[10.5px] text-slate-500">آماده افزودن به سبد</span>
+                  </div>
+
+                  <div className="rounded-3xl bg-white border border-[#E8E6F2] p-4 space-y-1">
+                    <span className="text-[11px] font-bold text-slate-400">
+                      کدهای تخفیف فعال
+                    </span>
+                    <p className="text-xl font-black text-[#0D9488] tabular-nums">
+                      {toPersianDigits(coupons.length)} کد هدیه
+                    </p>
+                    <span className="text-[10.5px] text-slate-500">بدون محدودیت دپارتمان</span>
+                  </div>
+                </div>
+
+                {/* Live Server Order Lookup & Postal Tracking Card */}
+                <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-[#F5F3FF] text-[#6D28D9] flex items-center justify-center shrink-0">
+                        <Truck className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base sm:text-lg font-black text-[#141229]">
+                          استعلام و رهگیری لحظه‌ای مرسوله پستی با کد سفارش
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          با وارد کردن کد رهگیری سفارش (VRV) و شماره موبایل خریدار، وضعیت دقیق بسته‌بندی و ارسال را مشاهده کنید
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-[#ECFDF5] border border-emerald-200 px-3 py-1 text-xs font-extrabold text-emerald-800">
+                      متصل به سامانه رهگیری سرور ✓
+                    </span>
+                  </div>
+
+                  <form
+                    onSubmit={handleLiveOrderLookup}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+                  >
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={lookupTrackingCode}
+                      onChange={(e) => setLookupTrackingCode(e.target.value)}
+                      placeholder="کد سفارش (مثلاً VRV-10520)"
+                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-left"
+                    />
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={lookupPhone}
+                      onChange={(e) => setLookupPhone(e.target.value)}
+                      placeholder="شماره موبایل سفارش (0912...)"
+                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isLookingUpOrder}
+                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white px-4 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      {isLookingUpOrder ? 'در حال استعلام از سرور...' : 'استعلام وضعیت مرسوله'}
+                    </button>
+                  </form>
+
+                  {lookupError && (
+                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3 text-xs font-bold text-rose-700">
+                      • {lookupError}
+                    </div>
+                  )}
+
+                  {lookedUpOrder && (
+                    <div className="rounded-2xl border-2 border-[#6D28D9]/30 bg-[#F5F3FF]/50 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-num text-sm font-black text-[#141229]">
+                            {lookedUpOrder.trackingCode}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                              STATUS_LABELS[lookedUpOrder.status].bg
+                            } ${STATUS_LABELS[lookedUpOrder.status].color}`}
+                          >
+                            {STATUS_LABELS[lookedUpOrder.status].label}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedInvoiceOrder(lookedUpOrder)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] text-white px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>مشاهده فاکتور رسمی</span>
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        گیرنده: <strong>{lookedUpOrder.customerName}</strong> · شهر:{' '}
+                        <strong>{lookedUpOrder.city}</strong> · مبلغ کل:{' '}
+                        <strong className="font-mono-num">
+                          {formatToman(lookedUpOrder.total)} تومان
+                        </strong>
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Account Security & Password Management Box */}
+                <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h2 className="text-base font-black text-[#141229]">
+                        امنیت حساب کاربری و تنظیم / تغییر رمز عبور
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        می‌توانید برای ورود مستقیم با شماره موبایل ({myNormPhone ? toPersianDigits(myNormPhone) : 'پس از ثبت شماره موبایل'})، رمز عبور اختصاصی تنظیم یا رمز فعلی خود را تغییر دهید
+                      </p>
+                    </div>
+                  </div>
+
+                  <form
+                    onSubmit={handlePasswordChangeSubmit}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+                  >
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder="رمز عبور جدید (حداقل ۶ کاراکتر)"
+                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                    />
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="تکرار رمز عبور جدید"
+                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-4 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      ذخیره و بروزرسانی رمز عبور
+                    </button>
+                  </form>
+
+                  {passwordStatusMsg && (
+                    <div
+                      className={`rounded-2xl border p-3 text-xs font-bold ${
+                        passwordStatusMsg.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
+                      }`}
+                    >
+                      {passwordStatusMsg.text}
+                    </div>
+                  )}
+                </div>
+
+                {/* Recent Orders Preview */}
+                <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-black text-[#141229]">
+                      آخرین سفارش‌های ثبت‌شده شما
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('orders')}
+                      className="text-xs font-extrabold text-[#6D28D9] hover:underline"
+                    >
+                      مشاهده همه سفارش‌ها و فاکتورها ←
+                    </button>
+                  </div>
+
+                  {customerOrders.length > 0 ? (
+                    <div className="space-y-3">
+                      {customerOrders.slice(0, 2).map((order) => {
+                        const st = STATUS_LABELS[order.status];
+                        return (
+                          <div
+                            key={order.trackingCode}
+                            className="rounded-2xl border border-slate-200/80 bg-[#FAF9F6] p-4 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-num text-sm font-black text-[#141229]">
+                                  {order.trackingCode}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${st.bg} ${st.color}`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                تاریخ: {order.createdAt} · مبلغ کل:{' '}
+                                {formatToman(order.total)} تومان
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedInvoiceOrder(order)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#6D28D9] px-3 py-2 text-xs font-bold text-slate-700 transition-colors"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-[#6D28D9]" />
+                                <span>فاکتور رسمی</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectTab('orders')}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
+                              >
+                                <Truck className="w-3.5 h-3.5" />
+                                <span>رهگیری مرسوله در پنل</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-dashed border-slate-200 p-6 text-center space-y-2">
+                      <p className="text-xs font-bold text-slate-600">
+                        هنوز سفارشی با شماره موبایل شما ({customer.phone}) ثبت نشده است.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onBrowseShop}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                      >
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        <span>مشاهده محصولات و ثبت اولین سفارش</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* -----------------------------------------------------------------
+                TAB 2: FULL ORDERS HISTORY, EMBEDDED POSTAL TRACKING & INVOICES
+               ----------------------------------------------------------------- */}
+            {activeTab === 'orders' && (
+              <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-5 shadow-2xs">
+                <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-black text-[#141229]">
+                        سفارش‌ها، پیگیری مرسولات پستی و فاکتورهای من
+                      </h2>
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-emerald-700">
+                        اختصاصی حساب {customer.fullName}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      رهگیری لحظه‌ای ۴ مرحله‌ای مرسولات پستی، شماره تراکنش بانکی شاپرک (RefID) و دریافت فاکتور رسمی
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-5">
+                  {customerOrders.length === 0 && (
+                    <div className="rounded-2xl bg-[#FAF9F6] border border-dashed border-slate-200 p-8 text-center space-y-2.5">
+                      <p className="text-xs font-bold text-slate-600">
+                        تا این لحظه سفارشی در حساب کاربری شما ({toPersianDigits(customer.phone)}) ثبت نشده است.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onBrowseShop}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                      >
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        <span>ورود به فروشگاه و ثبت سفارش</span>
+                      </button>
+                    </div>
+                  )}
+                  {customerOrders.map((order) => {
+                    const st = STATUS_LABELS[order.status];
+                    const statusOrder: Order['status'][] = [
+                      'pending',
+                      'processing',
+                      'shipped',
+                      'delivered',
+                    ];
+                    const currentStageIdx = statusOrder.indexOf(order.status);
+
+                    return (
+                      <div
+                        key={order.trackingCode}
+                        className="rounded-3xl border-2 border-[#E8E6F2] bg-[#FAF9F6] p-4 sm:p-6 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-xs font-bold text-slate-500">
+                              کد رهگیری سفارش:
+                            </span>
+                            <span className="text-base font-black font-mono-num text-[#141229] bg-white border border-slate-200 rounded-xl px-3 py-0.5">
+                              {order.trackingCode}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${st.bg} ${st.color}`}
+                            >
+                              {st.label}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              · ثبت: {order.createdAt}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedInvoiceOrder(order)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>مشاهده و چاپ فاکتور رسمی</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTicketOrderCode(order.trackingCode);
+                                setTicketDept('tracking');
+                                setShowTicketForm(true);
+                                handleSelectTab('tickets');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#6D28D9] px-3 py-2 text-xs font-bold text-slate-700 transition-colors"
+                            >
+                              <HelpCircle className="w-3.5 h-3.5 text-[#6D28D9]" />
+                              <span>ثبت تیکت پشتیبانی</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Embedded 4-Stage Visual Postal Tracking Stepper inside Customer Panel */}
+                        <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-black text-[#141229] flex items-center gap-1.5">
+                              <Truck className="w-4 h-4 text-[#0D9488]" />
+                              <span>وضعیت لحظه‌ای پردازش و ارسال مرسوله پستی:</span>
+                            </span>
+                            <span className="text-[11px] font-bold text-slate-500">
+                              شیوه ارسال:{' '}
+                              <strong className="text-[#141229]">
+                                {order.shippingMethod === 'tipax'
+                                  ? 'تیپاکس اکسپرس'
+                                  : 'پست پیشتاز سراسری'}
+                              </strong>
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {(
+                              [
+                                ['pending', '۱. ثبت و تایید پرداخت'],
+                                ['processing', '۲. بسته‌بندی در انبار'],
+                                ['shipped', '۳. تحویل به پست'],
+                                ['delivered', '۴. تحویل به مشتری'],
+                              ] as [Order['status'], string][]
+                            ).map(([stKey, stTitle], idx) => {
+                              const isCompleted = idx <= currentStageIdx;
+                              const isCurrent = idx === currentStageIdx;
+                              return (
+                                <div
+                                  key={stKey}
+                                  className={`rounded-xl border p-2.5 text-center space-y-1 transition-all ${
+                                    isCurrent
+                                      ? 'border-[#6D28D9] bg-[#F5F3FF] text-[#4C1D95]'
+                                      : isCompleted
+                                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                      : 'border-slate-200 bg-slate-50 text-slate-400'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-center gap-1 text-[11px] font-black">
+                                    {isCompleted && (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                    )}
+                                    <span>{stTitle}</span>
+                                  </div>
+                                  <span className="block text-[10px] font-bold">
+                                    {isCurrent
+                                      ? 'وضعیت فعلی مرسوله'
+                                      : isCompleted
+                                      ? 'انجام شده ✓'
+                                      : 'در مرحله بعد'}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Banking Transaction & Recipient Metadata */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl bg-white border border-slate-200/80 p-3.5 text-xs">
+                          <div>
+                            <span className="text-[10.5px] text-slate-400 block">
+                              شماره تراکنش بانکی شاپرک (RefID):
+                            </span>
+                            <span className="font-mono-num font-black text-emerald-700">
+                              {toPersianDigits(order.paymentRefId || 'پرداخت تاییدشده')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10.5px] text-slate-400 block">
+                              روش تسویه:
+                            </span>
+                            <span className="font-extrabold text-[#141229]">
+                              {order.paymentMethod === 'online'
+                                ? 'درگاه آنلاین شاپرک'
+                                : 'پرداخت آنلاین بانکی'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10.5px] text-slate-400 block">
+                              کد پستی مقصد:
+                            </span>
+                            <span className="font-mono-num font-bold text-slate-700">
+                              {toPersianDigits(order.postalCode || '—')}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Ordered Items Grid */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {order.items.map((item, idx) => (
+                            <div
+                              key={`${item.productId}-${idx}`}
+                              className="flex items-center gap-3 rounded-2xl bg-white border border-slate-200/70 p-2.5"
+                            >
+                              <div className="w-13 h-13 rounded-xl overflow-hidden bg-slate-50 border border-slate-100 shrink-0 p-1">
+                                <SafeImage
+                                  src={item.image}
+                                  alt={item.title}
+                                  compact
+                                  className="w-full h-full object-contain"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-extrabold text-[#141229] truncate">
+                                  {item.title}
+                                </p>
+                                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                                  {item.variantName} · {toPersianDigits(item.quantity)} عدد ×{' '}
+                                  {formatToman(item.unitPrice)} تومان
+                                </p>
+                                <p className="text-xs font-black text-[#6D28D9] tabular-nums mt-0.5">
+                                  جمع: {formatToman(item.unitPrice * item.quantity)} تومان
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 text-xs text-slate-600">
+                          <span>
+                            آدرس تحویل: <strong>{order.city}</strong>، {order.address}
+                          </span>
+                          <span className="text-sm font-black text-[#141229] tabular-nums">
+                            مبلغ کل فاکتور: {formatToman(order.total)} تومان
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* -----------------------------------------------------------------
+                TAB 3: ADDRESS BOOK (دفترچه آدرس‌های منتخب)
+               ----------------------------------------------------------------- */}
+            {activeTab === 'addresses' && (
+              <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 className="text-lg font-black text-[#141229]">
+                      دفترچه آدرس‌های پستی شما
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      آدرس پیش‌فرض شما به‌صورت خودکار در فرم تسویه حساب سبد خرید قرار می‌گیرد
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddressForm((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>افزودن آدرس جدید</span>
+                  </button>
+                </div>
+
+                <AnimatePresence initial={false}>
+                  {showAddressForm && (
+                    <motion.form
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      onSubmit={handleAddAddress}
+                      className="rounded-2xl bg-[#FAF9F6] border border-[#DDD6FE] p-4 space-y-3 overflow-hidden"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          type="text"
+                          required
+                          value={addrTitle}
+                          onChange={(e) => setAddrTitle(e.target.value)}
+                          placeholder="عنوان آدرس (مثلاً منزل، محل کار) *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={addrRecipient}
+                          onChange={(e) => setAddrRecipient(e.target.value)}
+                          placeholder="نام و نام خانوادگی گیرنده *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        />
+                        <input
+                          type="tel"
+                          required
+                          value={addrPhone}
+                          onChange={(e) => setAddrPhone(e.target.value)}
+                          placeholder="شماره موبایل گیرنده *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          type="text"
+                          required
+                          value={addrCity}
+                          onChange={(e) => setAddrCity(e.target.value)}
+                          placeholder="شهر *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={addrPostalCode}
+                          onChange={(e) => setAddrPostalCode(e.target.value)}
+                          placeholder="کد پستی ۱۰ رقمی"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={addrFull}
+                          onChange={(e) => setAddrFull(e.target.value)}
+                          placeholder="نشانی دقیق پستی (خیابان، کوچه، پلاک، واحد) *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddressForm(false)}
+                          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600"
+                        >
+                          انصراف
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2 text-xs font-extrabold"
+                        >
+                          ثبت آدرس در دفترچه
+                        </button>
+                      </div>
+                    </motion.form>
+                  )}
+                </AnimatePresence>
+
+                {customerAddresses.length === 0 && !showAddressForm && (
+                  <div className="rounded-2xl bg-[#FAF9F6] border border-dashed border-slate-200 p-6 text-center space-y-2">
+                    <p className="text-xs font-bold text-slate-600">
+                      هنوز آدرسی در دفترچه آدرس‌های حساب شما ثبت نشده است.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddressForm(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>ثبت اولین آدرس ارسال</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {customerAddresses.map((addr) => (
+                    <div
+                      key={addr.id}
+                      className={`rounded-2xl border p-4 flex flex-col justify-between space-y-3 transition-all ${
+                        addr.isDefault
+                          ? 'border-[#6D28D9] bg-[#F5F3FF]/60 shadow-2xs'
+                          : 'border-slate-200 bg-[#FAF9F6]'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-black text-[#141229] flex items-center gap-1.5">
+                            <MapPin className="w-4 h-4 text-[#6D28D9]" />
+                            <span>{addr.title}</span>
+                          </span>
+                          {addr.isDefault && (
+                            <span className="rounded-full bg-[#6D28D9] text-white px-2.5 py-0.5 text-[10px] font-extrabold">
+                              آدرس پیش‌فرض ارسال ✓
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed">
+                          {addr.city}، {addr.fullAddress}
+                        </p>
+                        <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 pt-1">
+                          <span>گیرنده: {addr.recipientName}</span>
+                          <span className="font-mono-num">موبایل: {addr.phone}</span>
+                          <span className="font-mono-num">کد پستی: {addr.postalCode}</span>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between">
+                        {!addr.isDefault ? (
+                          <button
+                            type="button"
+                            onClick={() => handleSetDefaultAddress(addr.id)}
+                            className="text-xs font-extrabold text-[#6D28D9] hover:underline"
+                          >
+                            انتخاب به عنوان آدرس پیش‌فرض
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-emerald-700 font-bold">
+                            فعال برای سفارش‌های بعدی
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAddress(addr.id)}
+                          className="text-slate-400 hover:text-rose-600 p-1"
+                          aria-label="حذف آدرس"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* -----------------------------------------------------------------
+                TAB 4: WISHLIST & PERSONAL DISCOUNT COUPONS
+               ----------------------------------------------------------------- */}
+            {activeTab === 'wishlist' && (
+              <div className="space-y-6">
+                {/* Discount Coupons Box */}
+                <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <div className="flex items-center gap-2">
+                    <Gift className="w-5 h-5 text-[#E11D48]" />
+                    <h2 className="text-base sm:text-lg font-black text-[#141229]">
+                      کدهای تخفیف اختصاصی حساب شما
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    {coupons.map((cp) => (
+                      <div
+                        key={cp.code}
+                        className="rounded-2xl border border-dashed border-[#6D28D9]/50 bg-[#F5F3FF]/60 p-4 flex flex-col justify-between space-y-3"
+                      >
+                        <div>
+                          <span className="inline-block rounded-lg bg-[#6D28D9] text-white px-2.5 py-0.5 text-xs font-black tabular-nums">
+                            {toPersianDigits(cp.percent)}٪ تخفیف
+                          </span>
+                          <p className="mt-2 text-xs font-bold text-[#141229]">{cp.label}</p>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#DDD6FE]">
+                          <span className="font-mono-num text-sm font-black text-[#5B21B6]">
+                            {cp.code}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCoupon(cp.code)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-[#6D28D9] text-[#5B21B6] hover:text-white border border-[#C4B5FD] px-2.5 py-1 text-[11px] font-extrabold transition-colors"
+                          >
+                            {copiedCoupon === cp.code ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>کپی شد</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>کپی کد</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Wishlisted Products */}
+                <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
+                  <h2 className="text-base sm:text-lg font-black text-[#141229]">
+                    کالاهای ذخیره‌شده در علاقه‌مندی‌ها ({toPersianDigits(wishlistedProducts.length)})
+                  </h2>
+
+                  {wishlistedProducts.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {wishlistedProducts.map((prod) => (
+                        <div
+                          key={prod.id}
+                          className="rounded-2xl border border-slate-200 bg-[#FAF9F6] p-3.5 flex flex-col justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => onSelectProduct(prod)}
+                              className="w-16 h-16 rounded-xl bg-white border border-slate-200 overflow-hidden shrink-0"
+                            >
+                              <SafeImage
+                                src={prod.image}
+                                alt={prod.title}
+                                compact
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <div className="min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() => onSelectProduct(prod)}
+                                className="text-right text-xs font-extrabold text-[#141229] hover:text-[#6D28D9] line-clamp-2"
+                              >
+                                {prod.title}
+                              </button>
+                              <p className="mt-1 text-xs font-black text-[#6D28D9] tabular-nums">
+                                {formatToman(prod.price)} تومان
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onQuickAdd(prod, prod.variants[0]?.id ?? 'default')
+                              }
+                              className="flex-1 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white py-2 text-xs font-extrabold transition-colors"
+                            >
+                              افزودن به سبد خرید
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onToggleWishlist(prod.id)}
+                              className="rounded-xl border border-slate-200 bg-white p-2 text-rose-500 hover:bg-rose-50"
+                              aria-label="حذف از علاقه‌مندی"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 py-4">
+                      هنوز کالایی به لیست علاقه‌مندی‌های خود اضافه نکرده‌اید.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* -----------------------------------------------------------------
+                TAB 5: SUPPORT TICKETS & 7-DAY RETURN GUARANTEE REQUESTS
+               ----------------------------------------------------------------- */}
+            {activeTab === 'tickets' && (
+              <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 className="text-lg font-black text-[#141229]">
+                      تیکت‌های پشتیبانی و درخواست مرجوعی ۷ روزه
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      ارتباط مستقیم با واحد پیگیری سفارش‌ها، گارانتی و خدمات پس از فروش وروسایل
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTicketForm((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                  >
+                    <MessageSquarePlus className="w-4 h-4" />
+                    <span>ثبت تیکت یا درخواست مرجوعی</span>
+                  </button>
+                </div>
+
+                <AnimatePresence initial={false}>
+                  {showTicketForm && (
+                    <motion.form
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      onSubmit={handleCreateTicket}
+                      className="rounded-2xl bg-[#FAF9F6] border border-[#E8E6F2] p-4 space-y-3 overflow-hidden"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          type="text"
+                          required
+                          value={ticketSubject}
+                          onChange={(e) => setTicketSubject(e.target.value)}
+                          placeholder="موضوع درخواست *"
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        />
+                        <select
+                          value={ticketDept}
+                          onChange={(e) =>
+                            setTicketDept(e.target.value as SupportTicket['department'])
+                          }
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs"
+                        >
+                          <option value="tracking">پیگیری ارسال و مرسوله پستی</option>
+                          <option value="warranty">ضمانت ۷ روزه بازگشت / تعویض کالا</option>
+                          <option value="general">امور مالی، پرداخت شاپرک و مشاوره فنی</option>
+                        </select>
+                        <select
+                          value={ticketOrderCode}
+                          onChange={(e) => setTicketOrderCode(e.target.value)}
+                          className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num"
+                        >
+                          <option value="">انتخاب سفارش مرتبط (اختیاری)</option>
+                          {customerOrders.map((o) => (
+                            <option key={o.trackingCode} value={o.trackingCode}>
+                              سفارش {o.trackingCode}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <textarea
+                        rows={3}
+                        required
+                        value={ticketMsg}
+                        onChange={(e) => setTicketMsg(e.target.value)}
+                        placeholder="توضیحات کامل درخواست خود را بنویسید..."
+                        className="ds-input w-full !bg-white p-3 text-xs"
+                      />
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowTicketForm(false)}
+                          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600"
+                        >
+                          انصراف
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2 text-xs font-extrabold"
+                        >
+                          ارسال تیکت پشتیبانی
+                        </button>
+                      </div>
+                    </motion.form>
+                  )}
+                </AnimatePresence>
+
+                {ticketSavedToast && (
+                  <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-bold text-emerald-800">
+                    ✓ تیکت پشتیبانی شما با موفقیت ثبت و برای واحد پشتیبانی ارسال شد.
+                  </div>
+                )}
+
+                {customerTickets.length === 0 && !showTicketForm && (
+                  <div className="rounded-2xl bg-[#FAF9F6] border border-dashed border-slate-200 p-6 text-center space-y-2">
+                    <p className="text-xs font-bold text-slate-600">
+                      تا این لحظه تیکت پشتیبانی یا درخواست مرجوعی در حساب کاربری شما ثبت نشده است.
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-3.5">
+                  {customerTickets.map((tck) => (
+                    <div
+                      key={tck.id}
+                      className="rounded-2xl border border-[#E8E6F2] bg-[#FAF9F6] p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-num text-xs font-black text-[#6D28D9]">
+                            #{tck.id}
+                          </span>
+                          <h3 className="text-xs sm:text-sm font-black text-[#141229]">
+                            {tck.subject}
+                          </h3>
+                          {tck.orderCode && (
+                            <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-mono-num text-slate-600">
+                              سفارش: {tck.orderCode}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                            tck.status === 'answered'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                          }`}
+                        >
+                          {tck.status === 'answered'
+                            ? 'پاسخ داده شده ✓'
+                            : 'در انتظار پاسخ کارشناس'}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-700 leading-relaxed">
+                        {tck.userMessage}
+                      </p>
+
+                      {tck.adminReply ? (
+                        <div className="rounded-xl bg-white border border-teal-200/80 p-3 text-xs text-slate-700 leading-relaxed">
+                          <strong className="text-[#0D9488] block mb-1">
+                            پاسخ واحد پشتیبانی {config.storeName} ({toPersianDigits(config.supportPhone)}):
+                          </strong>
+                          {tck.adminReply}
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-2.5 text-[11px] font-medium text-amber-900">
+                          این تیکت در صف بررسی واحد پشتیبانی قرار دارد و از طریق پنل مدیریت پاسخ داده می‌شود.
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          OFFICIAL PRINTABLE INVOICE MODAL (فاکتور رسمی فروش وروسایل)
+         ===================================================================== */}
+      <AnimatePresence>
+        {selectedInvoiceOrder && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSelectedInvoiceOrder(null)}
+              className="fixed inset-0 bg-[#0F0D26]/80 backdrop-blur-xs"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="relative z-10 w-full max-w-3xl rounded-[28px] bg-white border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between px-5 py-4 bg-[#1E1B4B] text-white">
+                <div className="flex items-center gap-2.5">
+                  <FileText className="w-5 h-5 text-[#A7F3D0]" />
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black">
+                      فاکتور رسمی فروش کالا — فروشگاه اینترنتی {config.storeName}
+                    </h3>
+                    <p className="text-[11px] text-slate-300 font-mono-num">
+                      شماره فاکتور: {selectedInvoiceOrder.trackingCode} | تاریخ:{' '}
+                      {selectedInvoiceOrder.createdAt}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-extrabold text-white transition-colors"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>چاپ فاکتور</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInvoiceOrder(null)}
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 sm:p-6 overflow-y-auto space-y-5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4">
+                  <div className="space-y-1">
+                    <span className="font-black text-[#6D28D9] block">مشخصات فروشنده:</span>
+                    <p className="font-bold text-[#141229]">
+                      فروشگاه اینترنتی {config.storeName} (varvasayel.ir)
+                    </p>
+                    <p className="text-slate-600">تلفن پشتیبانی: {config.supportPhone}</p>
+                    <p className="text-slate-600">نشانی: {config.storeAddress}</p>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="font-black text-[#0D9488] block">مشخصات خریدار:</span>
+                    <p className="font-bold text-[#141229]">
+                      {selectedInvoiceOrder.customerName}
+                    </p>
+                    <p className="text-slate-600 font-mono-num">
+                      تلفن: {selectedInvoiceOrder.customerPhone} | کد پستی:{' '}
+                      {selectedInvoiceOrder.postalCode}
+                    </p>
+                    <p className="text-slate-600">
+                      نشانی: {selectedInvoiceOrder.city}، {selectedInvoiceOrder.address}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Items Table */}
+                <div className="rounded-2xl border border-slate-200 overflow-hidden">
+                  <table className="w-full text-right border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                        <th className="p-3 font-extrabold">ردیف</th>
+                        <th className="p-3 font-extrabold">شرح کالا و مدل</th>
+                        <th className="p-3 font-extrabold text-center">تعداد</th>
+                        <th className="p-3 font-extrabold">فی واحد (تومان)</th>
+                        <th className="p-3 font-extrabold">مبلغ کل (تومان)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {selectedInvoiceOrder.items.map((it, idx) => (
+                        <tr key={idx}>
+                          <td className="p-3 font-bold tabular-nums">
+                            {toPersianDigits(idx + 1)}
+                          </td>
+                          <td className="p-3">
+                            <span className="font-bold text-[#141229] block">
+                              {it.title}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              مدل: {it.variantName}
+                            </span>
+                          </td>
+                          <td className="p-3 text-center font-bold tabular-nums">
+                            {toPersianDigits(it.quantity)}
+                          </td>
+                          <td className="p-3 tabular-nums">{formatToman(it.unitPrice)}</td>
+                          <td className="p-3 font-black text-[#141229] tabular-nums">
+                            {formatToman(it.unitPrice * it.quantity)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1 text-slate-600">
+                    <p>
+                      روش تسویه:{' '}
+                      <strong className="text-[#141229]">
+                        {selectedInvoiceOrder.paymentMethod === 'online'
+                          ? 'پرداخت آنلاین بانکی شاپرک'
+                          : 'درگاه آنلاین شاپرک'}
+                      </strong>
+                    </p>
+                    <p className="text-[11px] text-emerald-700 font-bold">
+                      ✓ دارای مهر تایید کنترل کیفیت و ۷ روز ضمانت بازگشت وجه وروسایل
+                    </p>
+                  </div>
+                  <div className="text-left">
+                    <span className="text-xs text-slate-500 block">
+                      مبلغ نهایی قابل پرداخت:
+                    </span>
+                    <span className="text-lg font-black text-[#6D28D9] tabular-nums">
+                      {formatToman(selectedInvoiceOrder.total)} تومان
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

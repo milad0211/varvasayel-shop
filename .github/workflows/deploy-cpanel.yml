@@ -1,0 +1,61 @@
+name: Zero-Touch Build & Deploy to cPanel (varvasayel.ir)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy-cpanel:
+    name: Build Vite SPA & Safe Deploy to cPanel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 3. Install Dependencies
+        run: npm ci || npm install
+
+      - name: 4. Optimize Images & Build Production Frontend + PHP API Bundle
+        run: |
+          npm run optimize:images
+          npm run build
+          # Remove internal manifest & seed storage from dist/ before uploading to cPanel
+          rm -f dist/cpanel-files-manifest.json
+          rm -f dist/api/config.php
+          rm -rf dist/api/storage
+
+      - name: 5. Deploy to cPanel via FTPS (Strictly Excluding Live Config, Storage & User Uploads)
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.CPANEL_FTP_HOST }}
+          username: ${{ secrets.CPANEL_FTP_USER }}
+          password: ${{ secrets.CPANEL_FTP_PASSWORD }}
+          protocol: ftps
+          port: ${{ secrets.CPANEL_FTP_PORT || 21 }}
+          local-dir: ./dist/
+          server-dir: ${{ secrets.CPANEL_SERVER_DIR || '/public_html/' }}
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/node_modules/**
+            cpanel-files-manifest.json
+            api/config.php
+            api/storage/**
+            assets/uploads/**
+            uploads/**
+            .well-known/**
+            cgi-bin/**

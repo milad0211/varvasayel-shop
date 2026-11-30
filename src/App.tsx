@@ -1,0 +1,1498 @@
+import { GitCompare, X } from 'lucide-react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import type { AdminSection } from './components/AdminDashboardView';
+import {
+  AdminSecurityGate,
+  clearAdminSession,
+  getAdminAuthHeaders,
+  isAdminSessionActive,
+} from './components/AdminSecurityGate';
+import {
+  CustomerAuthView,
+  loadRegisteredAccounts,
+  saveRegisteredAccounts,
+  syncUpdatedProfileToAccount,
+} from './components/CustomerAuthView';
+import type { CustomerTab } from './components/CustomerDashboardView';
+import { GlobalFooter } from './components/GlobalFooter';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { Navbar } from './components/Navbar';
+import { ProductDetailView } from './components/ProductDetailView';
+import { SafeImage } from './components/SafeImage';
+import { SeoHeadManager } from './components/SeoHeadManager';
+import { ShopCatalogView } from './components/ShopCatalogView';
+import { StorefrontView } from './components/StorefrontView';
+import { SupportChatWidget } from './components/SupportChatWidget';
+
+// Lazy-loaded heavy routes for fast initial load on Iranian mobile networks
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({
+    default: m.AdminDashboardView,
+  }))
+);
+const BlogView = lazy(() =>
+  import('./components/BlogView').then((m) => ({ default: m.BlogView }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
+);
+const CompareWishlistView = lazy(() =>
+  import('./components/CompareWishlistView').then((m) => ({
+    default: m.CompareWishlistView,
+  }))
+);
+const CustomerDashboardView = lazy(() =>
+  import('./components/CustomerDashboardView').then((m) => ({
+    default: m.CustomerDashboardView,
+  }))
+);
+const StaticPagesView = lazy(() =>
+  import('./components/StaticPagesView').then((m) => ({
+    default: m.StaticPagesView,
+  }))
+);
+import {
+  CATEGORIES_META,
+  INITIAL_BLOG_POSTS,
+  INITIAL_COUPONS,
+  INITIAL_CUSTOMER_PROFILE,
+  INITIAL_GATEWAY_CONFIG,
+  INITIAL_ORDERS,
+  INITIAL_PRODUCTS,
+  INITIAL_THEME_CONFIG,
+} from './data/initialStoreData';
+import {
+  AppView,
+  CartItem,
+  CategoryId,
+  CategoryMeta,
+  Coupon,
+  CustomerProfile,
+  Order,
+  PaymentGatewayConfig,
+  Product,
+  ProductQuestion,
+  ProductReview,
+  StaticPageId,
+  SupportTicket,
+  ThemeConfig,
+} from './types';
+import { trackLivePageVisit } from './utils/analyticsTracker';
+import { pushLiveOtaToVarvasayelDomain } from './utils/cpanelPackageBuilder';
+import { toPersianDigits } from './utils/format';
+import {
+  buildInitialPendingQuestions,
+  buildInitialPendingReviews,
+} from './utils/productSocialProof';
+import { buildRoutePath, parseUrlToRouteState } from './utils/urlRouter';
+
+const STORAGE_KEYS = {
+  config: 'varvasayel_config_v15',
+  products: 'varvasayel_products_v15',
+  categories: 'varvasayel_categories_v15',
+  cart: 'varvasayel_cart_v15',
+  orders: 'varvasayel_orders_v15',
+  coupons: 'varvasayel_coupons_v15',
+  tickets: 'varvasayel_tickets_v15',
+  customer: 'varvasayel_customer_v15',
+  wishlist: 'varvasayel_wishlist_v15',
+  compare: 'varvasayel_compare_v15',
+  reviews: 'varvasayel_reviews_v15',
+  questions: 'varvasayel_questions_v15',
+  customerAuth: 'varvasayel_customer_auth_v15',
+  gatewayConfig: 'varvasayel_gateway_config_v15',
+};
+
+const EMPTY_GUEST_PROFILE: CustomerProfile = {
+  id: 'guest',
+  fullName: '',
+  phone: '',
+  email: '',
+  nationalCode: '',
+  city: '',
+  memberSince: '',
+  loyaltyPoints: 0,
+  addresses: [],
+  tickets: [],
+};
+
+function loadStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mergeOrdersByTrackingCode(primary: Order[], secondary: Order[]): Order[] {
+  const seen = new Set<string>();
+  const merged: Order[] = [];
+  for (const ord of [...primary, ...secondary]) {
+    if (ord && ord.trackingCode && !seen.has(ord.trackingCode)) {
+      seen.add(ord.trackingCode);
+      merged.push(ord);
+    }
+  }
+  return merged;
+}
+
+const LEGACY_DEMO_TICKET_IDS = new Set(['TCK-4105', 'TCK-4091']);
+
+function sanitizeTicketsList(list: SupportTicket[]): SupportTicket[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter((tck) => tck && tck.id && !LEGACY_DEMO_TICKET_IDS.has(tck.id));
+}
+
+function mergeTicketsById(
+  primary: SupportTicket[],
+  secondary: SupportTicket[]
+): SupportTicket[] {
+  const seen = new Set<string>();
+  const merged: SupportTicket[] = [];
+  for (const tck of [...sanitizeTicketsList(primary), ...sanitizeTicketsList(secondary)]) {
+    if (tck && tck.id && !seen.has(tck.id)) {
+      seen.add(tck.id);
+      merged.push(tck);
+    }
+  }
+  return merged;
+}
+
+function sanitizeCustomerProfileState(profile: CustomerProfile): CustomerProfile {
+  if (!profile || typeof profile !== 'object') return EMPTY_GUEST_PROFILE;
+  const rawPhone = String(profile.phone || '').trim();
+  const isFakePhone =
+    rawPhone === '09120000000' ||
+    rawPhone === '۰۹۱۲۰۰۰۰۰۰۰' ||
+    /^09120{7}$/.test(rawPhone);
+  const cleanedAddresses = Array.isArray(profile.addresses)
+    ? profile.addresses.filter(
+        (a) =>
+          a &&
+          !String(a.fullAddress || '').includes('سعادت‌آباد، بلوار دریا، پلاک ۴۲') &&
+          !String(a.fullAddress || '').includes('بالاتر از میدان ونک، برج نگار')
+      )
+    : [];
+  const rawCity = String(profile.city || '').trim();
+  // Strip legacy auto-filled default 'تهران' if user has no saved address or had fake phone
+  const cleanCity =
+    rawCity === 'تهران' && (isFakePhone || !rawPhone || cleanedAddresses.length === 0)
+      ? ''
+      : rawCity;
+  const rawNat = String(profile.nationalCode || '').trim();
+  return {
+    ...profile,
+    phone: isFakePhone ? '' : rawPhone,
+    city: cleanCity,
+    nationalCode: rawNat === '—' ? '' : rawNat,
+    loyaltyPoints: profile.loyaltyPoints === 150 ? 0 : Math.max(0, Number(profile.loyaltyPoints || 0)),
+    addresses: cleanedAddresses,
+    tickets: sanitizeTicketsList(profile.tickets || []),
+  };
+}
+
+function sanitizeCouponsList(list: Coupon[]): Coupon[] {
+  if (!Array.isArray(list) || list.length === 0) return INITIAL_COUPONS;
+  return list.filter(
+    (c) => c && c.code && !['WELCOME10', 'VARVASAYEL5', 'FREESHIP', 'SNAPP5'].includes(c.code)
+  );
+}
+
+function sanitizeWishlistIds(list: string[]): string[] {
+  if (!Array.isArray(list)) return [];
+  if (
+    list.length === 2 &&
+    list[0] === 'src-shower-08' &&
+    list[1] === 'sup-watch-11'
+  ) {
+    return [];
+  }
+  const validIds = new Set(INITIAL_PRODUCTS.map((p) => p.id));
+  return list.filter((id) => typeof id === 'string' && validIds.has(id));
+}
+
+function ensureCatalogProductImages(list: Product[]): Product[] {
+  if (!Array.isArray(list) || list.length === 0) return INITIAL_PRODUCTS;
+  const seedById = new Map<string, Product>();
+  const seedBySku = new Map<string, Product>();
+  for (const sp of INITIAL_PRODUCTS) {
+    seedById.set(sp.id, sp);
+    if (sp.sku) seedBySku.set(sp.sku, sp);
+  }
+  return list.map((p) => {
+    const seed = seedById.get(p.id) || (p.sku ? seedBySku.get(p.sku) : undefined);
+    if (!seed) return p;
+    const hasValidPrimary =
+      typeof p.image === 'string' &&
+      p.image.trim().length > 0 &&
+      !p.image.startsWith('visual:');
+    const hasValidGallery =
+      Array.isArray(p.images) &&
+      p.images.length > 0 &&
+      p.images.every((img) => typeof img === 'string' && !img.startsWith('visual:'));
+    return {
+      ...p,
+      image: hasValidPrimary ? p.image : seed.image,
+      images: hasValidGallery ? p.images : seed.images,
+    };
+  });
+}
+
+function sanitizeThemeConfigState(cfg: ThemeConfig): ThemeConfig {
+  if (!cfg || typeof cfg !== 'object') return INITIAL_THEME_CONFIG;
+  return {
+    ...INITIAL_THEME_CONFIG,
+    ...cfg,
+  };
+}
+
+function sanitizeGatewayConfigState(
+  gw: PaymentGatewayConfig
+): PaymentGatewayConfig {
+  if (!gw || typeof gw !== 'object') return INITIAL_GATEWAY_CONFIG;
+  const rawZibal = String(gw.zibalMerchantId || '').trim();
+  return {
+    ...INITIAL_GATEWAY_CONFIG,
+    ...gw,
+    activeProvider: 'zibal',
+    ipgMode: 'live',
+    zibalMerchantId:
+      rawZibal && rawZibal !== 'zibal'
+        ? rawZibal
+        : '6b0485668ef22fa85b6d4f76',
+  };
+}
+
+export default function App() {
+  const [config, setConfig] = useState<ThemeConfig>(() =>
+    sanitizeThemeConfigState(
+      loadStored(STORAGE_KEYS.config, INITIAL_THEME_CONFIG)
+    )
+  );
+  const [gatewayConfig, setGatewayConfig] = useState<PaymentGatewayConfig>(() =>
+    sanitizeGatewayConfigState(
+      loadStored(STORAGE_KEYS.gatewayConfig, INITIAL_GATEWAY_CONFIG)
+    )
+  );
+  const [products, setProducts] = useState<Product[]>(() =>
+    ensureCatalogProductImages(loadStored(STORAGE_KEYS.products, INITIAL_PRODUCTS))
+  );
+  const [categories, setCategories] = useState<CategoryMeta[]>(() =>
+    loadStored(STORAGE_KEYS.categories, CATEGORIES_META)
+  );
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    loadStored(STORAGE_KEYS.cart, [])
+  );
+  const [orders, setOrders] = useState<Order[]>(() => {
+    const stored = loadStored<Order[]>(STORAGE_KEYS.orders, INITIAL_ORDERS);
+    return mergeOrdersByTrackingCode(stored, INITIAL_ORDERS);
+  });
+  const [coupons, setCoupons] = useState<Coupon[]>(() =>
+    sanitizeCouponsList(loadStored(STORAGE_KEYS.coupons, INITIAL_COUPONS))
+  );
+  const [allTickets, setAllTickets] = useState<SupportTicket[]>(() => {
+    const stored = loadStored<SupportTicket[]>(
+      STORAGE_KEYS.tickets,
+      INITIAL_CUSTOMER_PROFILE.tickets
+    );
+    return mergeTicketsById(stored, INITIAL_CUSTOMER_PROFILE.tickets);
+  });
+  const [customerProfile, setCustomerProfile] = useState<CustomerProfile>(() =>
+    sanitizeCustomerProfileState(loadStored(STORAGE_KEYS.customer, EMPTY_GUEST_PROFILE))
+  );
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() =>
+    sanitizeWishlistIds(loadStored(STORAGE_KEYS.wishlist, []))
+  );
+  const [compareIds, setCompareIds] = useState<string[]>(() =>
+    loadStored(STORAGE_KEYS.compare, [])
+  );
+  const [moderationReviews, setModerationReviews] = useState<ProductReview[]>(() =>
+    loadStored(STORAGE_KEYS.reviews, buildInitialPendingReviews(INITIAL_PRODUCTS))
+  );
+  const [moderationQuestions, setModerationQuestions] = useState<ProductQuestion[]>(() =>
+    loadStored(STORAGE_KEYS.questions, buildInitialPendingQuestions(INITIAL_PRODUCTS))
+  );
+  const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState<boolean>(() => {
+    const storedAuth = loadStored(STORAGE_KEYS.customerAuth, false);
+    const storedCust = sanitizeCustomerProfileState(
+      loadStored(STORAGE_KEYS.customer, EMPTY_GUEST_PROFILE)
+    );
+    return Boolean(
+      storedAuth &&
+        storedCust.fullName &&
+        (storedCust.phone || storedCust.email || storedCust.id !== 'guest')
+    );
+  });
+  const [adminVerified, setAdminVerified] = useState<boolean>(() =>
+    isAdminSessionActive()
+  );
+
+  // Parse initial URL route on first load
+  const initialRoute = parseUrlToRouteState(
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+    typeof window !== 'undefined' ? window.location.search : '',
+    typeof window !== 'undefined' ? window.location.hash : '',
+    products,
+    INITIAL_BLOG_POSTS,
+    categories
+  );
+
+  const [activeView, setActiveView] = useState<AppView>(initialRoute.activeView);
+  const [adminInitialSection, setAdminInitialSection] =
+    useState<AdminSection>('overview');
+  const [shopCategory, setShopCategory] = useState<CategoryId>(
+    initialRoute.shopCategory ?? 'all'
+  );
+  const [shopSubcategory, setShopSubcategory] = useState<string>(
+    initialRoute.shopSubcategory ?? ''
+  );
+  const [activeStaticPage, setActiveStaticPage] = useState<StaticPageId>(
+    initialRoute.activeStaticPage ?? 'about'
+  );
+  const [selectedBlogPostId, setSelectedBlogPostId] = useState<string | null>(
+    initialRoute.selectedBlogPostId ?? null
+  );
+  const [selectedProduct, setSelectedProduct] = useState<Product>(
+    () => initialRoute.selectedProduct ?? products[0] ?? INITIAL_PRODUCTS[0]
+  );
+  const [authTab, setAuthTab] = useState<'login' | 'register'>(
+    initialRoute.authTab ?? 'login'
+  );
+  const [customerTab, setCustomerTab] = useState<CustomerTab>(
+    initialRoute.customerTab ?? 'overview'
+  );
+  const [cartOpen, setCartOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const sp = new URLSearchParams(window.location.search);
+    return (
+      sp.get('payment_callback') === '1' ||
+      Boolean(sp.get('Authority')) ||
+      Boolean(sp.get('trackId'))
+    );
+  });
+  const [trackingCodeFocus, setTrackingCodeFocus] = useState<string>(
+    initialRoute.trackingCodeFocus ?? 'VRV-10482'
+  );
+
+  const isHandlingPopState = useRef(false);
+  const hasLoadedServerRef = useRef(false);
+
+  // Bidirectional URL Synchronization: Push clean URL whenever route state changes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (isHandlingPopState.current) {
+      isHandlingPopState.current = false;
+      return;
+    }
+
+    const nextPath = buildRoutePath(
+      {
+        activeView,
+        selectedProduct,
+        selectedBlogPostId,
+        shopCategory,
+        shopSubcategory,
+        activeStaticPage,
+        trackingCodeFocus,
+        isCustomerLoggedIn,
+        authTab,
+        customerTab,
+      },
+      INITIAL_BLOG_POSTS
+    );
+
+    try {
+      const currentDecoded = decodeURIComponent(window.location.pathname);
+      const nextDecoded = decodeURIComponent(nextPath);
+      if (currentDecoded !== nextDecoded) {
+        window.history.pushState({ path: nextPath }, '', nextPath);
+      }
+    } catch {
+      if (window.location.pathname !== nextPath) {
+        try {
+          window.history.pushState({ path: nextPath }, '', nextPath);
+        } catch {
+          // Ignore sandboxed history errors
+        }
+      }
+    }
+
+    // Track real-time visitor analytics (pageviews, entry sources, product views)
+    const numericProdId =
+      activeView === 'product' && selectedProduct
+        ? Number(String(selectedProduct.id).replace(/\D/g, '')) || 1
+        : null;
+    trackLivePageVisit({
+      path: nextPath,
+      pageTitle:
+        activeView === 'product' && selectedProduct
+          ? selectedProduct.title
+          : activeView === 'shop'
+          ? `فروشگاه (${shopCategory})`
+          : activeView === 'blog'
+          ? 'مجله تخصصی وروسایل'
+          : config.storeName,
+      productId: numericProdId,
+      productTitle: activeView === 'product' ? selectedProduct?.title : '',
+    });
+  }, [
+    activeView,
+    selectedProduct,
+    selectedBlogPostId,
+    shopCategory,
+    shopSubcategory,
+    activeStaticPage,
+    trackingCodeFocus,
+    isCustomerLoggedIn,
+    authTab,
+    customerTab,
+    config.storeName,
+  ]);
+
+  // Listen for Browser Back/Forward (popstate) & hidden Admin keyboard shortcut (Ctrl+Shift+A)
+  useEffect(() => {
+    const handlePopOrHash = () => {
+      isHandlingPopState.current = true;
+      const parsed = parseUrlToRouteState(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash,
+        products,
+        INITIAL_BLOG_POSTS,
+        categories
+      );
+      setActiveView(parsed.activeView);
+      if (parsed.selectedProduct) setSelectedProduct(parsed.selectedProduct);
+      if (parsed.selectedBlogPostId !== undefined) {
+        setSelectedBlogPostId(parsed.selectedBlogPostId);
+      }
+      if (parsed.shopCategory) setShopCategory(parsed.shopCategory);
+      if (parsed.shopSubcategory !== undefined) {
+        setShopSubcategory(parsed.shopSubcategory);
+      }
+      if (parsed.activeStaticPage) setActiveStaticPage(parsed.activeStaticPage);
+      if (parsed.trackingCodeFocus) setTrackingCodeFocus(parsed.trackingCodeFocus);
+      if (parsed.authTab) setAuthTab(parsed.authTab);
+      if (parsed.customerTab) setCustomerTab(parsed.customerTab);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setActiveView('admin');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopOrHash);
+    window.addEventListener('hashchange', handlePopOrHash);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('popstate', handlePopOrHash);
+      window.removeEventListener('hashchange', handlePopOrHash);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [products, categories]);
+
+  // Cross-Tab localStorage Synchronization (instant sync when Admin & Customer are in 2 tabs)
+  useEffect(() => {
+    const handleStorageChange = (e: StorageEvent) => {
+      if (!e.key || !e.newValue) return;
+      try {
+        if (e.key === STORAGE_KEYS.orders) {
+          const parsedOrders = JSON.parse(e.newValue) as Order[];
+          if (Array.isArray(parsedOrders)) {
+            setOrders((prev) => mergeOrdersByTrackingCode(parsedOrders, prev));
+          }
+        } else if (e.key === STORAGE_KEYS.tickets) {
+          const parsedTickets = JSON.parse(e.newValue) as SupportTicket[];
+          if (Array.isArray(parsedTickets)) {
+            setAllTickets((prev) => mergeTicketsById(parsedTickets, prev));
+          }
+        } else if (e.key === STORAGE_KEYS.products) {
+          const parsedProducts = JSON.parse(e.newValue) as Product[];
+          if (Array.isArray(parsedProducts) && parsedProducts.length > 0) {
+            setProducts(parsedProducts);
+          }
+        } else if (e.key === STORAGE_KEYS.reviews) {
+          const parsedReviews = JSON.parse(e.newValue) as ProductReview[];
+          if (Array.isArray(parsedReviews)) {
+            setModerationReviews(parsedReviews);
+          }
+        } else if (e.key === STORAGE_KEYS.questions) {
+          const parsedQuestions = JSON.parse(e.newValue) as ProductQuestion[];
+          if (Array.isArray(parsedQuestions)) {
+            setModerationQuestions(parsedQuestions);
+          }
+        }
+      } catch {
+        // Ignore parse errors
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, []);
+
+  // Reusable function to pull latest state from /api/store.php (role-separated for public vs authenticated admin)
+  const pullLatestFromServer = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/store.php?action=load&_t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        hasLoadedServerRef.current = true;
+        return;
+      }
+      const payload = await res.json();
+      if (!payload || typeof payload !== 'object') {
+        hasLoadedServerRef.current = true;
+        return;
+      }
+
+      // Support both v2 ({ ok: true, data: { ... } }) and v1 ({ orders: [...], products: [...] })
+      const d =
+        payload.data && typeof payload.data === 'object' ? payload.data : payload;
+
+      if (d.config && d.config.storeName) {
+        setConfig((prev) => sanitizeThemeConfigState({ ...prev, ...d.config }));
+      }
+      if (d.gatewayConfig && d.gatewayConfig.activeProvider) {
+        setGatewayConfig((prev) =>
+          sanitizeGatewayConfigState({
+            ...prev,
+            ...d.gatewayConfig,
+            zarinpalMerchantId:
+              d.gatewayConfig.zarinpalMerchantId || prev.zarinpalMerchantId,
+            zibalMerchantId:
+              d.gatewayConfig.zibalMerchantId &&
+              d.gatewayConfig.zibalMerchantId !== 'zibal'
+                ? d.gatewayConfig.zibalMerchantId
+                : prev.zibalMerchantId && prev.zibalMerchantId !== 'zibal'
+                ? prev.zibalMerchantId
+                : '6b0485668ef22fa85b6d4f76',
+          })
+        );
+      }
+      if (Array.isArray(d.products) && d.products.length > 0) {
+        setProducts(ensureCatalogProductImages(d.products));
+      }
+      if (Array.isArray(d.categories) && d.categories.length > 0) {
+        setCategories(d.categories);
+      }
+      if (Array.isArray(d.orders) && d.orders.length > 0) {
+        setOrders((prev) => mergeOrdersByTrackingCode(d.orders, prev));
+      }
+      if (Array.isArray(d.tickets) && d.tickets.length > 0) {
+        setAllTickets((prev) => mergeTicketsById(d.tickets, prev));
+      }
+      if (Array.isArray(d.coupons) && d.coupons.length > 0) setCoupons(d.coupons);
+      if (Array.isArray(d.reviews) && d.reviews.length > 0) {
+        setModerationReviews(d.reviews);
+      }
+      if (Array.isArray(d.questions) && d.questions.length > 0) {
+        setModerationQuestions(d.questions);
+      }
+      if (Array.isArray(d.registeredAccounts) && d.registeredAccounts.length > 0) {
+        const localAccs = loadRegisteredAccounts();
+        const phoneMap = new Map<string, (typeof localAccs)[number]>();
+        for (const acc of [...d.registeredAccounts, ...localAccs]) {
+          if (acc && acc.phone && !phoneMap.has(acc.phone)) {
+            phoneMap.set(acc.phone, acc);
+          }
+        }
+        saveRegisteredAccounts(Array.from(phoneMap.values()));
+      }
+    } catch {
+      // Fallback to localStorage seamlessly in preview/offline environments
+    } finally {
+      hasLoadedServerRef.current = true;
+    }
+  }, []);
+
+  // Initial load from /api/store.php + automatic background OTA push to varvasayel.ir
+  useEffect(() => {
+    pullLatestFromServer();
+
+    if (
+      typeof window !== 'undefined' &&
+      !window.location.hostname.includes('varvasayel.ir')
+    ) {
+      pushLiveOtaToVarvasayelDomain('https://varvasayel.ir', {
+        config,
+        products,
+        categories,
+        orders,
+        coupons,
+        reviews: moderationReviews,
+        questions: moderationQuestions,
+      }).catch(() => {
+        // Silent if OTA is not yet extracted on host
+      });
+    }
+  }, [pullLatestFromServer]);
+
+  // Live polling when Admin Panel or Order Tracking is open so new customer orders appear immediately
+  useEffect(() => {
+    if (activeView !== 'admin' && activeView !== 'tracking') return;
+    pullLatestFromServer();
+    const interval = window.setInterval(() => {
+      pullLatestFromServer();
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [activeView, pullLatestFromServer]);
+
+  // Propagate live Design System accent token to CSS variables
+  useEffect(() => {
+    document.documentElement.style.setProperty('--ds-accent', config.accentColor);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(config));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [config]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.gatewayConfig,
+        JSON.stringify(gatewayConfig)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [gatewayConfig]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(products));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [products]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.categories, JSON.stringify(categories));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [categories]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify(cart));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(orders));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [orders]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.coupons, JSON.stringify(coupons));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [coupons]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(allTickets));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [allTickets]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.customer,
+        JSON.stringify(customerProfile)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [customerProfile]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(wishlistIds));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [wishlistIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.compare, JSON.stringify(compareIds));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [compareIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.reviews,
+        JSON.stringify(moderationReviews)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [moderationReviews]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.questions,
+        JSON.stringify(moderationQuestions)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [moderationQuestions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.customerAuth,
+        JSON.stringify(isCustomerLoggedIn)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [isCustomerLoggedIn]);
+
+  // Immediate server push helper
+  const pushStateToServerNow = useCallback(
+    (
+      overrideState?: Partial<{
+        orders: Order[];
+        products: Product[];
+        tickets: SupportTicket[];
+        forceOverwrite: boolean;
+      }>
+    ) => {
+      const payload = {
+        config,
+        gatewayConfig,
+        products: overrideState?.products ?? products,
+        categories,
+        orders: overrideState?.orders ?? orders,
+        coupons,
+        tickets: overrideState?.tickets ?? allTickets,
+        reviews: moderationReviews,
+        questions: moderationQuestions,
+        registeredAccounts: loadRegisteredAccounts(),
+        forceOverwrite: overrideState?.forceOverwrite ?? false,
+      };
+      fetch('/api/store.php?action=save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      }).catch(() => {
+        // Silent fallback in preview environment
+      });
+    },
+    [
+      config,
+      gatewayConfig,
+      products,
+      categories,
+      orders,
+      coupons,
+      allTickets,
+      moderationReviews,
+      moderationQuestions,
+    ]
+  );
+
+  // Debounced sync to /api/store.php ONLY after initial load from server completes
+  useEffect(() => {
+    if (!hasLoadedServerRef.current) return;
+    const timer = window.setTimeout(() => {
+      pushStateToServerNow();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [
+    config,
+    gatewayConfig,
+    products,
+    categories,
+    orders,
+    coupons,
+    allTickets,
+    moderationReviews,
+    moderationQuestions,
+    customerProfile,
+    pushStateToServerNow,
+  ]);
+
+  const handleNavigate = (view: AppView) => {
+    if (view === 'tracking') {
+      setCustomerTab('orders');
+      setActiveView('account');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (view === 'blog') {
+      setSelectedBlogPostId(null);
+    }
+    if (view === 'admin') {
+      setAdminInitialSection('overview');
+    }
+    setActiveView(view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCustomerLogout = () => {
+    setIsCustomerLoggedIn(false);
+    setCustomerProfile(EMPTY_GUEST_PROFILE);
+    setAuthTab('login');
+    setCustomerTab('overview');
+    setActiveView('store');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleUpdateCustomerProfile = (updated: CustomerProfile) => {
+    setCustomerProfile(updated);
+    syncUpdatedProfileToAccount(updated);
+    if (Array.isArray(updated.tickets) && updated.tickets.length > 0) {
+      const mergedTickets = mergeTicketsById(updated.tickets, allTickets);
+      setAllTickets(mergedTickets);
+      try {
+        window.localStorage.setItem(
+          STORAGE_KEYS.tickets,
+          JSON.stringify(mergedTickets)
+        );
+      } catch {
+        // Ignore
+      }
+      pushStateToServerNow({ tickets: mergedTickets });
+    }
+  };
+
+  const handleOpenAdminModeration = () => {
+    setAdminInitialSection('reviews');
+    setActiveView('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenProduct = (product: Product) => {
+    setSelectedProduct(product);
+    setActiveView('product');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenBlog = (postId?: string) => {
+    setSelectedBlogPostId(postId ?? null);
+    setActiveView('blog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBrowseCategory = (cat: CategoryId, subcategory = '') => {
+    setShopCategory(cat);
+    setShopSubcategory(subcategory);
+    setActiveView('shop');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenPage = (page: StaticPageId) => {
+    setActiveStaticPage(page);
+    setActiveView('pages');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAddToCart = (product: Product, variantId: string, quantity = 1) => {
+    setCart((prev) => {
+      const existing = prev.find(
+        (item) => item.productId === product.id && item.variantId === variantId
+      );
+      if (existing) {
+        return prev.map((item) =>
+          item.productId === product.id && item.variantId === variantId
+            ? {
+                ...item,
+                quantity: Math.min(Math.max(1, product.stock), item.quantity + quantity),
+              }
+            : item
+        );
+      }
+      return [...prev, { productId: product.id, variantId, quantity }];
+    });
+  };
+
+  const handleUpdateQty = (productId: string, variantId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.productId !== productId || item.variantId !== variantId) return item;
+          const nextQty = item.quantity + delta;
+          return nextQty <= 0 ? null : { ...item, quantity: nextQty };
+        })
+        .filter((x): x is CartItem => x !== null)
+    );
+  };
+
+  const handleRemoveItem = (productId: string, variantId: string) => {
+    setCart((prev) =>
+      prev.filter(
+        (item) => !(item.productId === productId && item.variantId === variantId)
+      )
+    );
+  };
+
+  const handleToggleWishlist = (productId: string) => {
+    setWishlistIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId]
+    );
+  };
+
+  const handleToggleCompare = (productId: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(productId)) return prev.filter((id) => id !== productId);
+      if (prev.length >= 4) return [...prev.slice(1), productId];
+      return [...prev, productId];
+    });
+  };
+
+  const handlePlaceOrder = (
+    order: Order,
+    autoLoggedCustomer?: CustomerProfile
+  ) => {
+    // 1. Immediately prepend new order & persist to localStorage synchronously
+    const nextOrders = mergeOrdersByTrackingCode([order], orders);
+    setOrders(nextOrders);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(nextOrders));
+    } catch {
+      // Ignore quota errors
+    }
+
+    // 2. Automatically decrement product stock for ordered items
+    const nextProducts = products.map((prod) => {
+      const orderedQty = order.items
+        .filter((it) => it.productId === prod.id)
+        .reduce((sum, it) => sum + it.quantity, 0);
+      if (orderedQty <= 0) return prod;
+      return {
+        ...prod,
+        stock: Math.max(0, prod.stock - orderedQty),
+      };
+    });
+    setProducts(nextProducts);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(nextProducts));
+    } catch {
+      // Ignore quota errors
+    }
+
+    // 3. Clear cart
+    setCart([]);
+
+    // 4. Link customer account & award loyalty points
+    const pointsEarned = Math.max(10, Math.round(order.total / 50000));
+    if (autoLoggedCustomer) {
+      const updated = {
+        ...autoLoggedCustomer,
+        loyaltyPoints: (autoLoggedCustomer.loyaltyPoints || 0) + pointsEarned,
+      };
+      setCustomerProfile(updated);
+      setIsCustomerLoggedIn(true);
+      syncUpdatedProfileToAccount(updated);
+    } else if (isCustomerLoggedIn) {
+      const updated = {
+        ...customerProfile,
+        loyaltyPoints: customerProfile.loyaltyPoints + pointsEarned,
+      };
+      setCustomerProfile(updated);
+      syncUpdatedProfileToAccount(updated);
+    }
+
+    // 5. Atomically commit order and stock deduction on the server via public ?action=place_order endpoint
+    fetch('/api/store.php?action=place_order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order,
+        customerAccount: autoLoggedCustomer
+          ? {
+              id: autoLoggedCustomer.id,
+              phone: autoLoggedCustomer.phone,
+              profile: autoLoggedCustomer,
+            }
+          : undefined,
+      }),
+    }).catch(() => {
+      // Fallback if offline
+    });
+
+    if (isAdminSessionActive()) {
+      pushStateToServerNow({
+        orders: nextOrders,
+        products: nextProducts,
+      });
+    }
+  };
+
+  const handleAdminUpdateOrders = (updatedOrders: Order[]) => {
+    setOrders(updatedOrders);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(updatedOrders));
+    } catch {
+      // Ignore
+    }
+    pushStateToServerNow({ orders: updatedOrders, forceOverwrite: true });
+  };
+
+  const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {
+    setAllTickets(updatedTickets);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(updatedTickets));
+    } catch {
+      // Ignore
+    }
+    if (isCustomerLoggedIn) {
+      const updated = {
+        ...customerProfile,
+        tickets: updatedTickets,
+      };
+      setCustomerProfile(updated);
+      syncUpdatedProfileToAccount(updated);
+    }
+    pushStateToServerNow({ tickets: updatedTickets, forceOverwrite: true });
+  };
+
+  const handleSubmitReview = (review: ProductReview) => {
+    setModerationReviews((prev) => [review, ...prev]);
+  };
+
+  const handleSubmitQuestion = (question: ProductQuestion) => {
+    setModerationQuestions((prev) => [question, ...prev]);
+  };
+
+  const handleResetDefaultData = () => {
+    setConfig(INITIAL_THEME_CONFIG);
+    setProducts(INITIAL_PRODUCTS);
+    setCategories(CATEGORIES_META);
+    setOrders(INITIAL_ORDERS);
+    setCoupons(INITIAL_COUPONS);
+    setAllTickets(INITIAL_CUSTOMER_PROFILE.tickets);
+    setCustomerProfile(INITIAL_CUSTOMER_PROFILE);
+    setModerationReviews(buildInitialPendingReviews(INITIAL_PRODUCTS));
+    setModerationQuestions(buildInitialPendingQuestions(INITIAL_PRODUCTS));
+    pushStateToServerNow({
+      orders: INITIAL_ORDERS,
+      products: INITIAL_PRODUCTS,
+      tickets: INITIAL_CUSTOMER_PROFILE.tickets,
+      forceOverwrite: true,
+    });
+  };
+
+  const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const activeBlogPost = selectedBlogPostId
+    ? INITIAL_BLOG_POSTS.find((b) => b.id === selectedBlogPostId) ?? null
+    : null;
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <SeoHeadManager
+        activeView={activeView}
+        config={config}
+        selectedProduct={
+          products.find((p) => p.id === selectedProduct.id) ?? selectedProduct
+        }
+        selectedBlogPost={activeBlogPost}
+        shopCategory={shopCategory}
+        shopSubcategory={shopSubcategory}
+        activeStaticPage={activeStaticPage}
+        categories={categories}
+        products={products}
+      />
+      <div className="min-h-screen bg-[#FAF9F6] text-slate-900 overflow-x-clip max-w-full">
+        <Navbar
+          config={config}
+          products={products}
+          categories={categories}
+          activeView={activeView}
+          cartCount={totalCartCount}
+          wishlistCount={wishlistIds.length}
+          compareCount={compareIds.length}
+          isCustomerLoggedIn={isCustomerLoggedIn}
+          customerName={isCustomerLoggedIn ? customerProfile.fullName : ''}
+          onNavigate={handleNavigate}
+          onSelectCategory={handleBrowseCategory}
+          onSelectProduct={handleOpenProduct}
+          onOpenPage={handleOpenPage}
+          onOpenCart={() => setCartOpen(true)}
+          onCustomerLogout={handleCustomerLogout}
+        />
+
+        <main className="overflow-x-clip">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${activeView}-${
+                activeView === 'product'
+                  ? selectedProduct.id
+                  : activeView === 'blog'
+                  ? selectedBlogPostId ?? 'hub'
+                  : 'view'
+              }`}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            >
+              {activeView === 'store' && (
+                <StorefrontView
+                  config={config}
+                  products={products}
+                  categories={categories}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  onSelectProduct={handleOpenProduct}
+                  onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                  onBrowseCategory={handleBrowseCategory}
+                  onOpenBlog={handleOpenBlog}
+                  onOpenTracking={() => handleNavigate('tracking')}
+                  onOpenPage={handleOpenPage}
+                />
+              )}
+
+              {activeView === 'shop' && (
+                <ShopCatalogView
+                  key={`${shopCategory}-${shopSubcategory}`}
+                  config={config}
+                  products={products}
+                  categories={categories}
+                  initialCategory={shopCategory}
+                  initialSubcategory={shopSubcategory}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  onSelectProduct={handleOpenProduct}
+                  onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                  onCategoryChange={(cat, sub) => {
+                    setShopCategory(cat);
+                    setShopSubcategory(sub);
+                  }}
+                  onBackHome={() => handleNavigate('store')}
+                />
+              )}
+
+              {activeView === 'product' && (
+                <ProductDetailView
+                  product={
+                    products.find((p) => p.id === selectedProduct.id) ??
+                    selectedProduct
+                  }
+                  allProducts={products}
+                  categories={categories}
+                  config={config}
+                  isWishlisted={wishlistIds.includes(selectedProduct.id)}
+                  isCompared={compareIds.includes(selectedProduct.id)}
+                  moderationReviews={moderationReviews}
+                  moderationQuestions={moderationQuestions}
+                  onSubmitReview={handleSubmitReview}
+                  onSubmitQuestion={handleSubmitQuestion}
+                  onOpenAdminReviews={
+                    adminVerified ? handleOpenAdminModeration : undefined
+                  }
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                  onSelectProduct={handleOpenProduct}
+                  onBrowseCategory={handleBrowseCategory}
+                  onOpenPage={handleOpenPage}
+                  onBackToStore={() => handleNavigate('store')}
+                  onAddToCart={(p, variantId, qty) => {
+                    handleAddToCart(p, variantId, qty);
+                    setCartOpen(true);
+                  }}
+                />
+              )}
+
+              <Suspense
+                fallback={
+                  <div className="min-h-[45vh] flex items-center justify-center">
+                    <div className="flex items-center gap-2.5 rounded-2xl bg-white px-5 py-3.5 shadow-sm border border-slate-200/80 text-xs font-extrabold text-slate-700">
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#6D28D9] animate-ping" />
+                      <span>در حال بارگذاری بخش...</span>
+                    </div>
+                  </div>
+                }
+              >
+                {activeView === 'blog' && (
+                  <BlogView
+                    config={config}
+                    posts={INITIAL_BLOG_POSTS}
+                    products={products}
+                    initialPostId={selectedBlogPostId}
+                    onSelectPost={(postId) => setSelectedBlogPostId(postId)}
+                    onSelectProduct={handleOpenProduct}
+                    onBrowseShop={() => handleBrowseCategory('all')}
+                  />
+                )}
+
+                {activeView === 'compare' && (
+                  <CompareWishlistView
+                    products={products}
+                    wishlistIds={wishlistIds}
+                    compareIds={compareIds}
+                    onSelectProduct={handleOpenProduct}
+                    onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
+                    onToggleWishlist={handleToggleWishlist}
+                    onToggleCompare={handleToggleCompare}
+                    onBrowseShop={() => handleBrowseCategory('all')}
+                  />
+                )}
+
+                {(activeView === 'account' || activeView === 'tracking') &&
+                  (isCustomerLoggedIn ? (
+                    <CustomerDashboardView
+                      config={config}
+                      customer={{
+                        ...customerProfile,
+                        tickets: mergeTicketsById(customerProfile.tickets, allTickets),
+                      }}
+                      orders={orders}
+                      products={products}
+                      wishlistIds={wishlistIds}
+                      coupons={coupons}
+                      initialTab={activeView === 'tracking' ? 'orders' : customerTab}
+                      onTabChange={(nextTab) => {
+                        setCustomerTab(nextTab);
+                        if (activeView === 'tracking') setActiveView('account');
+                      }}
+                      onUpdateCustomer={handleUpdateCustomerProfile}
+                      onSelectProduct={handleOpenProduct}
+                      onQuickAdd={(p, variantId) => {
+                        handleAddToCart(p, variantId, 1);
+                        setCartOpen(true);
+                      }}
+                      onToggleWishlist={handleToggleWishlist}
+                      onOpenTracking={(code) => {
+                        setTrackingCodeFocus(code);
+                        setCustomerTab('orders');
+                        setActiveView('account');
+                      }}
+                      onBrowseShop={() => handleBrowseCategory('all')}
+                      onLogout={handleCustomerLogout}
+                    />
+                  ) : (
+                    <CustomerAuthView
+                      storeName={config.storeName}
+                      initialTab={authTab}
+                      onTabChange={(nextAuthTab) => setAuthTab(nextAuthTab)}
+                      existingCustomer={customerProfile}
+                      onSuccessLogin={(updatedProfile) => {
+                        setCustomerProfile(updatedProfile);
+                        setIsCustomerLoggedIn(true);
+                        setCustomerTab(
+                          activeView === 'tracking' ? 'orders' : 'overview'
+                        );
+                        setActiveView('account');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      onBackToStore={() => handleNavigate('store')}
+                    />
+                  ))}
+
+                {activeView === 'admin' &&
+                  (adminVerified ? (
+                    <AdminDashboardView
+                      config={config}
+                      gatewayConfig={gatewayConfig}
+                      products={products}
+                      categories={categories}
+                      orders={orders}
+                      coupons={coupons}
+                      tickets={allTickets}
+                      moderationReviews={moderationReviews}
+                      moderationQuestions={moderationQuestions}
+                      initialSection={adminInitialSection}
+                      onUpdateConfig={setConfig}
+                      onUpdateGatewayConfig={setGatewayConfig}
+                      onUpdateProducts={setProducts}
+                      onUpdateCategories={setCategories}
+                      onUpdateOrders={handleAdminUpdateOrders}
+                      onUpdateCoupons={setCoupons}
+                      onUpdateTickets={handleUpdateTickets}
+                      onUpdateReviews={setModerationReviews}
+                      onUpdateQuestions={setModerationQuestions}
+                      onResetDefaultData={handleResetDefaultData}
+                      onSelectProduct={handleOpenProduct}
+                      onRefreshOrdersNow={pullLatestFromServer}
+                      onBackToStore={() => handleNavigate('store')}
+                      onLockAdminSession={() => {
+                        clearAdminSession();
+                        setAdminVerified(false);
+                        handleNavigate('store');
+                      }}
+                    />
+                  ) : (
+                    <AdminSecurityGate
+                      storeName={config.storeName}
+                      onAuthenticated={() => {
+                        setAdminVerified(true);
+                        pullLatestFromServer();
+                      }}
+                      onExitToStore={() => handleNavigate('store')}
+                    />
+                  ))}
+
+                {activeView === 'pages' && (
+                  <StaticPagesView
+                    config={config}
+                    activePage={activeStaticPage}
+                    onSelectPage={setActiveStaticPage}
+                    onBackToStore={() => handleNavigate('store')}
+                  />
+                )}
+              </Suspense>
+            </motion.div>
+          </AnimatePresence>
+        </main>
+
+        {activeView !== 'admin' && (
+          <GlobalFooter
+            config={config}
+            onBrowseCategory={handleBrowseCategory}
+            onOpenTracking={() => handleNavigate('account')}
+            onOpenBlog={handleOpenBlog}
+            onOpenPage={handleOpenPage}
+          />
+        )}
+
+        {/* Interactive Floating Product Comparison Dock */}
+        <AnimatePresence>
+          {compareIds.length > 0 &&
+            activeView !== 'compare' &&
+            activeView !== 'admin' && (
+              <motion.div
+                initial={{ opacity: 0, y: 28 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 28 }}
+                transition={{ duration: 0.22 }}
+                className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-xl rounded-2xl bg-[#141229]/95 backdrop-blur-md text-white border border-white/15 px-3.5 py-2.5 shadow-[0_20px_50px_-12px_rgba(20,18,41,0.5)] flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center -space-x-2 space-x-reverse shrink-0">
+                    {compareIds.map((id) => {
+                      const prod = products.find((p) => p.id === id);
+                      if (!prod) return null;
+                      return (
+                        <div
+                          key={id}
+                          title={prod.title}
+                          className="relative w-9 h-9 rounded-xl overflow-hidden bg-white border-2 border-[#141229] shrink-0"
+                        >
+                          <SafeImage
+                            src={prod.image}
+                            alt={prod.title}
+                            compact
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-xs font-extrabold text-white truncate">
+                      {toPersianDigits(compareIds.length)} کالا در لیست مقایسه فنی
+                    </span>
+                    <span className="block text-[10.5px] text-slate-300 truncate">
+                      امکان مقایسه هم‌زمان تا ۴ محصول کنار هم
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('compare')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold whitespace-nowrap transition-colors"
+                  >
+                    <GitCompare className="w-3.5 h-3.5" />
+                    <span>مشاهده مقایسه</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompareIds([])}
+                    aria-label="پاک کردن لیست مقایسه"
+                    title="پاک کردن لیست مقایسه"
+                    className="w-8 h-8 rounded-xl bg-white/10 hover:bg-rose-500/80 text-slate-200 hover:text-white flex items-center justify-center transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+        </AnimatePresence>
+
+        <MobileBottomNav
+          activeView={activeView}
+          cartCount={totalCartCount}
+          isCustomerLoggedIn={isCustomerLoggedIn}
+          onNavigate={handleNavigate}
+          onOpenCart={() => setCartOpen(true)}
+        />
+
+        <SupportChatWidget config={config} />
+
+        <Suspense fallback={null}>
+          <CartDrawer
+            open={cartOpen}
+            config={config}
+            gatewayConfig={gatewayConfig}
+            products={products}
+            cart={cart}
+            coupons={coupons}
+            customer={isCustomerLoggedIn ? customerProfile : undefined}
+            isCustomerLoggedIn={isCustomerLoggedIn}
+            onClose={() => setCartOpen(false)}
+            onUpdateQty={handleUpdateQty}
+            onRemoveItem={handleRemoveItem}
+            onPlaceOrder={handlePlaceOrder}
+            onGoToCustomerOrders={(code) => {
+              setTrackingCodeFocus(code);
+              setCustomerTab('orders');
+              setActiveView('account');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onGoToLogin={() => {
+              setAuthTab('login');
+              setActiveView('account');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        </Suspense>
+      </div>
+    </MotionConfig>
+  );
+}
