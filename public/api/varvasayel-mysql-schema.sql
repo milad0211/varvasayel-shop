@@ -174,4 +174,41 @@ CREATE TABLE IF NOT EXISTS `stock_reservations` (
   KEY `idx_stock_reservations_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 10. جدول مشتریان فروشگاه (customers)
+CREATE TABLE IF NOT EXISTS `customers` (
+  `id` VARCHAR(64) NOT NULL,
+  `phone` VARCHAR(20) NOT NULL,
+  `full_name` VARCHAR(120) NOT NULL DEFAULT 'کاربر وروسایل',
+  `email` VARCHAR(191) NOT NULL DEFAULT '',
+  `national_code` VARCHAR(20) NOT NULL DEFAULT '',
+  `city` VARCHAR(80) NOT NULL DEFAULT '',
+  `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
+  `addresses_json` LONGTEXT NULL,
+  `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0,
+  `session_version` INT UNSIGNED NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_customers_phone` (`phone`),
+  KEY `idx_customers_email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 11. جدول کدهای یک‌بارمصرف پیامکی و محافظت ضدبمباران (otp_challenges)
+CREATE TABLE IF NOT EXISTS `otp_challenges` (
+  `id` VARCHAR(64) NOT NULL,
+  `phone` VARCHAR(20) NOT NULL,
+  `purpose` VARCHAR(32) NOT NULL DEFAULT 'login',
+  `code_hash` VARCHAR(128) NOT NULL,
+  `attempts` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  `max_attempts` TINYINT UNSIGNED NOT NULL DEFAULT 5,
+  `used` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  `ip_address` VARCHAR(64) NOT NULL DEFAULT '',
+  `expires_at` BIGINT UNSIGNED NOT NULL,
+  `created_at` BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_otp_phone_created` (`phone`, `created_at`),
+  KEY `idx_otp_ip_created` (`ip_address`, `created_at`),
+  KEY `idx_otp_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

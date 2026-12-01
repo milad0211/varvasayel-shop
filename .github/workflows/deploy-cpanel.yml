@@ -32,10 +32,11 @@ jobs:
         run: |
           npm run optimize:images
           npm run build
-          # Remove internal manifest & seed storage from dist/ before uploading to cPanel
+          # Remove internal manifest, private chat screenshots, & seed storage from dist/ before uploading to cPanel
           rm -f dist/cpanel-files-manifest.json
           rm -f dist/api/config.php
           rm -rf dist/api/storage
+          rm -rf dist/assets/aistudio
 
       - name: 5. Deploy to cPanel via FTPS (Strictly Excluding Live Config, Storage & User Uploads)
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
@@ -55,7 +56,9 @@ jobs:
             cpanel-files-manifest.json
             api/config.php
             api/storage/**
+            assets/aistudio/**
             assets/uploads/**
             uploads/**
+            *.zip
             .well-known/**
             cgi-bin/**

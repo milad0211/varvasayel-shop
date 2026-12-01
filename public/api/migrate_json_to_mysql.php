@@ -114,21 +114,76 @@ function connectVarvasayelPdo(array $appConfig): array {
 }
 
 /**
- * Ensures all 9 normalized tables (`products`, `orders`, `order_items`, `transactions`,
- * `installment_requests`, `sync_logs`, `settings`, `admin_users`, `stock_reservations`) exist.
+ * Ensures all 11 normalized tables (`products`, `orders`, `order_items`, `transactions`,
+ * `installment_requests`, `sync_logs`, `settings`, `admin_users`, `stock_reservations`,
+ * `customers`, `otp_challenges`) exist automatically on first request without altering existing rows.
  */
 function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
     if ($driver === 'mysql') {
+        // Fast-path: if latest tables (`customers` and `otp_challenges`) already exist, skip full DDL scan
+        try {
+            $stC = $pdo->query("SHOW TABLES LIKE 'customers'");
+            $stO = $pdo->query("SHOW TABLES LIKE 'otp_challenges'");
+            if ($stC && $stC->fetch() && $stO && $stO->fetch()) {
+                return;
+            }
+        } catch (Throwable $eCheck) {
+            // Proceed to schema bootstrap
+        }
+
         $sqlFile = __DIR__ . '/varvasayel-mysql-schema.sql';
         if (file_exists($sqlFile)) {
             $rawSql = (string)file_get_contents($sqlFile);
-            $statements = array_filter(array_map('trim', explode(';', $rawSql)));
+            // Strip single-line SQL comments BEFORE splitting on ';' so commented CREATE TABLE blocks are never skipped
+            $cleanSql = preg_replace('/^\s*--[^\r\n]*(\r?\n|$)/m', '', $rawSql) ?? $rawSql;
+            $statements = array_filter(array_map('trim', explode(';', $cleanSql)));
             foreach ($statements as $stmt) {
-                if ($stmt !== '' && strpos($stmt, '--') !== 0) {
+                if ($stmt !== '') {
                     $pdo->exec($stmt);
                 }
             }
         }
+
+        // Explicit InnoDB fallback ensuring customers & otp_challenges are created even if schema file was older
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `customers` (
+                `id` VARCHAR(64) NOT NULL,
+                `phone` VARCHAR(20) NOT NULL,
+                `full_name` VARCHAR(120) NOT NULL DEFAULT 'کاربر وروسایل',
+                `email` VARCHAR(191) NOT NULL DEFAULT '',
+                `national_code` VARCHAR(20) NOT NULL DEFAULT '',
+                `city` VARCHAR(80) NOT NULL DEFAULT '',
+                `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
+                `addresses_json` LONGTEXT NULL,
+                `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0,
+                `session_version` INT UNSIGNED NOT NULL DEFAULT 1,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                UNIQUE KEY `uq_customers_phone` (`phone`),
+                KEY `idx_customers_email` (`email`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `otp_challenges` (
+                `id` VARCHAR(64) NOT NULL,
+                `phone` VARCHAR(20) NOT NULL,
+                `purpose` VARCHAR(32) NOT NULL DEFAULT 'login',
+                `code_hash` VARCHAR(128) NOT NULL,
+                `attempts` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                `max_attempts` TINYINT UNSIGNED NOT NULL DEFAULT 5,
+                `used` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                `ip_address` VARCHAR(64) NOT NULL DEFAULT '',
+                `expires_at` BIGINT UNSIGNED NOT NULL,
+                `created_at` BIGINT UNSIGNED NOT NULL,
+                PRIMARY KEY (`id`),
+                KEY `idx_otp_phone_created` (`phone`, `created_at`),
+                KEY `idx_otp_ip_created` (`ip_address`, `created_at`),
+                KEY `idx_otp_expires` (`expires_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+
         try {
             $colCheck = $pdo->query("SHOW COLUMNS FROM `products` LIKE 'pending_source_price'");
             if (!$colCheck || !$colCheck->fetch()) {
@@ -261,6 +316,34 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             expires_at INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'reserved'
         );
+        CREATE TABLE IF NOT EXISTS customers (
+            id TEXT PRIMARY KEY,
+            phone TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL DEFAULT 'کاربر وروسایل',
+            email TEXT NOT NULL DEFAULT '',
+            national_code TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '',
+            password_hash TEXT NOT NULL DEFAULT '',
+            addresses_json TEXT NULL,
+            loyalty_points INTEGER NOT NULL DEFAULT 0,
+            session_version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS otp_challenges (
+            id TEXT PRIMARY KEY,
+            phone TEXT NOT NULL,
+            purpose TEXT NOT NULL DEFAULT 'login',
+            code_hash TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            used INTEGER NOT NULL DEFAULT 0,
+            ip_address TEXT NOT NULL DEFAULT '',
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_otp_phone_created ON otp_challenges (phone, created_at);
+        CREATE INDEX IF NOT EXISTS idx_otp_ip_created ON otp_challenges (ip_address, created_at);
     ");
     try {
         $pdo->exec("ALTER TABLE products ADD COLUMN pending_source_price INTEGER NULL DEFAULT NULL");

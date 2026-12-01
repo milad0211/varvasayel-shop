@@ -1649,7 +1649,9 @@ if ($method === 'GET' && $action === 'get_analytics') {
 
 if ($action === 'customer_data') {
     $customerSecret = getCustomerJwtSecret($appConfig);
-    $cToken = trim((string)($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? $_GET['customerToken'] ?? ''));
+    $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+    $bearerToken = stripos($authHeader, 'Bearer ') === 0 ? trim(substr($authHeader, 7)) : '';
+    $cToken = trim((string)($bearerToken !== '' ? $bearerToken : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? $_GET['customerToken'] ?? '')));
     if ($cToken === '' || strpos($cToken, '.') === false) {
         http_response_code(401);
         echo json_encode(['ok' => false, 'code' => 'MISSING_TOKEN', 'error' => 'نشست کاربری شما معتبر نیست.'], JSON_UNESCAPED_UNICODE);
@@ -1988,92 +1990,665 @@ if ($method === 'POST') {
         exit;
     }
 
-    // 7C-Customer. SERVER-SIDE GOOGLE TOKEN VERIFICATION, CUSTOMER SESSION & ANTI-IDOR
+    // 7C-Customer. SERVER-SIDE CUSTOMER ACCOUNTS, HARDENED SMS OTP, PASSWORD RESET & ANTI-IDOR
     $customerSecret = getCustomerJwtSecret($appConfig);
 
+    $normalizeIranMobileLocal = static function (string $raw): string {
+        $digits = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp($raw)) ?? '';
+        if (substr($digits, 0, 4) === '0098' && strlen($digits) === 14) {
+            return '0' . substr($digits, 4);
+        }
+        if (substr($digits, 0, 2) === '98' && strlen($digits) === 12) {
+            return '0' . substr($digits, 2);
+        }
+        if (substr($digits, 0, 1) === '9' && strlen($digits) === 10) {
+            return '0' . $digits;
+        }
+        return $digits;
+    };
+
+    $extractCustomerTokenLocal = static function (): string {
+        $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+        if (stripos($authHeader, 'Bearer ') === 0) {
+            return trim(substr($authHeader, 7));
+        }
+        $hdrToken = trim((string)($_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? ''));
+        if ($hdrToken !== '') {
+            return $hdrToken;
+        }
+        return trim((string)($_COOKIE['vrv_customer_session'] ?? ''));
+    };
+
+    $buildCustomerProfileDto = static function (array $row): array {
+        $addresses = [];
+        if (!empty($row['addresses_json'])) {
+            $decodedAddr = json_decode((string)$row['addresses_json'], true);
+            if (is_array($decodedAddr)) {
+                $addresses = $decodedAddr;
+            }
+        }
+        $createdRaw = (string)($row['created_at'] ?? '');
+        return [
+            'id'            => (string)($row['id'] ?? ''),
+            'fullName'      => (string)($row['full_name'] ?? 'کاربر وروسایل'),
+            'phone'         => (string)($row['phone'] ?? ''),
+            'email'         => (string)($row['email'] ?? ''),
+            'nationalCode'  => (string)($row['national_code'] ?? ''),
+            'city'          => (string)($row['city'] ?? ''),
+            'memberSince'   => $createdRaw !== '' ? substr($createdRaw, 0, 10) : '۱۴۰۵',
+            'loyaltyPoints' => (int)($row['loyalty_points'] ?? 0),
+            'addresses'     => $addresses,
+            'tickets'       => [],
+        ];
+    };
+
+    $findCustomerByPhone = static function (PDO $pdoConn, string $phone): ?array {
+        $st = $pdoConn->prepare("SELECT * FROM customers WHERE phone = :p LIMIT 1");
+        $st->execute([':p' => $phone]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    };
+
+    $hydrateFromLatestOrder = static function (PDO $pdoConn, string $phone): array {
+        try {
+            $st = $pdoConn->prepare("SELECT customer_name, city, address, postal_code FROM orders WHERE phone = :p ORDER BY id DESC LIMIT 1");
+            $st->execute([':p' => $phone]);
+            $ord = $st->fetch(PDO::FETCH_ASSOC);
+            if (is_array($ord)) {
+                $addrs = [];
+                if (trim((string)($ord['address'] ?? '')) !== '') {
+                    $addrs[] = [
+                        'id'            => 'addr-ord-' . time(),
+                        'title'         => 'آدرس ثبت‌شده در سفارش قبلی',
+                        'recipientName' => (string)($ord['customer_name'] ?? 'کاربر وروسایل'),
+                        'phone'         => $phone,
+                        'city'          => (string)($ord['city'] ?? ''),
+                        'postalCode'    => (string)($ord['postal_code'] ?? ''),
+                        'fullAddress'   => (string)($ord['address'] ?? ''),
+                        'isDefault'     => true,
+                    ];
+                }
+                return [
+                    'full_name'      => trim((string)($ord['customer_name'] ?? '')) ?: 'کاربر وروسایل',
+                    'city'           => trim((string)($ord['city'] ?? '')),
+                    'addresses_json' => json_encode($addrs, JSON_UNESCAPED_UNICODE),
+                ];
+            }
+        } catch (Throwable $e) {
+            // Ignore order hydration failures
+        }
+        return [
+            'full_name'      => 'کاربر وروسایل',
+            'city'           => '',
+            'addresses_json' => '[]',
+        ];
+    };
+
+    $issueCustomerSessionLocal = static function (
+        PDO $pdoConn,
+        string $driver,
+        string $secret,
+        array $customerRow
+    ) use ($buildCustomerProfileDto): array {
+        $cid   = (string)($customerRow['id'] ?? ('cust-' . bin2hex(random_bytes(6))));
+        $phone = (string)($customerRow['phone'] ?? '');
+        $email = (string)($customerRow['email'] ?? '');
+        $ver   = max(1, (int)($customerRow['session_version'] ?? 1));
+
+        $sessMap = pdoGetSetting($pdoConn, 'customer_sessions_v1', []);
+        if (!is_array($sessMap)) $sessMap = [];
+        $verKey = $phone !== '' ? $phone : $cid;
+        $sessMap[$verKey] = [
+            'version'   => $ver,
+            'updatedAt' => date('c'),
+        ];
+        pdoSetSetting($pdoConn, $driver, 'customer_sessions_v1', $sessMap);
+
+        $exp = time() + (7 * 86400);
+        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode([
+            'sub'   => $cid,
+            'phone' => $phone,
+            'email' => $email,
+            'ver'   => $ver,
+            'exp'   => $exp,
+        ])), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', $payloadB64, $secret);
+        $cToken = $payloadB64 . '.' . $sig;
+
+        return [
+            'customerId'     => $cid,
+            'phone'          => $phone,
+            'customerToken'  => $cToken,
+            'sessionVersion' => $ver,
+            'expiresAt'      => $exp * 1000,
+            'profile'        => $buildCustomerProfileDto($customerRow),
+        ];
+    };
+
+    $verifyCustomerTokenLocal = static function (PDO $pdoConn, string $secret) use ($extractCustomerTokenLocal, $findCustomerByPhone): ?array {
+        $cToken = $extractCustomerTokenLocal();
+        if ($cToken === '' || strpos($cToken, '.') === false) {
+            return null;
+        }
+        [$pB64, $sig] = explode('.', $cToken, 2);
+        if (!hash_equals(hash_hmac('sha256', $pB64, $secret), $sig)) {
+            return null;
+        }
+        $dec = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+        if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
+            return null;
+        }
+        $phone = (string)($dec['phone'] ?? '');
+        $sub   = (string)($dec['sub'] ?? '');
+        $ver   = (int)($dec['ver'] ?? 1);
+
+        $sessMap = pdoGetSetting($pdoConn, 'customer_sessions_v1', []);
+        $verKey = $phone !== '' ? $phone : $sub;
+        $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
+        if ($phone !== '') {
+            $custRow = $findCustomerByPhone($pdoConn, $phone);
+            if ($custRow) {
+                $currVer = max($currVer, (int)($custRow['session_version'] ?? 1));
+            }
+        }
+        if ($ver < $currVer) {
+            return null;
+        }
+        return [
+            'sub'   => $sub,
+            'phone' => $phone,
+            'email' => (string)($dec['email'] ?? ''),
+            'ver'   => $ver,
+        ];
+    };
+
+    $signShortProofToken = static function (string $cid, string $phone, string $purpose, int $exp, string $secret): string {
+        $payload = json_encode(['cid' => $cid, 'phone' => $phone, 'purpose' => $purpose, 'exp' => $exp]);
+        $pB64 = rtrim(strtr(base64_encode((string)$payload), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', 'proof:' . $pB64, $secret);
+        return $pB64 . '.' . $sig;
+    };
+
+    $verifyShortProofToken = static function (string $token, string $expectedPhone, string $expectedPurpose, string $secret): ?array {
+        if ($token === '' || strpos($token, '.') === false) {
+            return null;
+        }
+        [$pB64, $sig] = explode('.', $token, 2);
+        if (!hash_equals(hash_hmac('sha256', 'proof:' . $pB64, $secret), $sig)) {
+            return null;
+        }
+        $dec = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+        if (!is_array($dec) || empty($dec['cid']) || empty($dec['exp'])) {
+            return null;
+        }
+        if ((int)$dec['exp'] < time()) {
+            return null;
+        }
+        if (($dec['phone'] ?? '') !== $expectedPhone || ($dec['purpose'] ?? '') !== $expectedPurpose) {
+            return null;
+        }
+        return $dec;
+    };
+
+    // 7C-1) SEND SERVER-SIDE SMS OTP WITH ANTI-BOMBING RATE LIMITS (?action=send_customer_otp)
     if ($action === 'send_customer_otp') {
-        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        $phone = $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+        $rawPurpose = strtolower(trim((string)($body['purpose'] ?? 'login')));
+        $purpose = in_array($rawPurpose, ['login', 'register', 'reset_password'], true) ? $rawPurpose : 'login';
+
         if (!preg_match('/^09\d{9}$/', $phone)) {
             http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'شماره موبایل واردشده نامعتبر است (باید با ۰۹ شروع شود و ۱۱ رقم باشد).'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['ok' => false, 'code' => 'INVALID_MOBILE', 'error' => 'شماره موبایل واردشده نامعتبر است (باید با ۰۹ شروع شود و ۱۱ رقم باشد).'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        // Generate high-entropy 5-digit cryptographically secure OTP on server
-        $otp = (string)random_int(10000, 99999);
-        $exp = time() + 120; // 2 minutes expiry
+        $now = time();
+        $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
 
-        // Generate tamper-proof cryptographic signature
-        $sig = hash_hmac('sha256', $phone . ':' . $otp . ':' . $exp, $customerSecret);
-        $otpToken = rtrim(strtr(base64_encode((string)json_encode([
-            'phone' => $phone,
-            'exp'   => $exp,
-            'sig'   => $sig
-        ])), '+/', '-_'), '=');
+        // Clean up expired challenges older than 24 hours
+        $pdo->prepare("DELETE FROM otp_challenges WHERE created_at < :old")->execute([':old' => $now - 86400]);
+
+        // Rate Limit 1: 60-second cooldown per phone number
+        $stCooldown = $pdo->prepare("SELECT created_at FROM otp_challenges WHERE phone = :p ORDER BY created_at DESC LIMIT 1");
+        $stCooldown->execute([':p' => $phone]);
+        $lastSentAt = (int)($stCooldown->fetchColumn() ?: 0);
+        if ($lastSentAt > 0 && ($now - $lastSentAt) < 60) {
+            $retryAfter = 60 - ($now - $lastSentAt);
+            http_response_code(429);
+            echo json_encode([
+                'ok'         => false,
+                'code'       => 'OTP_COOLDOWN',
+                'retryAfter' => $retryAfter,
+                'error'      => "لطفاً {$retryAfter} ثانیه صبر کنید و سپس مجدداً درخواست کد تایید دهید.",
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Rate Limit 2: Max 5 OTP SMS per phone number per hour
+        $stPhoneHour = $pdo->prepare("SELECT COUNT(*) FROM otp_challenges WHERE phone = :p AND created_at >= :since");
+        $stPhoneHour->execute([':p' => $phone, ':since' => $now - 3600]);
+        if ((int)$stPhoneHour->fetchColumn() >= 5) {
+            http_response_code(429);
+            echo json_encode([
+                'ok'         => false,
+                'code'       => 'OTP_PHONE_LIMIT',
+                'retryAfter' => 600,
+                'error'      => 'تعداد درخواست‌های کد پیامکی برای این شماره بیش از حد مجاز بوده است. لطفاً کمی بعد تلاش نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Rate Limit 3: Max 15 OTP SMS per IP per hour
+        $stIpHour = $pdo->prepare("SELECT COUNT(*) FROM otp_challenges WHERE ip_address = :ip AND created_at >= :since");
+        $stIpHour->execute([':ip' => $clientIp, ':since' => $now - 3600]);
+        if ((int)$stIpHour->fetchColumn() >= 15) {
+            http_response_code(429);
+            echo json_encode([
+                'ok'         => false,
+                'code'       => 'OTP_IP_LIMIT',
+                'retryAfter' => 600,
+                'error'      => 'محدودیت امنیتی ارسال پیامک برای این شبکه فعال شده است. لطفاً دقایقی دیگر تلاش کنید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // For registration, prevent sending SMS if account already exists in MySQL `customers`
+        if ($purpose === 'register') {
+            $existingCust = $findCustomerByPhone($pdo, $phone);
+            if ($existingCust) {
+                http_response_code(409);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'ACCOUNT_EXISTS',
+                    'error' => 'این شماره موبایل قبلاً در فروشگاه ثبت‌نام شده است. لطفاً از بخش ورود یا فراموشی رمز عبور اقدام نمایید.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        }
+
+        // Generate cryptographically secure 5-digit OTP & server-side challenge ID
+        $otp = (string)random_int(10000, 99999);
+        $challengeId = bin2hex(random_bytes(16));
+        $exp = $now + 120; // 2 minutes expiry
+        $codeHash = hash_hmac('sha256', $challengeId . ':' . $phone . ':' . $purpose . ':' . $otp . ':' . $exp, $customerSecret);
 
         require_once __DIR__ . '/sms_service.php';
         $smsService = new VarvasayelSmsService($appConfig);
         $res = $smsService->sendOtp($phone, $otp);
 
         if (empty($res['ok'])) {
-            http_response_code(500);
+            $isDisabled = (($res['code'] ?? '') === 'SMS_SERVICE_DISABLED' || ($res['mode'] ?? '') === 'disabled');
+            http_response_code($isDisabled ? 503 : 502);
             echo json_encode([
                 'ok'    => false,
-                'error' => 'خطا در ارسال پیامک کد تایید از طریق سامانه پیامکی. لطفاً لحظاتی بعد مجدداً تلاش کنید.'
+                'code'  => $res['code'] ?? 'SMS_DELIVERY_FAILED',
+                'error' => $res['error'] ?? 'خطا در ارسال پیامک کد تایید از طریق سامانه پیامکی. لطفاً لحظاتی بعد مجدداً تلاش کنید.',
             ], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        // NOTE: The OTP code is NEVER sent back in the HTTP response!
+        // Persist single-use server-side OTP challenge ONLY after real SMS dispatch succeeded
+        $insChallenge = $pdo->prepare("
+            INSERT INTO otp_challenges (id, phone, purpose, code_hash, attempts, max_attempts, used, ip_address, expires_at, created_at)
+            VALUES (:id, :phone, :purpose, :code_hash, 0, 5, 0, :ip, :exp, :created)
+        ");
+        $insChallenge->execute([
+            ':id'        => $challengeId,
+            ':phone'     => $phone,
+            ':purpose'   => $purpose,
+            ':code_hash' => $codeHash,
+            ':ip'        => $clientIp,
+            ':exp'       => $exp,
+            ':created'   => $now,
+        ]);
+
+        // Signed token carries challenge metadata (NEVER contains the OTP code!)
+        $tokenSig = hash_hmac('sha256', 'otptok:' . $challengeId . ':' . $phone . ':' . $purpose . ':' . $exp, $customerSecret);
+        $otpToken = rtrim(strtr(base64_encode((string)json_encode([
+            'cid'     => $challengeId,
+            'phone'   => $phone,
+            'purpose' => $purpose,
+            'exp'     => $exp,
+            'sig'     => $tokenSig,
+        ])), '+/', '-_'), '=');
+
         echo json_encode([
-            'ok'        => true,
-            'otpToken'  => $otpToken,
-            'expiresIn' => 120,
-            'message'   => 'کد تایید با موفقیت به شماره همراه شما پیامک شد.'
+            'ok'              => true,
+            'otpToken'        => $otpToken,
+            'purpose'         => $purpose,
+            'expiresIn'       => 120,
+            'cooldownSeconds' => 60,
+            'provider'        => $res['provider'] ?? 'sms',
+            'message'         => 'کد تایید ۵ رقمی با موفقیت به شماره همراه شما پیامک شد.',
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
+    // 7C-2) VERIFY SERVER-SIDE SINGLE-USE SMS OTP (?action=verify_customer_otp)
     if ($action === 'verify_customer_otp') {
-        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
-        $cleanOtp = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['code'] ?? $body['otp'] ?? '')));
+        $phone = $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+        $cleanOtp = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['code'] ?? $body['otp'] ?? ''))) ?? '';
         $otpToken = trim((string)($body['otpToken'] ?? ''));
 
-        if (!preg_match('/^09\d{9}$/', $phone) || strlen($cleanOtp) !== 5 || empty($otpToken)) {
+        if (!preg_match('/^09\d{9}$/', $phone) || strlen($cleanOtp) !== 5 || $otpToken === '') {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'اطلاعات ارسالی یا کد تایید ۵ رقمی نامعتبر است.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        $decodedRaw = base64_decode(strtr($otpToken, '-_', '+/'));
+        $decodedRaw = base64_decode(strtr($otpToken, '-_', '+/'), true);
         $tokenData = $decodedRaw ? json_decode($decodedRaw, true) : null;
 
-        if (!is_array($tokenData) || empty($tokenData['exp']) || empty($tokenData['sig']) || ($tokenData['phone'] ?? '') !== $phone) {
+        if (
+            !is_array($tokenData) ||
+            empty($tokenData['cid']) ||
+            empty($tokenData['exp']) ||
+            empty($tokenData['sig']) ||
+            ($tokenData['phone'] ?? '') !== $phone
+        ) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'توکن اعتبارسنجی پیامک نامعتبر یا منقضی است.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        if (time() > (int)$tokenData['exp']) {
+        $cid = (string)$tokenData['cid'];
+        $purpose = (string)($tokenData['purpose'] ?? 'login');
+        $exp = (int)$tokenData['exp'];
+        $expectedTokSig = hash_hmac('sha256', 'otptok:' . $cid . ':' . $phone . ':' . $purpose . ':' . $exp, $customerSecret);
+        if (!hash_equals($expectedTokSig, (string)$tokenData['sig'])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'امضای دیجیتال توکن پیامک نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $stChal = $pdo->prepare("SELECT * FROM otp_challenges WHERE id = :id LIMIT 1");
+        $stChal->execute([':id' => $cid]);
+        $challenge = $stChal->fetch(PDO::FETCH_ASSOC);
+
+        if (!is_array($challenge) || ($challenge['phone'] ?? '') !== $phone) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'درخواست کد تایید یافت نشد. لطفاً کد جدید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if ((int)$challenge['used'] !== 0) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'این کد تایید قبلاً استفاده شده است. لطفاً کد جدید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if (time() > (int)$challenge['expires_at']) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'مهلت زمانی کد تایید به پایان رسیده است. لطفاً کد جدید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-
-        $expectedSig = hash_hmac('sha256', $phone . ':' . $cleanOtp . ':' . (int)$tokenData['exp'], $customerSecret);
-        if (!hash_equals($expectedSig, (string)$tokenData['sig'])) {
-            http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'کد تایید ۵ رقمی واردشده اشتباه است.'], JSON_UNESCAPED_UNICODE);
+        $attempts = (int)$challenge['attempts'];
+        $maxAttempts = max(1, (int)($challenge['max_attempts'] ?? 5));
+        if ($attempts >= $maxAttempts) {
+            http_response_code(429);
+            echo json_encode(['ok' => false, 'code' => 'OTP_MAX_ATTEMPTS', 'error' => 'تعداد تلاش‌های اشتباه برای این کد به حد مجاز رسید. لطفاً کد جدید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        echo json_encode([
+        $expectedCodeHash = hash_hmac('sha256', $cid . ':' . $phone . ':' . $purpose . ':' . $cleanOtp . ':' . (int)$challenge['expires_at'], $customerSecret);
+        if (!hash_equals((string)$challenge['code_hash'], $expectedCodeHash)) {
+            $newAttempts = $attempts + 1;
+            $pdo->prepare("UPDATE otp_challenges SET attempts = :att WHERE id = :id")->execute([
+                ':att' => $newAttempts,
+                ':id'  => $cid,
+            ]);
+            $remaining = max(0, $maxAttempts - $newAttempts);
+            http_response_code(400);
+            echo json_encode([
+                'ok'                => false,
+                'remainingAttempts' => $remaining,
+                'error'             => $remaining > 0
+                    ? "کد تایید ۵ رقمی واردشده اشتباه است ({$remaining} تلاش باقی‌مانده)."
+                    : 'کد تایید اشتباه بود و این کد باطل شد. لطفاً کد جدید دریافت نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // OTP matched! Mark challenge as verified (used = 1) strictly single-use
+        $pdo->prepare("UPDATE otp_challenges SET used = 1 WHERE id = :id")->execute([':id' => $cid]);
+
+        if ($purpose === 'reset_password') {
+            $resetExp = time() + 300;
+            $resetToken = $signShortProofToken($cid, $phone, 'reset_password', $resetExp, $customerSecret);
+            echo json_encode([
+                'ok'         => true,
+                'verified'   => true,
+                'purpose'    => 'reset_password',
+                'resetToken' => $resetToken,
+                'expiresIn'  => 300,
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if ($purpose === 'register') {
+            $regExp = time() + 300;
+            $registrationToken = $signShortProofToken($cid, $phone, 'register', $regExp, $customerSecret);
+            echo json_encode([
+                'ok'                => true,
+                'verified'          => true,
+                'purpose'           => 'register',
+                'registrationToken' => $registrationToken,
+                'expiresIn'         => 300,
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Default purpose === 'login': find or seamlessly provision verified customer in MySQL
+        $customerRow = $findCustomerByPhone($pdo, $phone);
+        if (!$customerRow) {
+            $hydrated = $hydrateFromLatestOrder($pdo, $phone);
+            $newCid = 'cust-' . bin2hex(random_bytes(8));
+            $insCust = $pdo->prepare("
+                INSERT INTO customers (id, phone, full_name, email, national_code, city, password_hash, addresses_json, loyalty_points, session_version)
+                VALUES (:id, :phone, :full_name, '', '', :city, '', :addrs, 0, 1)
+            ");
+            $insCust->execute([
+                ':id'        => $newCid,
+                ':phone'     => $phone,
+                ':full_name' => $hydrated['full_name'],
+                ':city'      => $hydrated['city'],
+                ':addrs'     => $hydrated['addresses_json'],
+            ]);
+            $customerRow = $findCustomerByPhone($pdo, $phone) ?: [
+                'id'              => $newCid,
+                'phone'           => $phone,
+                'full_name'       => $hydrated['full_name'],
+                'email'           => '',
+                'national_code'   => '',
+                'city'            => $hydrated['city'],
+                'addresses_json'  => $hydrated['addresses_json'],
+                'loyalty_points'  => 0,
+                'session_version' => 1,
+                'created_at'      => date('Y-m-d'),
+            ];
+        }
+
+        // Consume challenge completely for login (used = 2)
+        $pdo->prepare("UPDATE otp_challenges SET used = 2 WHERE id = :id")->execute([':id' => $cid]);
+
+        $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow);
+        echo json_encode(array_merge([
             'ok'       => true,
-            'verified' => true
-        ], JSON_UNESCAPED_UNICODE);
+            'verified' => true,
+            'purpose'  => 'login',
+        ], $sessionBundle), JSON_UNESCAPED_UNICODE);
         exit;
     }
 
+    // 7C-3) SERVER-SIDE CUSTOMER REGISTRATION (REQUIRES VERIFIED SMS OTP PROOF) (?action=customer_register)
+    if ($action === 'customer_register') {
+        $phone = $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+        $regToken = trim((string)($body['registrationToken'] ?? ''));
+        $fullName = trim((string)($body['fullName'] ?? ''));
+        $city = trim((string)($body['city'] ?? ''));
+        $password = (string)($body['password'] ?? '');
+        $address = trim((string)($body['address'] ?? ''));
+        $postalCode = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['postalCode'] ?? ''))) ?? '';
+
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شماره موبایل ۱۱ رقمی معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if (mb_strlen($fullName) < 3) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'نام و نام خانوادگی باید حداقل ۳ حرف باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if (mb_strlen($city) < 2) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً نام شهر محل سکونت خود را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if (strlen($password) < 6) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'رمز عبور باید حداقل ۶ کاراکتر باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $proof = $verifyShortProofToken($regToken, $phone, 'register', $customerSecret);
+        if (!$proof) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'اعتبار تایید پیامک به پایان رسیده است. لطفاً مجدداً کد تایید دریافت کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $stChal = $pdo->prepare("SELECT used FROM otp_challenges WHERE id = :id AND phone = :p AND purpose = 'register' LIMIT 1");
+        $stChal->execute([':id' => $proof['cid'], ':p' => $phone]);
+        $chalRow = $stChal->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($chalRow) || (int)$chalRow['used'] !== 1) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'توکن ثبت‌نام نامعتبر یا قبلاً استفاده شده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if ($findCustomerByPhone($pdo, $phone)) {
+            http_response_code(409);
+            echo json_encode(['ok' => false, 'error' => 'این شماره موبایل قبلاً ثبت‌نام شده است. لطفاً وارد شوید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+        $pwdHash = password_hash($password, $algo);
+        $newCid = 'cust-' . bin2hex(random_bytes(8));
+        $addresses = [];
+        if ($address !== '') {
+            $addresses[] = [
+                'id'            => 'addr-' . time(),
+                'title'         => 'آدرس پیش‌فرض',
+                'recipientName' => $fullName,
+                'phone'         => $phone,
+                'city'          => $city,
+                'postalCode'    => $postalCode,
+                'fullAddress'   => $address,
+                'isDefault'     => true,
+            ];
+        }
+
+        $pdo->prepare("UPDATE otp_challenges SET used = 2 WHERE id = :id")->execute([':id' => $proof['cid']]);
+        $insCust = $pdo->prepare("
+            INSERT INTO customers (id, phone, full_name, email, national_code, city, password_hash, addresses_json, loyalty_points, session_version)
+            VALUES (:id, :phone, :full_name, '', '', :city, :pwd_hash, :addrs, 0, 1)
+        ");
+        $insCust->execute([
+            ':id'        => $newCid,
+            ':phone'     => $phone,
+            ':full_name' => mb_substr($fullName, 0, 120),
+            ':city'      => mb_substr($city, 0, 80),
+            ':pwd_hash'  => $pwdHash,
+            ':addrs'     => json_encode($addresses, JSON_UNESCAPED_UNICODE),
+        ]);
+
+        $customerRow = $findCustomerByPhone($pdo, $phone);
+        $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow ?: [
+            'id'              => $newCid,
+            'phone'           => $phone,
+            'full_name'       => $fullName,
+            'city'            => $city,
+            'addresses_json'  => json_encode($addresses, JSON_UNESCAPED_UNICODE),
+            'loyalty_points'  => 0,
+            'session_version' => 1,
+            'created_at'      => date('Y-m-d'),
+        ]);
+
+        echo json_encode(array_merge(['ok' => true], $sessionBundle), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-4) SERVER-SIDE PASSWORD RESET AFTER SMS OTP VERIFICATION (?action=customer_reset_password)
+    if ($action === 'customer_reset_password') {
+        $phone = $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+        $resetToken = trim((string)($body['resetToken'] ?? ''));
+        $newPassword = (string)($body['newPassword'] ?? '');
+
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شماره موبایل ۱۱ رقمی معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if (strlen($newPassword) < 6) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $proof = $verifyShortProofToken($resetToken, $phone, 'reset_password', $customerSecret);
+        if (!$proof) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'مهلت بازنشانی رمز عبور به پایان رسیده است. لطفاً مجدداً کد تایید پیامکی دریافت کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $stChal = $pdo->prepare("SELECT used FROM otp_challenges WHERE id = :id AND phone = :p AND purpose = 'reset_password' LIMIT 1");
+        $stChal->execute([':id' => $proof['cid'], ':p' => $phone]);
+        $chalRow = $stChal->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($chalRow) || (int)$chalRow['used'] !== 1) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'توکن بازنشانی رمز عبور قبلاً استفاده شده یا نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Consume reset proof strictly single-use
+        $pdo->prepare("UPDATE otp_challenges SET used = 2 WHERE id = :id")->execute([':id' => $proof['cid']]);
+
+        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+        $newHash = password_hash($newPassword, $algo);
+        $existingCust = $findCustomerByPhone($pdo, $phone);
+
+        if ($existingCust) {
+            $nextVer = max(1, (int)($existingCust['session_version'] ?? 1)) + 1;
+            $pdo->prepare("UPDATE customers SET password_hash = :h, session_version = :v, updated_at = CURRENT_TIMESTAMP WHERE phone = :p")
+                ->execute([':h' => $newHash, ':v' => $nextVer, ':p' => $phone]);
+        } else {
+            $hydrated = $hydrateFromLatestOrder($pdo, $phone);
+            $newCid = 'cust-' . bin2hex(random_bytes(8));
+            $pdo->prepare("
+                INSERT INTO customers (id, phone, full_name, email, national_code, city, password_hash, addresses_json, loyalty_points, session_version)
+                VALUES (:id, :phone, :full_name, '', '', :city, :pwd_hash, :addrs, 0, 2)
+            ")->execute([
+                ':id'        => $newCid,
+                ':phone'     => $phone,
+                ':full_name' => $hydrated['full_name'],
+                ':city'      => $hydrated['city'],
+                ':pwd_hash'  => $newHash,
+                ':addrs'     => $hydrated['addresses_json'],
+            ]);
+        }
+
+        $customerRow = $findCustomerByPhone($pdo, $phone);
+        $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow ?: []);
+        echo json_encode(array_merge([
+            'ok'                          => true,
+            'previousSessionsInvalidated' => true,
+            'message'                     => 'رمز عبور جدید شما با موفقیت ثبت شد و تمامی نشست‌های قبلی باطل گردیدند.',
+        ], $sessionBundle), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-5) GOOGLE OAUTH VERIFICATION (?action=customer_google_auth)
     if ($action === 'customer_google_auth') {
         $idToken = trim((string)($body['idToken'] ?? $body['credential'] ?? ''));
         $parts = explode('.', $idToken);
@@ -2109,62 +2684,198 @@ if ($method === 'POST') {
         exit;
     }
 
+    // 7C-6) SERVER-SIDE PASSWORD LOGIN WITH RATE LIMITING (?action=customer_login)
     if ($action === 'customer_login') {
-        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
+        $phone = $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+        $password = (string)($body['password'] ?? '');
         if (!preg_match('/^09\d{9}$/', $phone)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'شماره موبایل مشتری باید ۱۱ رقم معتبر باشد.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $customerId = trim((string)($body['customerId'] ?? ('cust-' . $phone)));
-        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
-        if (!is_array($sessMap)) $sessMap = [];
-        $ver = (int)($sessMap[$phone]['version'] ?? 1);
-        $exp = time() + (7 * 86400);
-        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => $phone, 'ver' => $ver, 'exp' => $exp])), '+/', '-_'), '=');
-        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
-        $cToken = $payloadB64 . '.' . $sig;
-        echo json_encode([
-            'ok'             => true,
-            'customerId'     => $customerId,
-            'phone'          => $phone,
-            'customerToken'  => $cToken,
-            'sessionVersion' => $ver,
-            'expiresAt'      => $exp * 1000,
-        ], JSON_UNESCAPED_UNICODE);
+        if (strlen($password) < 6) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً رمز عبور حساب کاربری (حداقل ۶ کاراکتر) را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $rlKey = 'cust_login_' . $clientIp . '_' . $phone;
+        $rlMap = pdoGetSetting($pdo, 'customer_login_rl_v1', []);
+        if (!is_array($rlMap)) $rlMap = [];
+        $now = time();
+        foreach ($rlMap as $k => $entry) {
+            $eLocked = (int)($entry['lockedUntil'] ?? 0);
+            $eFails = array_filter((array)($entry['failures'] ?? []), static fn($ts) => ($now - (int)$ts) < 1800);
+            if ($eLocked <= $now && empty($eFails)) {
+                unset($rlMap[$k]);
+            }
+        }
+        $rlEntry = $rlMap[$rlKey] ?? ['failures' => [], 'lockedUntil' => 0];
+        $failures = array_values(array_filter((array)($rlEntry['failures'] ?? []), static fn($ts) => ($now - (int)$ts) < 900));
+        if ((int)($rlEntry['lockedUntil'] ?? 0) > $now) {
+            $retrySec = (int)$rlEntry['lockedUntil'] - $now;
+            http_response_code(429);
+            echo json_encode([
+                'ok'         => false,
+                'code'       => 'LOGIN_RATE_LIMITED',
+                'retryAfter' => $retrySec,
+                'error'      => "تلاش‌های ناموفق بیش از حد مجاز بوده است. لطفاً {$retrySec} ثانیه دیگر تلاش کنید یا از ورود با پیامک استفاده نمایید.",
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $customerRow = $findCustomerByPhone($pdo, $phone);
+        if (!$customerRow) {
+            $failures[] = $now;
+            $lockedUntil = count($failures) >= 5 ? ($now + 900) : 0;
+            $rlMap[$rlKey] = ['failures' => $failures, 'lockedUntil' => $lockedUntil];
+            pdoSetSetting($pdo, $dbDriver, 'customer_login_rl_v1', $rlMap);
+            http_response_code(404);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'ACCOUNT_NOT_FOUND',
+                'error' => 'حساب کاربری با این شماره موبایل یافت نشد. می‌توانید از ورود سریع با پیامک استفاده کنید یا ثبت‌نام نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $storedHash = (string)($customerRow['password_hash'] ?? '');
+        if ($storedHash === '') {
+            http_response_code(401);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'PASSWORD_NOT_SET',
+                'error' => 'برای این شماره هنوز رمز عبور ثابت تنظیم نشده است. لطفاً از «فراموشی رمز عبور» یا «ورود با کد پیامکی» استفاده کنید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (!password_verify($password, $storedHash)) {
+            $failures[] = $now;
+            $lockedUntil = count($failures) >= 5 ? ($now + 900) : 0;
+            $rlMap[$rlKey] = ['failures' => $failures, 'lockedUntil' => $lockedUntil];
+            pdoSetSetting($pdo, $dbDriver, 'customer_login_rl_v1', $rlMap);
+            http_response_code(401);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'INVALID_CREDENTIALS',
+                'error' => 'رمز عبور واردشده صحیح نیست. در صورت فراموشی، از گزینه «فراموشی رمز عبور» استفاده کنید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (isset($rlMap[$rlKey])) {
+            unset($rlMap[$rlKey]);
+            pdoSetSetting($pdo, $dbDriver, 'customer_login_rl_v1', $rlMap);
+        }
+
+        $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow);
+        echo json_encode(array_merge(['ok' => true], $sessionBundle), JSON_UNESCAPED_UNICODE);
         exit;
     }
 
+    // 7C-7) AUTHENTICATED PASSWORD CHANGE WITH SESSION ROTATION (?action=customer_change_password)
     if ($action === 'customer_change_password') {
-        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['phone'] ?? '')));
-        $customerId = trim((string)($body['customerId'] ?? ('cust-' . $phone)));
-        $newPassword = trim((string)($body['newPassword'] ?? ''));
+        $authClaims = $verifyCustomerTokenLocal($pdo, $customerSecret);
+        if (!$authClaims) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'برای تغییر رمز عبور ابتدا باید وارد حساب کاربری خود شوید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $newPassword = (string)($body['newPassword'] ?? '');
         if (strlen($newPassword) < 6) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
-        if (!is_array($sessMap)) $sessMap = [];
-        $key = $phone !== '' ? $phone : $customerId;
-        $nextVer = ((int)($sessMap[$key]['version'] ?? 1)) + 1;
-        $sessMap[$key] = [
-            'version'      => $nextVer,
-            'passwordHash' => password_hash($newPassword, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT),
-            'updatedAt'    => date('c'),
-        ];
-        pdoSetSetting($pdo, $dbDriver, 'customer_sessions_v1', $sessMap);
-        $exp = time() + (7 * 86400);
-        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => $phone, 'ver' => $nextVer, 'exp' => $exp])), '+/', '-_'), '=');
-        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
-        $cToken = $payloadB64 . '.' . $sig;
-        echo json_encode([
-            'ok'                          => true,
-            'previousSessionsInvalidated' => true,
-            'newSessionVersion'           => $nextVer,
-            'customerToken'               => $cToken,
-            'expiresAt'                   => $exp * 1000,
-        ], JSON_UNESCAPED_UNICODE);
+
+        $phone = $authClaims['phone'] !== ''
+            ? $authClaims['phone']
+            : $normalizeIranMobileLocal((string)($body['phone'] ?? ''));
+
+        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+        $newHash = password_hash($newPassword, $algo);
+
+        if ($phone !== '' && preg_match('/^09\d{9}$/', $phone)) {
+            $existingCust = $findCustomerByPhone($pdo, $phone);
+            if ($existingCust) {
+                $nextVer = max(1, (int)($existingCust['session_version'] ?? 1)) + 1;
+                $pdo->prepare("UPDATE customers SET password_hash = :h, session_version = :v, updated_at = CURRENT_TIMESTAMP WHERE phone = :p")
+                    ->execute([':h' => $newHash, ':v' => $nextVer, ':p' => $phone]);
+            } else {
+                $newCid = $authClaims['sub'] ?: ('cust-' . bin2hex(random_bytes(8)));
+                $pdo->prepare("
+                    INSERT INTO customers (id, phone, full_name, email, national_code, city, password_hash, addresses_json, loyalty_points, session_version)
+                    VALUES (:id, :phone, 'کاربر وروسایل', :email, '', '', :h, '[]', 0, 2)
+                ")->execute([
+                    ':id'    => $newCid,
+                    ':phone' => $phone,
+                    ':email' => $authClaims['email'],
+                    ':h'     => $newHash,
+                ]);
+            }
+            $customerRow = $findCustomerByPhone($pdo, $phone);
+            $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow ?: []);
+            echo json_encode(array_merge([
+                'ok'                          => true,
+                'previousSessionsInvalidated' => true,
+                'newSessionVersion'           => $sessionBundle['sessionVersion'],
+            ], $sessionBundle), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => 'شماره موبایل معتبر برای حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-8) AUTHENTICATED PROFILE UPDATE SYNC TO MYSQL (?action=customer_update_profile)
+    if ($action === 'customer_update_profile') {
+        $authClaims = $verifyCustomerTokenLocal($pdo, $customerSecret);
+        if (!$authClaims || $authClaims['phone'] === '') {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'نشست کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $phone = $authClaims['phone'];
+        $fullName = mb_substr(trim((string)($body['fullName'] ?? '')), 0, 120);
+        $email = mb_substr(trim((string)($body['email'] ?? '')), 0, 191);
+        $nationalCode = mb_substr(preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['nationalCode'] ?? ''))) ?? '', 0, 20);
+        $city = mb_substr(trim((string)($body['city'] ?? '')), 0, 80);
+        $addresses = isset($body['addresses']) && is_array($body['addresses']) ? $body['addresses'] : null;
+
+        $existingCust = $findCustomerByPhone($pdo, $phone);
+        if ($existingCust) {
+            $pdo->prepare("
+                UPDATE customers
+                SET full_name = :fn,
+                    email = :em,
+                    national_code = :nc,
+                    city = :ct,
+                    addresses_json = :addrs,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE phone = :p
+            ")->execute([
+                ':fn'    => $fullName !== '' ? $fullName : (string)$existingCust['full_name'],
+                ':em'    => $email,
+                ':nc'    => $nationalCode,
+                ':ct'    => $city,
+                ':addrs' => $addresses !== null ? json_encode($addresses, JSON_UNESCAPED_UNICODE) : (string)($existingCust['addresses_json'] ?? '[]'),
+                ':p'     => $phone,
+            ]);
+            $updatedRow = $findCustomerByPhone($pdo, $phone);
+            echo json_encode([
+                'ok'      => true,
+                'profile' => $updatedRow ? $buildCustomerProfileDto($updatedRow) : null,
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        http_response_code(404);
+        echo json_encode(['ok' => false, 'error' => 'حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
@@ -2597,8 +3308,15 @@ if ($method === 'POST') {
             ? (string)$body['status']
             : null;
         $postalCodeTrack = trim((string)($body['postalTrackingCode'] ?? ''));
+        $shippingSmsSent = false;
 
         if ($orderCode !== '') {
+            $prevStmt = $pdo->prepare("SELECT phone, tracking_code FROM orders WHERE order_code = :code LIMIT 1");
+            $prevStmt->execute([':code' => $orderCode]);
+            $prevOrderRow = $prevStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            $prevTrackingCode = trim((string)($prevOrderRow['tracking_code'] ?? ''));
+            $custPhone = trim((string)($prevOrderRow['phone'] ?? ''));
+
             if ($status !== null && $postalCodeTrack !== '') {
                 $stmt = $pdo->prepare("UPDATE orders SET status = :st, tracking_code = :tc WHERE order_code = :code");
                 $stmt->execute([':st' => $status, ':tc' => $postalCodeTrack, ':code' => $orderCode]);
@@ -2610,17 +3328,13 @@ if ($method === 'POST') {
                 $stmt->execute([':tc' => $postalCodeTrack, ':code' => $orderCode]);
             }
 
-            // Dispatch shipping tracking SMS to customer if postal tracking code was provided
-            if ($postalCodeTrack !== '') {
+            // Dispatch shipping tracking SMS (template 316905) only when a new or updated postal tracking code is saved
+            if ($postalCodeTrack !== '' && $postalCodeTrack !== $prevTrackingCode && $custPhone !== '') {
                 try {
-                    $phoneStmt = $pdo->prepare("SELECT phone FROM orders WHERE order_code = :code LIMIT 1");
-                    $phoneStmt->execute([':code' => $orderCode]);
-                    $custPhone = (string)$phoneStmt->fetchColumn();
-                    if ($custPhone !== '') {
-                        require_once __DIR__ . '/sms_service.php';
-                        $smsSvc = new VarvasayelSmsService($appConfig);
-                        $smsSvc->sendShippingNotification($custPhone, $orderCode, $postalCodeTrack);
-                    }
+                    require_once __DIR__ . '/sms_service.php';
+                    $smsSvc = new VarvasayelSmsService($appConfig);
+                    $smsRes = $smsSvc->sendShippingNotification($custPhone, $orderCode, $postalCodeTrack);
+                    $shippingSmsSent = !empty($smsRes['ok']);
                 } catch (Throwable $eTrackSms) {
                     // Suppress network SMS failure to prevent blocking API response
                 }
@@ -2632,6 +3346,24 @@ if ($method === 'POST') {
             'orderCode'          => $orderCode,
             'status'             => $status,
             'postalTrackingCode' => $postalCodeTrack,
+            'shippingSmsSent'    => $shippingSmsSent,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-2) ADMIN-ONLY SMS.IR READINESS & TEMPLATE STATUS (?action=sms_status)
+    if ($action === 'sms_status') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'Unauthorized'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        require_once __DIR__ . '/sms_service.php';
+        $smsSvc = new VarvasayelSmsService($appConfig);
+        echo json_encode([
+            'ok'  => true,
+            'sms' => $smsSvc->getStatusSummary(),
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }

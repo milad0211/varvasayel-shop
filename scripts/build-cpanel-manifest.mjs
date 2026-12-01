@@ -42,7 +42,6 @@ walk(distDir);
 for (const criticalRel of [
   '.htaccess',
   'index.php',
-  'index.html',
   'uploads/.htaccess',
   'api/store.php',
   'api/payment.php',
@@ -80,7 +79,7 @@ delete filesMap['assets/images/blog_installment_shopping_1794599975462.jpg'];
 const fileCount = Object.keys(filesMap).length;
 const manifest = {
   generatedAt: new Date().toISOString(),
-  version: '5.2.0-mysql-pdo-hardened',
+  version: '5.4.0-mysql-pdo-smsir',
   fileCount,
   files: filesMap,
 };

@@ -8,12 +8,13 @@ import {
   KeyRound,
   Lock,
   Phone,
+  RefreshCw,
   ShieldCheck,
   User,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { CustomerProfile } from '../types';
@@ -31,44 +32,37 @@ export interface RegisteredCustomerAccount {
 
 const ACCOUNTS_STORAGE_KEY = 'varvasayel_registered_accounts_v2';
 const AUTH_LOCKOUT_KEY = 'varvasayel_customer_lockout_v2';
-const CUSTOMER_SESSION_STORAGE_KEY = 'varvasayel_customer_session_v1';
+
+// Hold customer bearer token in memory (never in localStorage/sessionStorage)
+let inMemoryCustomerSession: {
+  token: string;
+  sessionVersion: number;
+  expiresAt: number;
+} | null = null;
 
 export function getCustomerSessionToken(): string {
-  try {
-    const raw = window.sessionStorage.getItem(CUSTOMER_SESSION_STORAGE_KEY);
-    if (!raw) return '';
-    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
-    if (parsed.expiresAt && Date.now() > parsed.expiresAt) {
-      window.sessionStorage.removeItem(CUSTOMER_SESSION_STORAGE_KEY);
-      return '';
-    }
-    return parsed.token || '';
-  } catch {
+  if (!inMemoryCustomerSession) return '';
+  if (inMemoryCustomerSession.expiresAt && Date.now() > inMemoryCustomerSession.expiresAt) {
+    inMemoryCustomerSession = null;
     return '';
   }
+  return inMemoryCustomerSession.token || '';
 }
 
 export function setCustomerSessionToken(token: string, sessionVersion = 1): void {
-  try {
-    window.sessionStorage.setItem(
-      CUSTOMER_SESSION_STORAGE_KEY,
-      JSON.stringify({
-        token,
-        sessionVersion,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-      })
-    );
-  } catch {
-    // ignore
+  if (!token) {
+    inMemoryCustomerSession = null;
+    return;
   }
+  inMemoryCustomerSession = {
+    token,
+    sessionVersion,
+    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+  };
 }
 
 export function clearCustomerSessionToken(): void {
-  try {
-    window.sessionStorage.removeItem(CUSTOMER_SESSION_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
+  inMemoryCustomerSession = null;
 }
 
 export function normalizeIranPhone(raw: string): string {
@@ -99,6 +93,9 @@ export function normalizeIranPhone(raw: string): string {
     .map((c) => persianMap[c] ?? c)
     .join('')
     .replace(/[^0-9]/g, '');
+  if (digits.startsWith('00989') && digits.length === 14) {
+    return '0' + digits.slice(4);
+  }
   if (digits.startsWith('989') && digits.length === 12) {
     return '0' + digits.slice(2);
   }
@@ -109,10 +106,10 @@ export function normalizeIranPhone(raw: string): string {
 }
 
 /**
- * Deterministic salted hash for client/server customer password verification.
+ * Legacy helper retained for interface compatibility (server verifies passwords using Argon2id/scrypt).
  */
 export function hashCustomerPassword(phone: string, plainPassword: string): string {
-  const salted = `vrv_salt_1405::${normalizeIranPhone(phone)}::${plainPassword}`;
+  const salted = `vrv_salt_v5::${normalizeIranPhone(phone)}::${plainPassword}`;
   let h1 = 0xdeadbeef ^ salted.length;
   let h2 = 0x41c6ce57 ^ salted.length;
   for (let i = 0; i < salted.length; i++) {
@@ -168,6 +165,25 @@ export function getCurrentPersianMonthYear(): string {
   }
 }
 
+function hydrateServerProfile(
+  rawProfile: Partial<CustomerProfile> | null | undefined,
+  fallbackPhone: string
+): CustomerProfile {
+  const norm = normalizeIranPhone(rawProfile?.phone || fallbackPhone);
+  return {
+    id: rawProfile?.id || `cust-${norm || Date.now()}`,
+    fullName: rawProfile?.fullName || 'کاربر وروسایل',
+    phone: norm ? toPersianDigits(norm) : '',
+    email: rawProfile?.email || '',
+    nationalCode: rawProfile?.nationalCode || '',
+    city: rawProfile?.city || '',
+    memberSince: rawProfile?.memberSince || getCurrentPersianMonthYear(),
+    loyaltyPoints: Number(rawProfile?.loyaltyPoints || 0),
+    addresses: Array.isArray(rawProfile?.addresses) ? rawProfile.addresses : [],
+    tickets: Array.isArray(rawProfile?.tickets) ? rawProfile.tickets : [],
+  };
+}
+
 export function syncUpdatedProfileToAccount(updatedProfile: CustomerProfile): void {
   const normPhone = normalizeIranPhone(updatedProfile.phone);
   const accounts = loadRegisteredAccounts();
@@ -185,6 +201,27 @@ export function syncUpdatedProfileToAccount(updatedProfile: CustomerProfile): vo
       profile: updatedProfile,
     };
     saveRegisteredAccounts(accounts);
+  }
+
+  // Persist profile edits to MySQL on the server if authenticated
+  const token = getCustomerSessionToken();
+  if (token) {
+    fetch('/api/store.php?action=customer_update_profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        fullName: updatedProfile.fullName,
+        email: updatedProfile.email,
+        nationalCode: updatedProfile.nationalCode,
+        city: updatedProfile.city,
+        addresses: updatedProfile.addresses,
+      }),
+    }).catch(() => {
+      // Non-blocking sync
+    });
   }
 }
 
@@ -205,76 +242,54 @@ export async function updateCustomerAccountPassword(
       message: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.',
     };
   }
-  const accounts = loadRegisteredAccounts();
-  const idx = accounts.findIndex(
-    (a) =>
-      a.id === customer.id ||
-      a.phone === normPhone ||
-      (customer.email && a.profile.email === customer.email)
-  );
-  const newHash = hashCustomerPassword(normPhone, newPlainPassword);
-  const nextVersion = idx >= 0 ? (accounts[idx].sessionVersion || 1) + 1 : 2;
-  if (idx >= 0) {
-    accounts[idx] = {
-      ...accounts[idx],
-      phone: normPhone,
-      passwordHash: newHash,
-      sessionVersion: nextVersion,
-      profile: {
-        ...customer,
-        phone: toPersianDigits(normPhone),
-      },
+
+  const prevToken = getCustomerSessionToken();
+  if (!prevToken) {
+    return {
+      ok: false,
+      message: 'برای تغییر رمز عبور لطفاً مجدداً وارد حساب کاربری خود شوید یا از گزینه «فراموشی رمز عبور» استفاده نمایید.',
     };
-    saveRegisteredAccounts(accounts);
-  } else {
-    accounts.unshift({
-      id: customer.id || `cust-${Date.now()}`,
-      phone: normPhone,
-      passwordHash: newHash,
-      sessionVersion: nextVersion,
-      createdAt: new Date().toISOString(),
-      profile: {
-        ...customer,
-        phone: toPersianDigits(normPhone),
-      },
-    });
-    saveRegisteredAccounts(accounts);
   }
 
-  // Invalidate all previous sessions on server & rotate session token
   try {
-    const prevToken = getCustomerSessionToken();
     const res = await fetch('/api/store.php?action=customer_change_password', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(prevToken ? { Authorization: `Bearer ${prevToken}` } : {}),
+        Authorization: `Bearer ${prevToken}`,
       },
-      credentials: 'include',
       body: JSON.stringify({
         customerId: customer.id,
         phone: normPhone,
         email: customer.email || '',
-        newPasswordHash: newHash,
+        newPassword: newPlainPassword,
       }),
     });
     const data = await res.json().catch(() => null);
-    if (res.ok && data?.ok && data?.customerToken) {
-      setCustomerSessionToken(
-        String(data.customerToken),
-        Number(data.sessionVersion || nextVersion)
-      );
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        message: data?.error || 'خطا در تغییر رمز عبور سمت سرور. لطفاً مجدداً تلاش نمایید.',
+      };
     }
-  } catch {
-    // Fallback if offline
-  }
 
-  return {
-    ok: true,
-    sessionVersion: nextVersion,
-    message:
-      'رمز عبور با موفقیت تغییر یافت و تمامی نشست‌های قبلی در سایر دستگاه‌ها باطل شدند ✓',
-  };
+    const nextVersion = Number(data.newSessionVersion || data.sessionVersion || 2);
+    if (data.customerToken) {
+      setCustomerSessionToken(String(data.customerToken), nextVersion);
+    }
+
+    return {
+      ok: true,
+      sessionVersion: nextVersion,
+      message:
+        'رمز عبور با موفقیت تغییر یافت و تمامی نشست‌های قبلی در سایر دستگاه‌ها باطل شدند ✓',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'خطای شبکه در ارتباط با سرور جهت تغییر رمز عبور. لطفاً اتصال اینترنت را بررسی کنید.',
+    };
+  }
 }
 
 interface LockoutState {
@@ -300,6 +315,23 @@ function setLockoutState(state: LockoutState): void {
   }
 }
 
+function evaluatePasswordStrength(password: string): {
+  score: number;
+  label: string;
+  color: string;
+} {
+  if (!password) return { score: 0, label: 'وارد نشده', color: 'bg-slate-200' };
+  let score = 0;
+  if (password.length >= 6) score++;
+  if (password.length >= 8) score++;
+  if (/[A-Za-z]/.test(password) && /[0-9]/.test(password)) score++;
+  if (/[^A-Za-z0-9]/.test(password)) score++;
+  if (score <= 1) return { score: 1, label: 'ضعیف', color: 'bg-rose-500' };
+  if (score === 2) return { score: 2, label: 'متوسط', color: 'bg-amber-500' };
+  if (score === 3) return { score: 3, label: 'خوب', color: 'bg-teal-500' };
+  return { score: 4, label: 'بسیار قوی و امن', color: 'bg-emerald-600' };
+}
+
 interface CustomerAuthViewProps {
   storeName: string;
   initialTab?: 'login' | 'register';
@@ -313,6 +345,9 @@ type AuthStep =
   | 'login_password'
   | 'login_otp_request'
   | 'login_otp_verify'
+  | 'forgot_password_request'
+  | 'forgot_password_otp_verify'
+  | 'forgot_password_new_password'
   | 'register_form'
   | 'register_otp_verify';
 
@@ -327,7 +362,6 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
     initialTab === 'register' ? 'register_form' : 'login_password'
   );
 
-  // Sync when URL changes between /login and /register
   useEffect(() => {
     if (
       initialTab === 'register' &&
@@ -343,16 +377,20 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
     }
   }, [initialTab]);
 
-  // Shared / Login state
+  // Login & shared mobile state
   const [phoneInput, setPhoneInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Secure Server-side OTP state
+  // OTP & password reset state
   const [otpInput, setOtpInput] = useState('');
   const [otpSessionToken, setOtpSessionToken] = useState<string | null>(null);
-  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [resetProofToken, setResetProofToken] = useState<string | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetNewPasswordConfirm, setResetNewPasswordConfirm] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Registration fields
   const [regFullName, setRegFullName] = useState('');
@@ -363,20 +401,21 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
   const [regAddress, setRegAddress] = useState('');
   const [regPostalCode, setRegPostalCode] = useState('');
 
-  // Security & Lockout state
+  // Status, loading & lockout state
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [unregisteredHintPhone, setUnregisteredHintPhone] = useState<string | null>(
-    null
-  );
-  const [lockoutState, setLockout] = useState<LockoutState>(() =>
-    getLockoutState()
-  );
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [unregisteredHintPhone, setUnregisteredHintPhone] = useState<string | null>(null);
+  const [lockoutState, setLockout] = useState<LockoutState>(() => getLockoutState());
   const [nowTs, setNowTs] = useState(() => Date.now());
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowTs(Date.now());
       setCountdown((prev) => Math.max(0, prev - 1));
+      setResendCooldown((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
@@ -387,20 +426,14 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
     Math.ceil((lockoutState.lockedUntil - nowTs) / 1000)
   );
 
-  // Password strength meter for registration
-  const passwordStrength = useMemo(() => {
-    const p = regPassword;
-    if (!p) return { score: 0, label: 'وارد نشده', color: 'bg-slate-200' };
-    let score = 0;
-    if (p.length >= 6) score++;
-    if (p.length >= 8) score++;
-    if (/[A-Za-z]/.test(p) && /[0-9]/.test(p)) score++;
-    if (/[^A-Za-z0-9]/.test(p)) score++;
-    if (score <= 1) return { score: 1, label: 'ضعیف', color: 'bg-rose-500' };
-    if (score === 2) return { score: 2, label: 'متوسط', color: 'bg-amber-500' };
-    if (score === 3) return { score: 3, label: 'خوب', color: 'bg-teal-500' };
-    return { score: 4, label: 'بسیار قوی و امن', color: 'bg-emerald-600' };
-  }, [regPassword]);
+  const regPasswordStrength = useMemo(
+    () => evaluatePasswordStrength(regPassword),
+    [regPassword]
+  );
+  const resetPasswordStrength = useMemo(
+    () => evaluatePasswordStrength(resetNewPassword),
+    [resetNewPassword]
+  );
 
   const recordFailedAttempt = () => {
     const nextCount = lockoutState.failedCount + 1;
@@ -420,6 +453,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
 
   const switchMainTab = (tab: 'login' | 'register') => {
     setErrorMsg(null);
+    setInfoMsg(null);
     setUnregisteredHintPhone(null);
     if (tab === 'register') {
       if (phoneInput && !regPhone) {
@@ -433,48 +467,67 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
     }
   };
 
-  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
-
-  const issueServerCustomerSession = async (
-    customerId: string,
-    phone: string,
-    email: string,
-    passwordHash: string
-  ) => {
+  // Unified real server-side SMS OTP dispatcher
+  const dispatchServerOtp = async (
+    normalizedPhone: string,
+    purpose: 'login' | 'register' | 'reset_password'
+  ): Promise<{ ok: boolean; otpToken?: string; expiresIn?: number; cooldownSeconds?: number }> => {
+    setIsSendingOtp(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
     try {
-      const res = await fetch('/api/store.php?action=customer_login', {
+      const res = await fetch('/api/store.php?action=send_customer_otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          customerId,
-          phone,
-          email,
-          passwordHash,
-        }),
+        body: JSON.stringify({ phone: normalizedPhone, purpose }),
       });
       const data = await res.json().catch(() => null);
-      if (res.ok && data?.ok && data?.customerToken) {
-        setCustomerSessionToken(
-          String(data.customerToken),
-          Number(data.sessionVersion || 1)
+
+      if (!res.ok || !data?.ok) {
+        if (res.status === 429 && Number(data?.retryAfter || 0) > 0) {
+          setResendCooldown(Number(data.retryAfter));
+        }
+        setErrorMsg(
+          data?.error ||
+            'خطا در ارسال پیامک کد تایید از طریق سرور. لطفاً لحظاتی بعد مجدداً تلاش کنید.'
         );
+        return { ok: false };
       }
+
+      const exp = Number(data.expiresIn || 120);
+      const cool = Number(data.cooldownSeconds || 60);
+      setOtpSessionToken(String(data.otpToken || ''));
+      setOtpInput('');
+      setCountdown(exp);
+      setResendCooldown(cool);
+      setInfoMsg(data.message || 'کد تایید ۵ رقمی با موفقیت به شماره همراه شما پیامک شد.');
+      return {
+        ok: true,
+        otpToken: String(data.otpToken || ''),
+        expiresIn: exp,
+        cooldownSeconds: cool,
+      };
     } catch {
-      // Fallback if offline
+      setErrorMsg('خطای شبکه در ارتباط با سرور. لطفاً اتصال اینترنت خود را بررسی نمایید.');
+      return { ok: false };
+    } finally {
+      setIsSendingOtp(false);
     }
   };
 
+  // ============================================================================
+  // GOOGLE OAUTH SIGN-IN
+  // ============================================================================
   const handleGoogleSignIn = async () => {
     if (isLockedOut || isGoogleSigningIn) return;
     setIsGoogleSigningIn(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
       const fbUser = result.user;
       const idToken = await fbUser.getIdToken();
 
-      // 1. Server-Side Cryptographic Verification of Google ID Token (?action=customer_google_auth)
       let verifiedServerIdentity: {
         uid?: string;
         email?: string;
@@ -490,7 +543,6 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
-          credentials: 'include',
           body: JSON.stringify({ idToken }),
         });
         const verifyData = await verifyRes.json().catch(() => null);
@@ -507,7 +559,6 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
         // Fallback if offline
       }
 
-      // Sync authenticated user with relational PostgreSQL database
       try {
         await fetch('/api/users/sync', {
           method: 'POST',
@@ -524,7 +575,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
           }),
         });
       } catch {
-        // Fallback silently if offline
+        // Silent fallback
       }
 
       const verifiedUid = verifiedServerIdentity?.uid || fbUser.uid;
@@ -532,46 +583,12 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       const verifiedName =
         verifiedServerIdentity?.name || fbUser.displayName || 'کاربر وروسایل';
 
-      const accounts = loadRegisteredAccounts();
-      const existingAcc = accounts.find(
-        (a) =>
-          a.id === verifiedUid ||
-          (verifiedEmail && a.profile.email === verifiedEmail)
-      );
-
-      if (existingAcc) {
-        const hasRealAddr =
-          Array.isArray(existingAcc.profile.addresses) &&
-          existingAcc.profile.addresses.length > 0;
-        const cleanedExistingProfile = {
-          ...existingAcc.profile,
-          phone: isPlaceholderCustomerPhone(existingAcc.profile.phone)
-            ? ''
-            : existingAcc.profile.phone,
-          city:
-            existingAcc.profile.city === 'تهران' && !hasRealAddr
-              ? ''
-              : existingAcc.profile.city || '',
-          nationalCode:
-            existingAcc.profile.nationalCode === '—'
-              ? ''
-              : existingAcc.profile.nationalCode || '',
-          tickets: (existingAcc.profile.tickets || []).filter(
-            (t) => t.id !== 'TCK-4105' && t.id !== 'TCK-4091'
-          ),
-        } as CustomerProfile;
-        syncUpdatedProfileToAccount(cleanedExistingProfile);
-        resetFailedAttempts();
-        onSuccessLogin(cleanedExistingProfile);
-        return;
-      }
-
       const realGooglePhone =
         fbUser.phoneNumber && !isPlaceholderCustomerPhone(fbUser.phoneNumber)
           ? toPersianDigits(normalizeIranPhone(fbUser.phoneNumber))
           : '';
 
-      const newProfile = {
+      const profile: CustomerProfile = {
         id: verifiedUid,
         fullName: verifiedName,
         phone: realGooglePhone,
@@ -582,19 +599,9 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
         loyaltyPoints: 0,
         addresses: [],
         tickets: [],
-      } as unknown as CustomerProfile;
-
-      const newAcc: RegisteredCustomerAccount = {
-        id: verifiedUid,
-        phone: normalizeIranPhone(realGooglePhone) || verifiedUid,
-        passwordHash: 'firebase_oauth_google',
-        sessionVersion: verifiedServerIdentity?.sessionVersion || 1,
-        createdAt: new Date().toISOString(),
-        profile: newProfile,
       };
-      saveRegisteredAccounts([newAcc, ...accounts]);
       resetFailedAttempts();
-      onSuccessLogin(newProfile);
+      onSuccessLogin(profile);
     } catch {
       setErrorMsg(
         'احراز هویت با حساب گوگل لغو شد یا در مرورگر فعلی مسدود است. می‌توانید با شماره موبایل وارد شوید.'
@@ -605,11 +612,11 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
   };
 
   // ============================================================================
-  // 1. LOGIN WITH PASSWORD (STRICT VERIFICATION AGAINST REGISTERED ACCOUNTS)
+  // 1. LOGIN WITH PASSWORD (SERVER-SIDE MYSQL VERIFICATION)
   // ============================================================================
   const handlePasswordLogin = async (e: FormEvent) => {
     e.preventDefault();
-    if (isLockedOut) return;
+    if (isLockedOut || isSubmitting) return;
 
     const normalized = normalizeIranPhone(phoneInput);
     if (!/^09\d{9}$/.test(normalized)) {
@@ -621,42 +628,55 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       return;
     }
 
-    const accounts = loadRegisteredAccounts();
-    const matchedAccount = accounts.find((acc) => acc.phone === normalized);
-
-    if (!matchedAccount) {
-      setUnregisteredHintPhone(normalized);
-      setErrorMsg(
-        `حساب کاربری با شماره موبایل ${toPersianDigits(
-          normalized
-        )} یافت نشد. لطفاً ابتدا ثبت‌نام کنید.`
-      );
-      return;
-    }
-
-    const expectedHash = hashCustomerPassword(normalized, passwordInput);
-    if (matchedAccount.passwordHash !== expectedHash) {
-      recordFailedAttempt();
-      setErrorMsg('رمز عبور واردشده صحیح نیست. لطفاً مجدداً بررسی نمایید.');
-      return;
-    }
-
-    await issueServerCustomerSession(
-      matchedAccount.id,
-      normalized,
-      matchedAccount.profile.email || '',
-      expectedHash
-    );
-    resetFailedAttempts();
+    setIsSubmitting(true);
     setErrorMsg(null);
-    onSuccessLogin(matchedAccount.profile);
+    setInfoMsg(null);
+    setUnregisteredHintPhone(null);
+
+    try {
+      const res = await fetch('/api/store.php?action=customer_login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalized,
+          password: passwordInput,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data?.ok) {
+        if (data?.code === 'ACCOUNT_NOT_FOUND') {
+          setUnregisteredHintPhone(normalized);
+        } else if (res.status === 401) {
+          recordFailedAttempt();
+        }
+        setErrorMsg(
+          data?.error || 'شماره موبایل یا رمز عبور واردشده صحیح نیست.'
+        );
+        return;
+      }
+
+      if (data.customerToken) {
+        setCustomerSessionToken(
+          String(data.customerToken),
+          Number(data.sessionVersion || 1)
+        );
+      }
+      resetFailedAttempts();
+      const profile = hydrateServerProfile(data.profile, normalized);
+      onSuccessLogin(profile);
+    } catch {
+      setErrorMsg('خطای شبکه در ارتباط با سرور. لطفاً اتصال اینترنت خود را بررسی نمایید.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   // ============================================================================
-  // 2. LOGIN WITH OTP (FOR REGISTERED ACCOUNTS)
+  // 2. QUICK LOGIN WITH REAL SERVER SMS OTP (CROSS-DEVICE, NO LOCALSTORAGE GATE)
   // ============================================================================
-  const handleRequestLoginOtp = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleRequestLoginOtp = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (isLockedOut || isSendingOtp) return;
 
     const normalized = normalizeIranPhone(phoneInput);
@@ -665,50 +685,16 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       return;
     }
 
-    const accounts = loadRegisteredAccounts();
-    const matchedAccount = accounts.find((acc) => acc.phone === normalized);
-
-    if (!matchedAccount) {
-      setUnregisteredHintPhone(normalized);
-      setErrorMsg(
-        `شماره ${toPersianDigits(
-          normalized
-        )} هنوز در فروشگاه ثبت‌نام نکرده است. لطفاً از تب «ثبت‌نام کاربر جدید» اقدام کنید.`
-      );
-      return;
-    }
-
-    setIsSendingOtp(true);
-    setErrorMsg(null);
-
-    try {
-      const res = await fetch('/api/store.php?action=send_customer_otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: normalized }),
-      });
-      const data = await res.json().catch(() => null);
-
-      if (!res.ok || !data?.ok) {
-        setErrorMsg(data?.error || 'خطا در ارسال پیامک کد تایید. لطفاً لحظاتی بعد مجدداً تلاش فرمایید.');
-        return;
-      }
-
-      setPhoneInput(normalized);
-      setOtpSessionToken(data.otpToken || null);
-      setOtpInput('');
-      setCountdown(data.expiresIn || 120);
+    setPhoneInput(normalized);
+    const sent = await dispatchServerOtp(normalized, 'login');
+    if (sent.ok) {
       setStep('login_otp_verify');
-    } catch {
-      setErrorMsg('خطای شبکه در ارتباط با سرور. لطفاً اتصال اینترنت خود را بررسی نمایید.');
-    } finally {
-      setIsSendingOtp(false);
     }
   };
 
   const handleVerifyLoginOtp = async (e: FormEvent) => {
     e.preventDefault();
-    if (isLockedOut || isSendingOtp) return;
+    if (isLockedOut || isSubmitting) return;
 
     const cleanOtp = normalizeIranPhone(otpInput);
     if (cleanOtp.length !== 5) {
@@ -720,15 +706,16 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       return;
     }
 
-    setIsSendingOtp(true);
+    setIsSubmitting(true);
     setErrorMsg(null);
 
     try {
+      const normalized = normalizeIranPhone(phoneInput);
       const res = await fetch('/api/store.php?action=verify_customer_otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: normalizeIranPhone(phoneInput),
+          phone: normalized,
           code: cleanOtp,
           otpToken: otpSessionToken,
         }),
@@ -741,35 +728,155 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
         return;
       }
 
-      const accounts = loadRegisteredAccounts();
-      const matchedAccount = accounts.find(
-        (acc) => acc.phone === normalizeIranPhone(phoneInput)
-      );
-      if (!matchedAccount) {
-        setErrorMsg('حساب کاربری یافت نشد.');
-        return;
+      if (data.customerToken) {
+        setCustomerSessionToken(
+          String(data.customerToken),
+          Number(data.sessionVersion || 1)
+        );
       }
-
-      await issueServerCustomerSession(
-        matchedAccount.id,
-        matchedAccount.phone,
-        matchedAccount.profile.email || '',
-        matchedAccount.passwordHash
-      );
       resetFailedAttempts();
-      onSuccessLogin(matchedAccount.profile);
+      const profile = hydrateServerProfile(data.profile, normalized);
+      onSuccessLogin(profile);
     } catch {
       setErrorMsg('خطا در اعتبارسنجی کد پیامک. لطفاً مجدداً تلاش نمایید.');
     } finally {
-      setIsSendingOtp(false);
+      setIsSubmitting(false);
     }
   };
 
   // ============================================================================
-  // 3. NEW CUSTOMER REGISTRATION (STEP 1: FORM VALIDATION -> STEP 2: OTP VERIFY)
+  // 3. FORGOT PASSWORD FLOW (SMS OTP -> VERIFY -> SET NEW PASSWORD ON SERVER)
   // ============================================================================
-  const handleStartRegistration = async (e: FormEvent) => {
+  const handleRequestForgotPasswordOtp = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (isLockedOut || isSendingOtp) return;
+
+    const normalized = normalizeIranPhone(phoneInput);
+    if (!/^09\d{9}$/.test(normalized)) {
+      setErrorMsg('لطفاً شماره موبایل ۱۱ رقمی معتبر (شروع با ۰۹) خود را وارد نمایید.');
+      return;
+    }
+
+    setPhoneInput(normalized);
+    const sent = await dispatchServerOtp(normalized, 'reset_password');
+    if (sent.ok) {
+      setResetProofToken(null);
+      setStep('forgot_password_otp_verify');
+    }
+  };
+
+  const handleVerifyForgotPasswordOtp = async (e: FormEvent) => {
     e.preventDefault();
+    if (isLockedOut || isSubmitting) return;
+
+    const cleanOtp = normalizeIranPhone(otpInput);
+    if (cleanOtp.length !== 5) {
+      setErrorMsg('لطفاً کد تایید ۵ رقمی پیامک‌شده را کامل وارد نمایید.');
+      return;
+    }
+    if (countdown <= 0) {
+      setErrorMsg('مهلت زمانی کد تایید به پایان رسیده است. لطفاً کد جدید دریافت کنید.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    try {
+      const normalized = normalizeIranPhone(phoneInput);
+      const res = await fetch('/api/store.php?action=verify_customer_otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalized,
+          code: cleanOtp,
+          otpToken: otpSessionToken,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data?.ok || !data?.resetToken) {
+        recordFailedAttempt();
+        setErrorMsg(data?.error || 'کد تایید ۵ رقمی واردشده اشتباه است.');
+        return;
+      }
+
+      setResetProofToken(String(data.resetToken));
+      setResetNewPassword('');
+      setResetNewPasswordConfirm('');
+      setInfoMsg('هویت شماره موبایل شما تایید شد. لطفاً رمز عبور جدید خود را تعیین نمایید.');
+      setStep('forgot_password_new_password');
+    } catch {
+      setErrorMsg('خطا در اعتبارسنجی کد پیامک. لطفاً مجدداً تلاش نمایید.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmitNewPasswordAfterOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    if (isLockedOut || isSubmitting) return;
+
+    if (resetNewPassword.length < 6) {
+      setErrorMsg('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.');
+      return;
+    }
+    if (resetNewPassword !== resetNewPasswordConfirm) {
+      setErrorMsg('رمز عبور جدید و تکرار آن با یکدیگر مطابقت ندارند.');
+      return;
+    }
+    if (!resetProofToken) {
+      setErrorMsg('مهلت بازنشانی رمز عبور منقضی شده است. لطفاً مجدداً کد تایید دریافت کنید.');
+      setStep('forgot_password_request');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+
+    try {
+      const normalized = normalizeIranPhone(phoneInput);
+      const res = await fetch('/api/store.php?action=customer_reset_password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalized,
+          resetToken: resetProofToken,
+          newPassword: resetNewPassword,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data?.ok) {
+        setErrorMsg(
+          data?.error || 'خطا در ثبت رمز عبور جدید. لطفاً مجدداً کد تایید دریافت کنید.'
+        );
+        return;
+      }
+
+      if (data.customerToken) {
+        setCustomerSessionToken(
+          String(data.customerToken),
+          Number(data.sessionVersion || 2)
+        );
+      }
+      resetFailedAttempts();
+      setResetProofToken(null);
+      const profile = hydrateServerProfile(data.profile, normalized);
+      onSuccessLogin(profile);
+    } catch {
+      setErrorMsg('خطای شبکه در ثبت رمز عبور جدید. لطفاً اتصال اینترنت را بررسی نمایید.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // ============================================================================
+  // 4. NEW CUSTOMER REGISTRATION (SERVER OTP -> VERIFY -> MYSQL REGISTER)
+  // ============================================================================
+  const handleStartRegistration = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (isLockedOut || isSendingOtp) return;
 
     const cleanName = sanitizeUserText(regFullName, 80).trim();
@@ -788,18 +895,6 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       setErrorMsg('لطفاً نام شهر محل سکونت خود را وارد نمایید.');
       return;
     }
-
-    const accounts = loadRegisteredAccounts();
-    if (accounts.some((acc) => acc.phone === normalizedPhone)) {
-      setPhoneInput(normalizedPhone);
-      setErrorMsg(
-        `شماره موبایل ${toPersianDigits(
-          normalizedPhone
-        )} قبلاً ثبت‌نام شده است! لطفاً از تب «ورود به حساب» وارد شوید.`
-      );
-      return;
-    }
-
     if (regPassword.length < 6) {
       setErrorMsg('رمز عبور باید حداقل ۶ کاراکتر باشد (ترجیحاً شامل حروف و عدد).');
       return;
@@ -809,38 +904,17 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       return;
     }
 
-    setIsSendingOtp(true);
-    setErrorMsg(null);
-
-    try {
-      const res = await fetch('/api/store.php?action=send_customer_otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: normalizedPhone }),
-      });
-      const data = await res.json().catch(() => null);
-
-      if (!res.ok || !data?.ok) {
-        setErrorMsg(data?.error || 'خطا در ارسال پیامک کد تایید. لطفاً لحظاتی بعد مجدداً تلاش فرمایید.');
-        return;
-      }
-
-      setRegPhone(normalizedPhone);
-      setRegCity(cleanCity);
-      setOtpSessionToken(data.otpToken || null);
-      setOtpInput('');
-      setCountdown(data.expiresIn || 120);
+    setRegPhone(normalizedPhone);
+    setRegCity(cleanCity);
+    const sent = await dispatchServerOtp(normalizedPhone, 'register');
+    if (sent.ok) {
       setStep('register_otp_verify');
-    } catch {
-      setErrorMsg('خطای شبکه در ارتباط با سرور. لطفاً اتصال اینترنت خود را بررسی نمایید.');
-    } finally {
-      setIsSendingOtp(false);
     }
   };
 
   const handleConfirmRegistrationOtp = async (e: FormEvent) => {
     e.preventDefault();
-    if (isLockedOut || isSendingOtp) return;
+    if (isLockedOut || isSubmitting) return;
 
     const cleanOtp = normalizeIranPhone(otpInput);
     if (cleanOtp.length !== 5) {
@@ -852,88 +926,78 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
       return;
     }
 
-    setIsSendingOtp(true);
+    setIsSubmitting(true);
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/store.php?action=verify_customer_otp', {
+      const normalizedPhone = normalizeIranPhone(regPhone);
+      const verifyRes = await fetch('/api/store.php?action=verify_customer_otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: normalizeIranPhone(regPhone),
+          phone: normalizedPhone,
           code: cleanOtp,
           otpToken: otpSessionToken,
         }),
       });
-      const data = await res.json().catch(() => null);
+      const verifyData = await verifyRes.json().catch(() => null);
 
-      if (!res.ok || !data?.ok) {
+      if (!verifyRes.ok || !verifyData?.ok || !verifyData?.registrationToken) {
         recordFailedAttempt();
-        setErrorMsg(data?.error || 'کد تایید واردشده صحیح نیست.');
+        setErrorMsg(verifyData?.error || 'کد تایید واردشده صحیح نیست.');
         return;
       }
 
-    const normalizedPhone = normalizeIranPhone(regPhone);
-    const cleanName = sanitizeUserText(regFullName, 80).trim();
-    const cleanCity = sanitizeUserText(regCity, 50).trim();
-    const cleanAddr = sanitizeUserText(regAddress, 300).trim();
-    const cleanPostal = normalizeIranPhone(regPostalCode);
+      const cleanName = sanitizeUserText(regFullName, 80).trim();
+      const cleanCity = sanitizeUserText(regCity, 50).trim();
+      const cleanAddr = sanitizeUserText(regAddress, 300).trim();
+      const cleanPostal = normalizeIranPhone(regPostalCode);
 
-    const newCustomerId = `cust-${Date.now()}`;
-    const newProfile = {
-      id: newCustomerId,
-      fullName: cleanName,
-      phone: toPersianDigits(normalizedPhone),
-      email: '',
-      nationalCode: '',
-      city: cleanCity,
-      memberSince: getCurrentPersianMonthYear(),
-      loyaltyPoints: 0,
-      addresses: cleanAddr
-        ? [
-            {
-              id: `addr-${Date.now()}`,
-              title: 'آدرس پیش‌فرض',
-              recipientName: cleanName,
-              phone: toPersianDigits(normalizedPhone),
-              city: cleanCity,
-              postalCode: cleanPostal ? toPersianDigits(cleanPostal) : '',
-              fullAddress: cleanAddr,
-              isDefault: true,
-            },
-          ]
-        : [],
-      tickets: [],
-    } as unknown as CustomerProfile;
+      const regRes = await fetch('/api/store.php?action=customer_register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalizedPhone,
+          registrationToken: verifyData.registrationToken,
+          fullName: cleanName,
+          city: cleanCity,
+          password: regPassword,
+          address: cleanAddr,
+          postalCode: cleanPostal,
+        }),
+      });
+      const regData = await regRes.json().catch(() => null);
 
-    const pwdHash = hashCustomerPassword(normalizedPhone, regPassword);
-    const newAccount: RegisteredCustomerAccount = {
-      id: newCustomerId,
-      phone: normalizedPhone,
-      passwordHash: pwdHash,
-      sessionVersion: 1,
-      createdAt: new Date().toISOString(),
-      profile: newProfile,
-    };
+      if (!regRes.ok || !regData?.ok) {
+        setErrorMsg(regData?.error || 'خطا در ایجاد حساب کاربری. لطفاً مجدداً تلاش کنید.');
+        return;
+      }
 
-    const accounts = loadRegisteredAccounts();
-    saveRegisteredAccounts([newAccount, ...accounts]);
-    await issueServerCustomerSession(newCustomerId, normalizedPhone, '', pwdHash);
-    resetFailedAttempts();
-    onSuccessLogin(newProfile);
-  } catch {
-    setErrorMsg('خطا در اعتبارسنجی کد پیامک. لطفاً مجدداً تلاش نمایید.');
-  } finally {
-    setIsSendingOtp(false);
-  }
-};
+      if (regData.customerToken) {
+        setCustomerSessionToken(
+          String(regData.customerToken),
+          Number(regData.sessionVersion || 1)
+        );
+      }
+      resetFailedAttempts();
+      const profile = hydrateServerProfile(regData.profile, normalizedPhone);
+      onSuccessLogin(profile);
+    } catch {
+      setErrorMsg('خطا در اعتبارسنجی و ثبت حساب کاربری. لطفاً مجدداً تلاش نمایید.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const isRegisterMode =
     step === 'register_form' || step === 'register_otp_verify';
+  const isForgotPasswordMode =
+    step === 'forgot_password_request' ||
+    step === 'forgot_password_otp_verify' ||
+    step === 'forgot_password_new_password';
 
   return (
     <div className="min-h-[84vh] bg-[#FAF9F6] py-8 sm:py-12 px-4 flex flex-col items-center justify-center">
-
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
@@ -946,6 +1010,8 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#6D28D9] to-[#0D9488] text-white flex items-center justify-center shadow-md shrink-0">
               {isRegisterMode ? (
                 <UserPlus className="w-5 h-5" />
+              ) : isForgotPasswordMode ? (
+                <KeyRound className="w-5 h-5" />
               ) : (
                 <User className="w-5 h-5" />
               )}
@@ -954,6 +1020,8 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
               <h1 className="text-base sm:text-lg font-black text-[#141229]">
                 {isRegisterMode
                   ? `ثبت‌نام حساب کاربری در ${storeName}`
+                  : isForgotPasswordMode
+                  ? `بازیابی رمز عبور ${storeName}`
                   : `ورود به حساب کاربری ${storeName}`}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
@@ -965,7 +1033,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
           <button
             type="button"
             onClick={onBackToStore}
-            className="inline-flex items-center gap-1 rounded-xl bg-[#FAF9F6] hover:bg-slate-100 border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 transition-colors shrink-0"
+            className="inline-flex items-center gap-1 rounded-xl bg-[#FAF9F6] hover:bg-slate-100 border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 transition-colors shrink-0 cursor-pointer"
           >
             <span>فروشگاه</span>
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1017,36 +1085,54 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
           </div>
         )}
 
+        {/* Positive Info Banner */}
+        {infoMsg && !errorMsg && !isLockedOut && (
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs font-bold text-emerald-800 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>{infoMsg}</span>
+          </div>
+        )}
+
         {/* Validation / Auth Error Message */}
         {errorMsg && !isLockedOut && (
-          <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 space-y-2 text-xs font-bold text-rose-700">
+          <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 space-y-2.5 text-xs font-bold text-rose-700">
             <p>• {errorMsg}</p>
             {unregisteredHintPhone && !isRegisterMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  setRegPhone(unregisteredHintPhone);
-                  switchMainTab('register');
-                }}
-                className="w-full rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white py-2 px-3 text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>
-                  ایجاد حساب کاربری جدید با شماره{' '}
-                  {toPersianDigits(unregisteredHintPhone)}
-                </span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhoneInput(unregisteredHintPhone);
+                    setErrorMsg(null);
+                    setUnregisteredHintPhone(null);
+                    setStep('login_otp_request');
+                  }}
+                  className="w-full rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white py-2 px-3 text-[11px] font-black transition-colors cursor-pointer"
+                >
+                  ورود سریع با کد پیامکی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegPhone(unregisteredHintPhone);
+                    switchMainTab('register');
+                  }}
+                  className="w-full rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white py-2 px-3 text-[11px] font-black transition-colors cursor-pointer"
+                >
+                  ثبت‌نام با رمز عبور
+                </button>
+              </div>
             )}
           </div>
         )}
 
         {/* =====================================================================
-            TAB 1: LOGIN FLOW (PASSWORD OR OTP FOR REGISTERED USERS)
+            TAB 1: LOGIN & FORGOT PASSWORD FLOWS
            ===================================================================== */}
         {!isRegisterMode && !isLockedOut && (
           <div className="space-y-4">
-            {/* Sub-method switcher: Password vs OTP */}
-            {step !== 'login_otp_verify' && (
+            {/* Sub-method switcher: Password vs Quick OTP */}
+            {(step === 'login_password' || step === 'login_otp_request') && (
               <div className="flex items-center justify-between text-[11px] bg-slate-50 rounded-xl px-3 py-2 border border-slate-200/80">
                 <span className="font-bold text-slate-600">روش ورود:</span>
                 <div className="flex items-center gap-2">
@@ -1055,6 +1141,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     onClick={() => {
                       setStep('login_password');
                       setErrorMsg(null);
+                      setInfoMsg(null);
                     }}
                     className={`px-2.5 py-1 rounded-lg font-extrabold transition-colors cursor-pointer ${
                       step === 'login_password'
@@ -1069,6 +1156,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     onClick={() => {
                       setStep('login_otp_request');
                       setErrorMsg(null);
+                      setInfoMsg(null);
                     }}
                     className={`px-2.5 py-1 rounded-lg font-extrabold transition-colors cursor-pointer ${
                       step === 'login_otp_request'
@@ -1115,12 +1203,13 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setStep('login_otp_request');
+                        setStep('forgot_password_request');
                         setErrorMsg(null);
+                        setInfoMsg(null);
                       }}
-                      className="text-[11px] font-bold text-[#6D28D9] hover:underline"
+                      className="text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer"
                     >
-                      فراموشی رمز / ورود با پیامک
+                      فراموشی رمز عبور / بازیابی با پیامک
                     </button>
                   </div>
                   <div className="relative">
@@ -1139,7 +1228,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPassword((p) => !p)}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                       aria-label="نمایش رمز عبور"
                     >
                       {showPassword ? (
@@ -1153,19 +1242,20 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                  disabled={isSubmitting}
+                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
                 >
-                  ورود امن به حساب کاربری
+                  {isSubmitting ? 'در حال بررسی اطلاعات...' : 'ورود امن به حساب کاربری'}
                 </button>
               </form>
             )}
 
-            {/* Login Method B (Step 1): Request OTP */}
+            {/* Login Method B (Step 1): Request Quick OTP */}
             {step === 'login_otp_request' && (
               <form noValidate onSubmit={handleRequestLoginOtp} className="space-y-4">
                 <div>
                   <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                    شماره موبایل ثبت‌نام‌شده *
+                    شماره موبایل شما *
                   </label>
                   <div className="relative">
                     <input
@@ -1184,30 +1274,34 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </div>
                   <p className="mt-1.5 text-[11px] text-slate-500">
-                    کد تایید ۵ رقمی یک‌بارمصرف به شماره ثبت‌نام‌شده شما ارسال می‌گردد.
+                    کد تایید ۵ رقمی یک‌بارمصرف از طریق سامانه پیامکی به شماره همراه شما ارسال می‌گردد.
                   </p>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                  disabled={isSendingOtp}
+                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
                 >
-                  ارسال کد تایید ۵ رقمی
+                  {isSendingOtp ? 'در حال ارسال پیامک کد تایید...' : 'ارسال کد تایید ۵ رقمی'}
                 </button>
               </form>
             )}
 
-            {/* Login Method B (Step 2): Verify OTP */}
+            {/* Login Method B (Step 2): Verify Quick OTP */}
             {step === 'login_otp_verify' && (
               <form noValidate onSubmit={handleVerifyLoginOtp} className="space-y-4">
                 <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3.5 flex items-center justify-between text-xs">
                   <span className="font-extrabold text-[#4C1D95]">
-                    کد به شماره {toPersianDigits(phoneInput)} ارسال شد
+                    کد تایید به {toPersianDigits(phoneInput)} پیامک شد
                   </span>
                   <button
                     type="button"
-                    onClick={() => setStep('login_otp_request')}
-                    className="text-[11px] font-bold text-[#6D28D9] hover:underline"
+                    onClick={() => {
+                      setStep('login_otp_request');
+                      setErrorMsg(null);
+                    }}
+                    className="text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer"
                   >
                     ویرایش شماره
                   </button>
@@ -1222,6 +1316,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     inputMode="numeric"
                     maxLength={5}
                     dir="ltr"
+                    autoComplete="one-time-code"
                     value={otpInput}
                     onChange={(e) => {
                       setOtpInput(e.target.value);
@@ -1231,18 +1326,19 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     className="ds-input w-full !bg-[#FAF9F6] py-3 text-center text-lg font-mono-num font-black tracking-[0.4em] text-[#141229]"
                   />
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                    {countdown > 0 ? (
+                    {resendCooldown > 0 ? (
                       <span className="text-slate-400 font-medium">
-                        امکان ارسال مجدد کد پس از پایان زمان
+                        ارسال مجدد تا {toPersianDigits(resendCooldown)} ثانیه دیگر
                       </span>
                     ) : (
                       <button
                         type="button"
-                        onClick={handleSendLoginOtp}
+                        onClick={() => handleRequestLoginOtp()}
                         disabled={isSendingOtp}
-                        className="text-[#0D9488] font-bold hover:underline cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 text-[#0D9488] font-bold hover:underline cursor-pointer disabled:opacity-50"
                       >
-                        {isSendingOtp ? 'در حال ارسال...' : 'ارسال مجدد پیامک کد تایید'}
+                        <RefreshCw className={`w-3 h-3 ${isSendingOtp ? 'animate-spin' : ''}`} />
+                        <span>{isSendingOtp ? 'در حال ارسال...' : 'ارسال مجدد پیامک کد تایید'}</span>
                       </button>
                     )}
                     <span className="font-mono-num font-bold text-[#6D28D9]">
@@ -1254,9 +1350,212 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                  disabled={isSubmitting}
+                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
                 >
-                  تایید کد و ورود به حساب
+                  {isSubmitting ? 'در حال بررسی کد...' : 'تایید کد و ورود به حساب'}
+                </button>
+              </form>
+            )}
+
+            {/* Forgot Password (Step 1): Request Reset OTP */}
+            {step === 'forgot_password_request' && (
+              <form noValidate onSubmit={handleRequestForgotPasswordOtp} className="space-y-4">
+                <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3.5 text-xs text-[#4C1D95] space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black">بازیابی رمز عبور با پیامک</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep('login_password');
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                      }}
+                      className="text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer"
+                    >
+                      بازگشت به ورود
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    شماره موبایل خود را وارد کنید تا کد تایید ۵ رقمی برای تنظیم رمز عبور جدید برایتان پیامک شود.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    شماره موبایل حساب کاربری *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      dir="ltr"
+                      value={phoneInput}
+                      onChange={(e) => {
+                        setPhoneInput(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder="09123456789"
+                      className="ds-input w-full !bg-[#FAF9F6] pl-4 pr-10 py-3 text-sm font-mono-num font-bold text-left text-[#141229]"
+                    />
+                    <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSendingOtp}
+                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                >
+                  {isSendingOtp ? 'در حال ارسال پیامک بازیابی...' : 'ارسال کد پیامکی بازیابی رمز عبور'}
+                </button>
+              </form>
+            )}
+
+            {/* Forgot Password (Step 2): Verify Reset OTP */}
+            {step === 'forgot_password_otp_verify' && (
+              <form noValidate onSubmit={handleVerifyForgotPasswordOtp} className="space-y-4">
+                <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3.5 flex items-center justify-between text-xs">
+                  <span className="font-extrabold text-[#4C1D95]">
+                    کد بازیابی به {toPersianDigits(phoneInput)} پیامک شد
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('forgot_password_request');
+                      setErrorMsg(null);
+                    }}
+                    className="text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer"
+                  >
+                    ویرایش شماره
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    کد تایید ۵ رقمی پیامک‌شده *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    dir="ltr"
+                    autoComplete="one-time-code"
+                    value={otpInput}
+                    onChange={(e) => {
+                      setOtpInput(e.target.value);
+                      setErrorMsg(null);
+                    }}
+                    placeholder="• • • • •"
+                    className="ds-input w-full !bg-[#FAF9F6] py-3 text-center text-lg font-mono-num font-black tracking-[0.4em] text-[#141229]"
+                  />
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                    {resendCooldown > 0 ? (
+                      <span className="text-slate-400 font-medium">
+                        ارسال مجدد تا {toPersianDigits(resendCooldown)} ثانیه دیگر
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleRequestForgotPasswordOtp()}
+                        disabled={isSendingOtp}
+                        className="inline-flex items-center gap-1 text-[#0D9488] font-bold hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isSendingOtp ? 'animate-spin' : ''}`} />
+                        <span>{isSendingOtp ? 'در حال ارسال...' : 'ارسال مجدد کد بازیابی'}</span>
+                      </button>
+                    )}
+                    <span className="font-mono-num font-bold text-[#6D28D9]">
+                      {toPersianDigits(Math.floor(countdown / 60))}:
+                      {toPersianDigits(String(countdown % 60).padStart(2, '0'))}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full h-11.5 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                >
+                  {isSubmitting ? 'در حال بررسی کد...' : 'تایید کد و رفتن به مرحله رمز جدید'}
+                </button>
+              </form>
+            )}
+
+            {/* Forgot Password (Step 3): Set New Password */}
+            {step === 'forgot_password_new_password' && (
+              <form noValidate onSubmit={handleSubmitNewPasswordAfterOtp} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    رمز عبور جدید (حداقل ۶ کاراکتر) *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      value={resetNewPassword}
+                      onChange={(e) => {
+                        setResetNewPassword(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder="••••••••"
+                      className="ds-input w-full !bg-[#FAF9F6] pl-10 pr-10 py-3 text-sm font-mono text-left text-[#141229]"
+                    />
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((p) => !p)}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label="نمایش رمز عبور جدید"
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  {resetNewPassword && (
+                    <div className="mt-1.5 flex items-center gap-2 text-[10.5px]">
+                      <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${resetPasswordStrength.color}`}
+                          style={{ width: `${(resetPasswordStrength.score / 4) * 100}%` }}
+                        />
+                      </div>
+                      <span className="font-bold text-slate-600">
+                        قدرت رمز: {resetPasswordStrength.label}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    تکرار رمز عبور جدید *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      value={resetNewPasswordConfirm}
+                      onChange={(e) => {
+                        setResetNewPasswordConfirm(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder="••••••••"
+                      className="ds-input w-full !bg-[#FAF9F6] pl-4 pr-10 py-3 text-sm font-mono text-left text-[#141229]"
+                    />
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                >
+                  {isSubmitting ? 'در حال ثبت رمز جدید...' : 'ذخیره رمز عبور جدید و ورود به حساب'}
                 </button>
               </form>
             )}
@@ -1275,7 +1574,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
         )}
 
         {/* =====================================================================
-            TAB 2: NEW CUSTOMER REGISTRATION FLOW (FORM + OTP VERIFICATION)
+            TAB 2: NEW CUSTOMER REGISTRATION FLOW (FORM + REAL SMS OTP -> MYSQL)
            ===================================================================== */}
         {isRegisterMode && !isLockedOut && (
           <div className="space-y-4">
@@ -1315,7 +1614,6 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                       className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
                     />
                   </div>
-
                   <div>
                     <label className="block text-xs font-extrabold text-slate-700 mb-1">
                       شهر *
@@ -1323,9 +1621,12 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     <input
                       type="text"
                       value={regCity}
-                      onChange={(e) => setRegCity(e.target.value)}
+                      onChange={(e) => {
+                        setRegCity(e.target.value);
+                        setErrorMsg(null);
+                      }}
                       placeholder="تهران"
-                      className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                      className="ds-input w-full !bg-[#FAF9F6] px-3 py-2.5 text-xs font-bold"
                     />
                   </div>
                 </div>
@@ -1333,94 +1634,90 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                      رمز عبور دلخواه *
+                      رمز عبور (حداقل ۶ کاراکتر) *
                     </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        dir="ltr"
-                        value={regPassword}
-                        onChange={(e) => {
-                          setRegPassword(e.target.value);
-                          setErrorMsg(null);
-                        }}
-                        placeholder="حداقل ۶ کاراکتر"
-                        className="ds-input w-full !bg-[#FAF9F6] pl-8 pr-3 py-2.5 text-xs font-mono text-left"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((p) => !p)}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={regPassword}
+                      onChange={(e) => {
+                        setRegPassword(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder="••••••••"
+                      className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
+                    />
                   </div>
-
                   <div>
                     <label className="block text-xs font-extrabold text-slate-700 mb-1">
                       تکرار رمز عبور *
                     </label>
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      type="password"
                       dir="ltr"
                       value={regPasswordConfirm}
                       onChange={(e) => {
                         setRegPasswordConfirm(e.target.value);
                         setErrorMsg(null);
                       }}
-                      placeholder="تکرار رمز عبور"
-                      className="ds-input w-full !bg-[#FAF9F6] px-3 py-2.5 text-xs font-mono text-left"
+                      placeholder="••••••••"
+                      className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
                     />
                   </div>
                 </div>
 
-                {/* Password Strength Bar */}
-                {regPassword.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-slate-500">امنیت رمز عبور:</span>
-                      <span className="font-extrabold text-slate-700">
-                        {passwordStrength.label}
-                      </span>
+                {regPassword && (
+                  <div className="flex items-center gap-2 text-[10.5px]">
+                    <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${regPasswordStrength.color}`}
+                        style={{ width: `${(regPasswordStrength.score / 4) * 100}%` }}
+                      />
                     </div>
-                    <div className="grid grid-cols-4 gap-1 h-1.5">
-                      {[1, 2, 3, 4].map((lvl) => (
-                        <div
-                          key={lvl}
-                          className={`rounded-full transition-colors ${
-                            passwordStrength.score >= lvl
-                              ? passwordStrength.color
-                              : 'bg-slate-200'
-                          }`}
-                        />
-                      ))}
-                    </div>
+                    <span className="font-bold text-slate-600">
+                      قدرت رمز: {regPasswordStrength.label}
+                    </span>
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">
-                    آدرس پستی پیش‌فرض (اختیاری - قابل تکمیل در زمان خرید)
-                  </label>
-                  <input
-                    type="text"
-                    value={regAddress}
-                    onChange={(e) => setRegAddress(e.target.value)}
-                    placeholder="خیابان، کوچه، پلاک، واحد..."
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2 text-xs"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                      نشانی پستی (اختیاری)
+                    </label>
+                    <input
+                      type="text"
+                      value={regAddress}
+                      onChange={(e) => setRegAddress(e.target.value)}
+                      placeholder="خیابان، کوچه، پلاک، واحد"
+                      className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                      کد پستی (اختیاری)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={10}
+                      dir="ltr"
+                      value={regPostalCode}
+                      onChange={(e) => setRegPostalCode(e.target.value)}
+                      placeholder="1417912345"
+                      className="ds-input w-full !bg-[#FAF9F6] px-3 py-2.5 text-xs font-mono-num text-left"
+                    />
+                  </div>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                  disabled={isSendingOtp}
+                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
                 >
-                  دریافت کد تایید موبایل و تکمیل ثبت‌نام
+                  {isSendingOtp
+                    ? 'در حال ارسال پیامک کد تایید...'
+                    : 'دریافت کد تایید موبایل و تکمیل ثبت‌نام'}
                 </button>
               </form>
             )}
@@ -1434,8 +1731,11 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setStep('register_form')}
-                      className="text-[11px] font-bold text-[#0D9488] hover:underline"
+                      onClick={() => {
+                        setStep('register_form');
+                        setErrorMsg(null);
+                      }}
+                      className="text-[11px] font-bold text-[#0D9488] hover:underline cursor-pointer"
                     >
                       ویرایش اطلاعات
                     </button>
@@ -1454,6 +1754,7 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     inputMode="numeric"
                     maxLength={5}
                     dir="ltr"
+                    autoComplete="one-time-code"
                     value={otpInput}
                     onChange={(e) => {
                       setOtpInput(e.target.value);
@@ -1463,18 +1764,19 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
                     className="ds-input w-full !bg-[#FAF9F6] py-3 text-center text-lg font-mono-num font-black tracking-[0.4em] text-[#141229]"
                   />
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                    {countdown > 0 ? (
+                    {resendCooldown > 0 ? (
                       <span className="text-slate-400 font-medium">
-                        امکان ارسال مجدد کد پس از پایان زمان
+                        ارسال مجدد تا {toPersianDigits(resendCooldown)} ثانیه دیگر
                       </span>
                     ) : (
                       <button
                         type="button"
-                        onClick={handleStartRegistration}
+                        onClick={() => handleStartRegistration()}
                         disabled={isSendingOtp}
-                        className="text-[#0D9488] font-bold hover:underline cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 text-[#0D9488] font-bold hover:underline cursor-pointer disabled:opacity-50"
                       >
-                        {isSendingOtp ? 'در حال ارسال...' : 'ارسال مجدد پیامک کد تایید'}
+                        <RefreshCw className={`w-3 h-3 ${isSendingOtp ? 'animate-spin' : ''}`} />
+                        <span>{isSendingOtp ? 'در حال ارسال...' : 'ارسال مجدد پیامک کد تایید'}</span>
                       </button>
                     )}
                     <span className="font-mono-num font-bold text-[#0D9488]">
@@ -1486,9 +1788,12 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
+                  disabled={isSubmitting}
+                  className="w-full h-11.5 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer"
                 >
-                  تایید شماره موبایل و ایجاد حساب کاربری
+                  {isSubmitting
+                    ? 'در حال ایجاد حساب کاربری...'
+                    : 'تایید شماره موبایل و ایجاد حساب کاربری'}
                 </button>
               </form>
             )}
@@ -1537,11 +1842,11 @@ export const CustomerAuthView: React.FC<CustomerAuthViewProps> = ({
           <div className="grid grid-cols-2 gap-2.5 text-[11px] text-slate-600">
             <div className="flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
-              <span>رمزنگاری امن گذرواژه (Salted Hash)</span>
+              <span>رمزنگاری امن سمت سرور (Argon2)</span>
             </div>
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#6D28D9] shrink-0" />
-              <span>حساب کاربری و سفارش‌های تفکیک‌شده</span>
+              <span>کد پیامکی یک‌بارمصرف و رمزنگاری‌شده</span>
             </div>
           </div>
         </div>

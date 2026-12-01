@@ -1,229 +1,387 @@
 <?php
 /**
- * Varvasayel (varvasayel.ir) — Unified SMS Service Dispatcher v5.2
- * Supports: Kavenegar (Lookup Pattern), Melipayamak (Shared Service), and SMS.ir (Fast Send)
+ * Varvasayel (varvasayel.ir) — Production SMS Service Dispatcher v5.4 (SMS.ir Fast Send Ready)
+ * Pre-configured for Varvasayel's 3 approved SMS.ir Verify templates:
+ *   - OTP (ورود وروسایل):            368274
+ *   - Order Confirmation (ثبت سفارش): 169959
+ *   - Shipping Tracking (ارسال مرسوله): 316905
+ * Also supports Kavenegar and Melipayamak if configured in api/config.php.
+ *
+ * Security & Reliability Guarantees:
+ * - Fail-closed on OTP delivery: never claims success if SMS is disabled or API key is missing.
+ * - Normalizes Persian/Arabic digits and +98/0098/98/9 prefixes strictly to 09xxxxxxxxx.
+ * - Case-resilient SMS.ir parameter delivery with automatic single-param retry on status 114/115/116/117.
+ * - Never leaks API keys or raw credentials in returned error payloads.
  */
 declare(strict_types=1);
 
 class VarvasayelSmsService
 {
+    public const DEFAULT_SMSIR_OTP_TEMPLATE_ID      = 368274; // ورود وروسایل (OTP)
+    public const DEFAULT_SMSIR_ORDER_TEMPLATE_ID    = 169959; // ثبت سفارش وروسایل (وضعیت سفارش)
+    public const DEFAULT_SMSIR_SHIPPING_TEMPLATE_ID = 316905; // ارسال مرسوله وروسایل (اطلاع‌رسانی)
+
     private array $config;
 
     public function __construct(array $appConfig)
     {
-        $this->config = $appConfig["sms"] ?? [];
+        $this->config = is_array($appConfig['sms'] ?? null) ? $appConfig['sms'] : [];
     }
 
     public function isEnabled(): bool
     {
-        return !empty($this->config["enabled"]) && !empty($this->config["api_key"]);
+        // Respect explicit false (fail-closed), while allowing older configs that set api_key without an 'enabled' flag
+        if (array_key_exists('enabled', $this->config) && !$this->config['enabled']) {
+            return false;
+        }
+        $apiKey = trim((string)($this->config['api_key'] ?? ''));
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+
+        if ($provider === 'melipayamak') {
+            return trim((string)($this->config['username'] ?? '')) !== ''
+                && (trim((string)($this->config['password'] ?? '')) !== '' || $apiKey !== '');
+        }
+        return $apiKey !== '';
+    }
+
+    public function getStatusSummary(): array
+    {
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        return [
+            'enabled'            => $this->isEnabled(),
+            'provider'           => $provider ?: 'smsir',
+            'hasApiKey'          => trim((string)($this->config['api_key'] ?? '')) !== '',
+            'otpTemplateId'      => $this->resolveOtpTemplateId(),
+            'orderTemplateId'    => $this->resolveOrderTemplateId(),
+            'shippingTemplateId' => $this->resolveShippingTemplateId(),
+            'otpParamName'       => $this->resolveOtpParamName(),
+        ];
+    }
+
+    private function resolveOtpTemplateId(): int
+    {
+        $id = (int)($this->config['template_id'] ?? $this->config['otp_template_id'] ?? 0);
+        return $id > 0 ? $id : self::DEFAULT_SMSIR_OTP_TEMPLATE_ID;
+    }
+
+    private function resolveOrderTemplateId(): int
+    {
+        $id = (int)($this->config['order_template_id'] ?? 0);
+        return $id > 0 ? $id : self::DEFAULT_SMSIR_ORDER_TEMPLATE_ID;
+    }
+
+    private function resolveShippingTemplateId(): int
+    {
+        $id = (int)($this->config['shipping_template_id'] ?? 0);
+        return $id > 0 ? $id : self::DEFAULT_SMSIR_SHIPPING_TEMPLATE_ID;
+    }
+
+    private function resolveOtpParamName(): string
+    {
+        $name = trim((string)($this->config['otp_param_name'] ?? 'CODE'));
+        return $name !== '' ? $name : 'CODE';
+    }
+
+    public static function normalizeIranMobile(string $raw): string
+    {
+        $persian = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+        $arabic  = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+        $english = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+        $converted = str_replace($arabic, $english, str_replace($persian, $english, $raw));
+        $digits = preg_replace('/[^0-9]/', '', $converted) ?? '';
+
+        if (substr($digits, 0, 4) === '0098' && strlen($digits) === 14) {
+            $digits = '0' . substr($digits, 4);
+        } elseif (substr($digits, 0, 2) === '98' && strlen($digits) === 12) {
+            $digits = '0' . substr($digits, 2);
+        } elseif (substr($digits, 0, 1) === '9' && strlen($digits) === 10) {
+            $digits = '0' . $digits;
+        }
+        return $digits;
     }
 
     /**
-     * Sends an OTP Verification Code via Pattern Service (Bypasses Telecom Blacklist)
+     * Sends a 5-digit OTP Verification Code via SMS.ir template 368274 (ورود وروسایل).
+     * Fail-closed: returns ok=false if SMS service is disabled or unconfigured so UI never displays false success.
      */
     public function sendOtp(string $receptorMobile, string $token): array
     {
-        $receptor = preg_replace("/[^0-9]/", "", $receptorMobile);
-        if (substr($receptor, 0, 4) === "0098" && strlen($receptor) === 14) {
-            $receptor = "0" . substr($receptor, 4);
-        } elseif (substr($receptor, 0, 2) === "98" && strlen($receptor) === 12) {
-            $receptor = "0" . substr($receptor, 2);
+        $receptor = self::normalizeIranMobile($receptorMobile);
+        if (!preg_match('/^09\d{9}$/', $receptor)) {
+            return [
+                'ok'    => false,
+                'code'  => 'INVALID_MOBILE',
+                'error' => 'شماره موبایل گیرنده نامعتبر است (باید ۱۱ رقم و با ۰۹ شروع شود).',
+            ];
         }
 
         if (!$this->isEnabled()) {
             return [
-                "ok"      => true,
-                "mode"    => "simulated",
-                "message" => "ارسال پیامک شبیه‌سازی شد (سرویس پیامک در config.php فعال نشده است).",
-                "code"    => $token,
+                'ok'    => false,
+                'mode'  => 'disabled',
+                'code'  => 'SMS_SERVICE_DISABLED',
+                'error' => 'سرویس ارسال پیامک روی سرور فعال نیست. لطفاً کلید API سامانه SMS.ir را در فایل api/config.php سرور تنظیم و فعال نمایید.',
             ];
         }
 
-        $provider = strtolower((string)($this->config["provider"] ?? "smsir"));
-        $apiKey = (string)($this->config["api_key"] ?? "");
-        $template = (string)($this->config["otp_template"] ?? "varvasayel-verify");
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        $apiKey   = trim((string)($this->config['api_key'] ?? ''));
+        $template = trim((string)($this->config['otp_template'] ?? 'varvasayel-verify'));
 
-        if ($provider === "kavenegar") {
-            $url = "https://api.kavenegar.com/v1/" . rawurlencode($apiKey) . "/verify/lookup.json";
+        if ($provider === 'kavenegar') {
+            $url = 'https://api.kavenegar.com/v1/' . rawurlencode($apiKey) . '/verify/lookup.json';
             $params = [
-                "receptor" => $receptor,
-                "token"    => $token,
-                "template" => $template,
+                'receptor' => $receptor,
+                'token'    => $token,
+                'template' => $template,
             ];
-            return $this->postHttp($url, $params);
-        }
-
-        if ($provider === "smsir" || $provider === "sms.ir") {
-            $url = "https://api.sms.ir/v1/send/verify";
-            $templateId = (int)($this->config["template_id"] ?? $this->config["otp_template_id"] ?? 100000);
-            $paramName = (string)($this->config["otp_param_name"] ?? "Code");
-
-            // Build parameters supporting both primary name and uppercase fallback
-            $parameters = [
-                ["name" => $paramName, "value" => (string)$token]
-            ];
-            if (strtoupper($paramName) !== $paramName) {
-                $parameters[] = ["name" => strtoupper($paramName), "value" => (string)$token];
+            $res = $this->postHttp($url, $params);
+            $kvStatus = (int)($res['json']['return']['status'] ?? 0);
+            if ($res['ok'] && $kvStatus === 200) {
+                return ['ok' => true, 'provider' => 'kavenegar', 'status' => $res['status']];
             }
-
-            $payload = [
-                "mobile"     => $receptor,
-                "templateId" => $templateId,
-                "parameters" => $parameters,
+            return [
+                'ok'       => false,
+                'provider' => 'kavenegar',
+                'status'   => $res['status'],
+                'error'    => 'ارسال پیامک از طریق کاوه‌نگار ناموفق بود. لطفاً اعتبار پنل و نام قالب را بررسی نمایید.',
             ];
-            return $this->postJson($url, $payload, [
-                "x-api-key: " . $apiKey,
-                "Content-Type: application/json",
-                "Accept: application/json"
-            ]);
         }
 
-        if ($provider === "melipayamak") {
-            $url = "https://rest.payamak-panel.com/api/SendSMS/BaseServiceNumber";
+        if ($provider === 'smsir' || $provider === 'sms.ir') {
+            $templateId = $this->resolveOtpTemplateId();
+            $primaryName = $this->resolveOtpParamName();
+            $altName = ($primaryName === 'CODE') ? 'Code' : 'CODE';
+            $tokenStr = (string)$token;
+
+            // Primary attempt includes both configured case and alternate case (proven compatible with SMS.ir Fast Send),
+            // followed by clean single-parameter fallbacks if SMS.ir rejects extra parameters.
+            $attempts = [
+                [
+                    ['name' => $primaryName, 'value' => $tokenStr],
+                    ['name' => $altName, 'value' => $tokenStr],
+                ],
+                [
+                    ['name' => $primaryName, 'value' => $tokenStr],
+                ],
+                [
+                    ['name' => $altName, 'value' => $tokenStr],
+                ],
+            ];
+
+            return $this->sendSmsIrVerify($apiKey, $receptor, $templateId, $attempts);
+        }
+
+        if ($provider === 'melipayamak') {
+            $bodyId = (int)($this->config['body_id'] ?? $this->config['template_id'] ?? 0);
+            if ($bodyId <= 0) {
+                return [
+                    'ok'    => false,
+                    'code'  => 'MISSING_BODY_ID',
+                    'error' => 'کد متن خدماتی (body_id) ملی‌پیامک در api/config.php تنظیم نشده است.',
+                ];
+            }
+            $url = 'https://rest.payamak-panel.com/api/SendSMS/BaseServiceNumber';
             $params = [
-                "username" => (string)($this->config["username"] ?? ""),
-                "password" => (string)($this->config["password"] ?? $apiKey),
-                "text"     => [$token],
-                "to"       => $receptor,
-                "bodyId"   => (int)($this->config["body_id"] ?? 0),
+                'username' => trim((string)($this->config['username'] ?? '')),
+                'password' => trim((string)($this->config['password'] ?? $apiKey)),
+                'text'     => (string)$token,
+                'to'       => $receptor,
+                'bodyId'   => $bodyId,
             ];
-            return $this->postJson($url, $params);
+            $res = $this->postJson($url, $params);
+            $retStatus = (int)($res['json']['RetStatus'] ?? 0);
+            if ($res['ok'] && $retStatus === 1) {
+                return ['ok' => true, 'provider' => 'melipayamak', 'status' => $res['status']];
+            }
+            return [
+                'ok'       => false,
+                'provider' => 'melipayamak',
+                'status'   => $res['status'],
+                'error'    => 'ارسال پیامک از طریق ملی‌پیامک ناموفق بود. لطفاً تنظیمات پنل را بررسی نمایید.',
+            ];
         }
 
-        return ["ok" => false, "error" => "Unsupported SMS provider: " . $provider];
+        return ['ok' => false, 'error' => 'سرویس‌دهنده پیامکی پشتیبانی‌نشده: ' . $provider];
     }
 
     /**
-     * Sends an Order Success Notification to the Customer
+     * Sends an Order Success Notification via SMS.ir template 169959 (ثبت سفارش وروسایل).
      */
     public function sendOrderConfirmation(string $receptorMobile, string $orderCode, int $totalToman): array
     {
-        $receptor = preg_replace("/[^0-9]/", "", $receptorMobile);
-        if (substr($receptor, 0, 4) === "0098" && strlen($receptor) === 14) {
-            $receptor = "0" . substr($receptor, 4);
-        } elseif (substr($receptor, 0, 2) === "98" && strlen($receptor) === 12) {
-            $receptor = "0" . substr($receptor, 2);
+        $receptor = self::normalizeIranMobile($receptorMobile);
+        if (!preg_match('/^09\d{9}$/', $receptor)) {
+            return ['ok' => false, 'code' => 'INVALID_MOBILE'];
         }
-
         if (!$this->isEnabled()) {
-            return ["ok" => true, "mode" => "simulated"];
+            return ['ok' => false, 'mode' => 'disabled'];
         }
 
-        $provider = strtolower((string)($this->config["provider"] ?? "smsir"));
-        $apiKey = (string)($this->config["api_key"] ?? "");
-        $template = (string)($this->config["order_template"] ?? "varvasayel-order");
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        $apiKey   = trim((string)($this->config['api_key'] ?? ''));
+        $template = trim((string)($this->config['order_template'] ?? 'varvasayel-order'));
 
-        if ($provider === "smsir" || $provider === "sms.ir") {
-            $url = "https://api.sms.ir/v1/send/verify";
-            $templateId = (int)($this->config["order_template_id"] ?? 200000);
-            $payload = [
-                "mobile"     => $receptor,
-                "templateId" => $templateId,
-                "parameters" => [
-                    ["name" => "OrderCode", "value" => (string)$orderCode],
-                    ["name" => "ORDERCODE", "value" => (string)$orderCode],
-                    ["name" => "Total", "value" => (string)number_format($totalToman)],
-                    ["name" => "TOTAL", "value" => (string)number_format($totalToman)]
-                ]
+        if ($provider === 'smsir' || $provider === 'sms.ir') {
+            $templateId = $this->resolveOrderTemplateId();
+            $codeStr = (string)$orderCode;
+            $totalStr = (string)number_format($totalToman);
+
+            $attempts = [
+                [
+                    ['name' => 'OrderCode', 'value' => $codeStr],
+                    ['name' => 'ORDERCODE', 'value' => $codeStr],
+                    ['name' => 'Total', 'value' => $totalStr],
+                    ['name' => 'TOTAL', 'value' => $totalStr],
+                ],
+                [
+                    ['name' => 'ORDERCODE', 'value' => $codeStr],
+                    ['name' => 'TOTAL', 'value' => $totalStr],
+                ],
+                [
+                    ['name' => 'OrderCode', 'value' => $codeStr],
+                    ['name' => 'Total', 'value' => $totalStr],
+                ],
             ];
-            return $this->postJson($url, $payload, [
-                "x-api-key: " . $apiKey,
-                "Content-Type: application/json",
-                "Accept: application/json"
-            ]);
+
+            return $this->sendSmsIrVerify($apiKey, $receptor, $templateId, $attempts);
         }
 
-        if ($provider === "kavenegar") {
-            $url = "https://api.kavenegar.com/v1/" . rawurlencode($apiKey) . "/verify/lookup.json";
+        if ($provider === 'kavenegar') {
+            $url = 'https://api.kavenegar.com/v1/' . rawurlencode($apiKey) . '/verify/lookup.json';
             $params = [
-                "receptor" => $receptor,
-                "token"    => $orderCode,
-                "token2"   => (string)number_format($totalToman),
-                "template" => $template,
+                'receptor' => $receptor,
+                'token'    => $orderCode,
+                'token2'   => (string)number_format($totalToman),
+                'template' => $template,
             ];
             return $this->postHttp($url, $params);
         }
 
-        return ["ok" => true];
+        return ['ok' => false, 'error' => 'Unsupported provider'];
     }
 
     /**
-     * Sends a Shipping / Postal Tracking Notification to the Customer
+     * Sends a Shipping / Postal Tracking Notification via SMS.ir template 316905 (ارسال مرسوله وروسایل).
      */
     public function sendShippingNotification(string $receptorMobile, string $orderCode, string $postalTrackingCode): array
     {
-        $receptor = preg_replace("/[^0-9]/", "", $receptorMobile);
-        if (substr($receptor, 0, 4) === "0098" && strlen($receptor) === 14) {
-            $receptor = "0" . substr($receptor, 4);
-        } elseif (substr($receptor, 0, 2) === "98" && strlen($receptor) === 12) {
-            $receptor = "0" . substr($receptor, 2);
+        $receptor = self::normalizeIranMobile($receptorMobile);
+        if (!preg_match('/^09\d{9}$/', $receptor)) {
+            return ['ok' => false, 'code' => 'INVALID_MOBILE'];
         }
-
         if (!$this->isEnabled()) {
-            return ["ok" => true, "mode" => "simulated"];
+            return ['ok' => false, 'mode' => 'disabled'];
         }
 
-        $provider = strtolower((string)($this->config["provider"] ?? "smsir"));
-        $apiKey = (string)($this->config["api_key"] ?? "");
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        $apiKey   = trim((string)($this->config['api_key'] ?? ''));
 
-        if ($provider === "smsir" || $provider === "sms.ir") {
-            $templateId = (int)($this->config["shipping_template_id"] ?? 0);
-            if ($templateId <= 0) {
-                return ["ok" => false, "error" => "شناسه قالب ارسال پستی در config.php تنظیم نشده است."];
-            }
-            $url = "https://api.sms.ir/v1/send/verify";
-            $payload = [
-                "mobile"     => $receptor,
-                "templateId" => $templateId,
-                "parameters" => [
-                    ["name" => "PostalCode", "value" => (string)$postalTrackingCode],
-                    ["name" => "POSTALCODE", "value" => (string)$postalTrackingCode],
-                    ["name" => "OrderCode", "value" => (string)$orderCode],
-                    ["name" => "ORDERCODE", "value" => (string)$orderCode]
-                ]
+        if ($provider === 'smsir' || $provider === 'sms.ir') {
+            $templateId = $this->resolveShippingTemplateId();
+            $postalStr = (string)$postalTrackingCode;
+            $codeStr = (string)$orderCode;
+
+            $attempts = [
+                [
+                    ['name' => 'PostalCode', 'value' => $postalStr],
+                    ['name' => 'POSTALCODE', 'value' => $postalStr],
+                    ['name' => 'OrderCode', 'value' => $codeStr],
+                    ['name' => 'ORDERCODE', 'value' => $codeStr],
+                ],
+                [
+                    ['name' => 'POSTALCODE', 'value' => $postalStr],
+                    ['name' => 'ORDERCODE', 'value' => $codeStr],
+                ],
+                [
+                    ['name' => 'PostalCode', 'value' => $postalStr],
+                    ['name' => 'OrderCode', 'value' => $codeStr],
+                ],
             ];
-            return $this->postJson($url, $payload, [
-                "x-api-key: " . $apiKey,
-                "Content-Type: application/json",
-                "Accept: application/json"
-            ]);
+
+            return $this->sendSmsIrVerify($apiKey, $receptor, $templateId, $attempts);
         }
 
-        return ["ok" => true];
+        return ['ok' => false, 'error' => 'Unsupported provider'];
+    }
+
+    /**
+     * Shared SMS.ir v1/send/verify dispatcher with automatic fallback across parameter casing attempts.
+     */
+    private function sendSmsIrVerify(string $apiKey, string $receptor, int $templateId, array $parameterAttempts): array
+    {
+        $url = 'https://api.sms.ir/v1/send/verify';
+        $headers = [
+            'x-api-key: ' . $apiKey,
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ];
+
+        $lastRes = ['ok' => false, 'status' => 0, 'json' => null];
+
+        foreach ($parameterAttempts as $index => $parameters) {
+            $payload = [
+                'mobile'     => $receptor,
+                'templateId' => $templateId,
+                'parameters' => $parameters,
+            ];
+            $res = $this->postJson($url, $payload, $headers);
+            $lastRes = $res;
+
+            if ($res['ok']) {
+                return [
+                    'ok'         => true,
+                    'provider'   => 'smsir',
+                    'templateId' => $templateId,
+                    'status'     => $res['status'],
+                    'messageId'  => $res['json']['data']['messageId'] ?? null,
+                ];
+            }
+
+            $smsStatus = (int)($res['json']['status'] ?? 0);
+            // Retry with next parameter shape ONLY on parameter/validation rejections (400 or SMS.ir 114/115/116/117)
+            $isParamError = ($res['status'] === 400 || in_array($smsStatus, [114, 115, 116, 117], true));
+            if (!$isParamError || $index === count($parameterAttempts) - 1) {
+                break;
+            }
+        }
+
+        $smsStatus = (int)($lastRes['json']['status'] ?? 0);
+        $friendlyError = 'خطا در ارسال پیامک از طریق SMS.ir. لطفاً لحظاتی بعد مجدداً تلاش کنید.';
+        if ($smsStatus === 10 || $smsStatus === 11 || $lastRes['status'] === 401) {
+            $friendlyError = 'کلید API سامانه پیامکی (SMS.ir) نامعتبر یا غیرفعال است.';
+        } elseif ($smsStatus === 14 || $smsStatus === 15) {
+            $friendlyError = 'اعتبار پنل پیامکی فروشگاه به پایان رسیده است.';
+        } elseif ($smsStatus === 113) {
+            $friendlyError = "قالب پیامک شماره {$templateId} در پنل SMS.ir یافت نشد یا هنوز تایید نشده است.";
+        } elseif (in_array($smsStatus, [114, 115, 116, 117], true)) {
+            $friendlyError = "پارامترهای ارسالی با قالب شماره {$templateId} در پنل SMS.ir تطابق ندارد.";
+        } elseif ($smsStatus === 118 || $smsStatus === 119) {
+            $friendlyError = 'خط خدماتی یا پلن ارسال سریع پنل SMS.ir نیاز به فعال‌سازی دارد.';
+        }
+
+        return [
+            'ok'         => false,
+            'provider'   => 'smsir',
+            'templateId' => $templateId,
+            'status'     => $lastRes['status'],
+            'smsStatus'  => $smsStatus,
+            'error'      => $friendlyError,
+        ];
     }
 
     private function postHttp(string $url, array $params): array
     {
+        if (!function_exists('curl_init')) {
+            return ['ok' => false, 'status' => 0, 'error' => 'افزونه cURL روی سرور PHP فعال نیست.'];
+        }
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST           => true,
             CURLOPT_POSTFIELDS     => http_build_query($params),
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 8,
-            CURLOPT_SSL_VERIFYPEER => true,
-        ]);
-        $resp = curl_exec($ch);
-        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        $json = is_string($resp) ? json_decode($resp, true) : null;
-        return [
-            "ok"     => ($status >= 200 && $status < 300),
-            "status" => $status,
-            "json"   => $json,
-        ];
-    }
-
-    private function postJson(string $url, array $payload, array $headers = ["Content-Type: application/json"]): array
-    {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_UNICODE),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER     => $headers,
             CURLOPT_TIMEOUT        => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_SSL_VERIFYPEER => true,
         ]);
         $resp = curl_exec($ch);
@@ -232,14 +390,42 @@ class VarvasayelSmsService
         curl_close($ch);
 
         $json = is_string($resp) ? json_decode($resp, true) : null;
-        $isOk = ($status >= 200 && $status < 300 && (!is_array($json) || ($json["status"] ?? 1) === 1));
+        return [
+            'ok'        => ($status >= 200 && $status < 300),
+            'status'    => $status,
+            'json'      => $json,
+            'curlError' => $curlErr ?: null,
+        ];
+    }
+
+    private function postJson(string $url, array $payload, array $headers = ['Content-Type: application/json']): array
+    {
+        if (!function_exists('curl_init')) {
+            return ['ok' => false, 'status' => 0, 'error' => 'افزونه cURL روی سرور PHP فعال نیست.'];
+        }
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_UNICODE),
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_TIMEOUT        => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_SSL_VERIFYPEER => true,
+        ]);
+        $resp = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+
+        $json = is_string($resp) ? json_decode($resp, true) : null;
+        $isOk = ($status >= 200 && $status < 300 && (!is_array($json) || !isset($json['status']) || (int)$json['status'] === 1));
 
         return [
-            "ok"        => $isOk,
-            "status"    => $status,
-            "json"      => $json,
-            "raw"       => is_string($resp) ? substr($resp, 0, 500) : null,
-            "curlError" => $curlErr ?: null,
+            'ok'        => $isOk,
+            'status'    => $status,
+            'json'      => $json,
+            'curlError' => $curlErr ?: null,
         ];
     }
 }

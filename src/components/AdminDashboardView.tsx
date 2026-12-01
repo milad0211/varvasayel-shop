@@ -76,7 +76,6 @@ import { SafeImage } from './SafeImage';
 import {
   CategoryId,
   CategoryMeta,
-  ChequeVerificationStatus,
   Coupon,
   ModerationStatus,
   Order,

@@ -174,7 +174,7 @@ export async function ensureRelationalDatabaseSeeded(): Promise<void> {
             shippingCost: ord.shippingCost,
             total: ord.total,
             couponCode: ord.couponCode ?? null,
-            paymentMethod: ord.paymentMethod === 'snapppay' ? 'online' : ord.paymentMethod,
+            paymentMethod: ord.paymentMethod === 'cod' ? 'cod' : 'online',
             paymentStatus: 'paid',
             paymentGateway: 'zarinpal',
             paymentAuthority: authority,
