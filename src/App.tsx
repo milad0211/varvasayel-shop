@@ -349,6 +349,9 @@ export default function App() {
   const [shopSubcategory, setShopSubcategory] = useState<string>(
     initialRoute.shopSubcategory ?? ''
   );
+  const [shopSearchQuery, setShopSearchQuery] = useState<string>(
+    initialRoute.searchQuery ?? ''
+  );
   const [activeStaticPage, setActiveStaticPage] = useState<StaticPageId>(
     initialRoute.activeStaticPage ?? 'about'
   );
@@ -395,6 +398,7 @@ export default function App() {
         selectedBlogPostId,
         shopCategory,
         shopSubcategory,
+        searchQuery: shopSearchQuery,
         activeStaticPage,
         trackingCodeFocus,
         isCustomerLoggedIn,
@@ -405,13 +409,14 @@ export default function App() {
     );
 
     try {
-      const currentDecoded = decodeURIComponent(window.location.pathname);
+      const currentFull = `${decodeURIComponent(window.location.pathname)}${window.location.search}`;
       const nextDecoded = decodeURIComponent(nextPath);
-      if (currentDecoded !== nextDecoded) {
+      if (currentFull !== nextDecoded) {
         window.history.pushState({ path: nextPath }, '', nextPath);
       }
     } catch {
-      if (window.location.pathname !== nextPath) {
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== nextPath) {
         try {
           window.history.pushState({ path: nextPath }, '', nextPath);
         } catch {
@@ -444,6 +449,7 @@ export default function App() {
     selectedBlogPostId,
     shopCategory,
     shopSubcategory,
+    shopSearchQuery,
     activeStaticPage,
     trackingCodeFocus,
     isCustomerLoggedIn,
@@ -472,6 +478,9 @@ export default function App() {
       if (parsed.shopCategory) setShopCategory(parsed.shopCategory);
       if (parsed.shopSubcategory !== undefined) {
         setShopSubcategory(parsed.shopSubcategory);
+      }
+      if (parsed.searchQuery !== undefined) {
+        setShopSearchQuery(parsed.searchQuery);
       }
       if (parsed.activeStaticPage) setActiveStaticPage(parsed.activeStaticPage);
       if (parsed.trackingCodeFocus) setTrackingCodeFocus(parsed.trackingCodeFocus);
@@ -914,6 +923,15 @@ export default function App() {
   const handleBrowseCategory = (cat: CategoryId, subcategory = '') => {
     setShopCategory(cat);
     setShopSubcategory(subcategory);
+    setShopSearchQuery('');
+    setActiveView('shop');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSearchFromNavbar = (query: string) => {
+    setShopCategory('all');
+    setShopSubcategory('');
+    setShopSearchQuery(query.trim());
     setActiveView('shop');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1146,6 +1164,7 @@ export default function App() {
           onNavigate={handleNavigate}
           onSelectCategory={handleBrowseCategory}
           onSelectProduct={handleOpenProduct}
+          onSearchSubmit={handleSearchFromNavbar}
           onOpenPage={handleOpenPage}
           onOpenCart={() => setCartOpen(true)}
           onCustomerLogout={handleCustomerLogout}
@@ -1192,6 +1211,7 @@ export default function App() {
                   categories={categories}
                   initialCategory={shopCategory}
                   initialSubcategory={shopSubcategory}
+                  initialSearchQuery={shopSearchQuery}
                   wishlistIds={wishlistIds}
                   compareIds={compareIds}
                   onSelectProduct={handleOpenProduct}
@@ -1202,6 +1222,7 @@ export default function App() {
                     setShopCategory(cat);
                     setShopSubcategory(sub);
                   }}
+                  onSearchQueryChange={setShopSearchQuery}
                   onBackHome={() => handleNavigate('store')}
                 />
               )}

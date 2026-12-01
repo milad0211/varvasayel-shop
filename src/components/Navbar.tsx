@@ -25,6 +25,11 @@ import {
   ThemeConfig,
 } from '../types';
 import { formatToman, toPersianDigits } from '../utils/format';
+import {
+  getCategoryHref,
+  getProductHref,
+  shouldHandleSpaClick,
+} from '../utils/urlRouter';
 import { SafeImage } from './SafeImage';
 import { VarvasayelBrandLogo } from './VarvasayelBrandLogo';
 
@@ -41,6 +46,7 @@ interface NavbarProps {
   onNavigate: (view: AppView) => void;
   onSelectCategory: (cat: CategoryId, subcategory?: string) => void;
   onSelectProduct: (product: Product) => void;
+  onSearchSubmit?: (query: string) => void;
   onOpenPage?: (page: StaticPageId) => void;
   onOpenCart: () => void;
   onCustomerLogout?: () => void;
@@ -59,6 +65,7 @@ export function Navbar({
   onNavigate,
   onSelectCategory,
   onSelectProduct,
+  onSearchSubmit,
   onOpenCart,
   onCustomerLogout,
 }: NavbarProps) {
@@ -99,12 +106,17 @@ export function Navbar({
     setMegaMenuOpen(false);
     setMobileMenuOpen(false);
     setSearchFocused(false);
-    onSelectCategory('all');
+    const trimmed = headerSearch.trim();
+    if (onSearchSubmit) {
+      onSearchSubmit(trimmed);
+    } else {
+      onSelectCategory('all');
+    }
   };
 
   return (
     <div className="sticky top-0 z-40 w-full">
-      {/* Top Utility & Announcement Bar (Includes Quick Access to Admin & Customer Portals) */}
+      {/* Top Utility & Announcement Bar — Clean Announcement + Direct Support Phone */}
       <div className="bg-gradient-to-l from-[#1E1B4B] via-[#312E81] to-[#1E1B4B] text-white h-9.5 flex items-center">
         <div className="mx-auto max-w-6xl w-full px-4 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -120,24 +132,6 @@ export function Navbar({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {/* Customer Account / Login-Register Button */}
-            <button
-              type="button"
-              onClick={() => handleNavClick('account')}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
-                activeView === 'account'
-                  ? 'bg-[#34D399] text-[#064E3B]'
-                  : 'bg-white/15 hover:bg-white/25 text-white'
-              }`}
-            >
-              <User className="w-3 h-3 shrink-0" />
-              <span>
-                {isCustomerLoggedIn && customerName
-                  ? `حساب کاربری (${customerName})`
-                  : 'ورود | ثبت‌نام'}
-              </span>
-            </button>
-
             {isCustomerLoggedIn && onCustomerLogout && (
               <button
                 type="button"
@@ -150,18 +144,16 @@ export function Navbar({
               </button>
             )}
 
-            <div className="hidden xl:flex items-center gap-2.5 text-[11px]">
-              <span className="text-white/25">|</span>
-              <a
-                href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
-                className="inline-flex items-center gap-1 font-bold text-[#A7F3D0] hover:underline whitespace-nowrap"
-              >
-                <Headphones className="w-3.5 h-3.5 shrink-0" />
-                <span className="font-mono-num" dir="ltr">
-                  {toPersianDigits(config.supportPhone)}
-                </span>
-              </a>
-            </div>
+            <a
+              href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#A7F3D0] hover:underline whitespace-nowrap"
+            >
+              <Headphones className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline text-white/80 font-medium">پشتیبانی:</span>
+              <span className="font-mono-num" dir="ltr">
+                {toPersianDigits(config.supportPhone)}
+              </span>
+            </a>
           </div>
         </div>
       </div>
@@ -171,9 +163,14 @@ export function Navbar({
         <header className="mx-auto max-w-6xl w-full px-4 sm:px-6 py-2.5 relative box-border">
           <div className="flex items-center justify-between gap-2 lg:gap-3 w-full">
             {/* Zone 1 (Right): Brand Identity Lockup (Varvasayel Luxury Emblem) */}
-            <button
-              type="button"
-              onClick={() => handleNavClick('store')}
+            <a
+              href="/"
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  handleNavClick('store');
+                }
+              }}
               className="group flex items-center text-right shrink-0 cursor-pointer"
             >
               <VarvasayelBrandLogo
@@ -183,16 +180,21 @@ export function Navbar({
                 showSubtitle={true}
                 subtitleText="فروشگاه تخصصی خانه و دیجیتال"
               />
-            </button>
+            </a>
 
-            {/* Zone 2 (Center): Pill Navigation Dock — shrink-0 & overflow-hidden so items NEVER spill out */}
+            {/* Zone 2 (Center): Pill Navigation Dock — Crawlable Anchors + Zero Spill */}
             <nav
               className="hidden lg:flex items-center gap-1 rounded-2xl bg-[#FAF9F6] border border-[#E8E6F2] p-1 shrink-0 overflow-hidden"
               aria-label="ناوبری اصلی"
             >
-              <button
-                type="button"
-                onClick={() => handleNavClick('store')}
+              <a
+                href="/"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    handleNavClick('store');
+                  }
+                }}
                 className={`relative px-2.5 xl:px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
                   activeView === 'store'
                     ? 'text-[#141229]'
@@ -207,12 +209,13 @@ export function Navbar({
                   />
                 )}
                 <span className="relative z-10">صفحه اصلی</span>
-              </button>
+              </a>
 
               <button
                 type="button"
                 onClick={() => setMegaMenuOpen((prev) => !prev)}
-                className={`relative inline-flex items-center gap-1 px-2.5 xl:px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                aria-expanded={megaMenuOpen}
+                className={`relative inline-flex items-center gap-1 px-2.5 xl:px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   megaMenuOpen
                     ? 'bg-[#EDE9FE] text-[#5B21B6]'
                     : 'text-slate-600 hover:text-[#141229]'
@@ -226,9 +229,14 @@ export function Navbar({
                 />
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleNavClick('shop')}
+              <a
+                href="/shop/all"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    handleCategoryPick('all');
+                  }
+                }}
                 className={`relative px-2.5 xl:px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
                   activeView === 'shop' || activeView === 'product'
                     ? 'text-[#141229]'
@@ -243,11 +251,16 @@ export function Navbar({
                   />
                 )}
                 <span className="relative z-10">فروشگاه</span>
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={() => handleNavClick('blog')}
+              <a
+                href="/blog"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    handleNavClick('blog');
+                  }
+                }}
                 className={`relative inline-flex items-center gap-1 px-2.5 xl:px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
                   activeView === 'blog'
                     ? 'text-[#5B21B6]'
@@ -263,7 +276,7 @@ export function Navbar({
                 )}
                 <BookOpen className="w-3.5 h-3.5 relative z-10 text-[#6D28D9] shrink-0" />
                 <span className="relative z-10">مجله</span>
-              </button>
+              </a>
 
               {isCustomerLoggedIn && (
                 <button
@@ -325,13 +338,21 @@ export function Navbar({
                       {liveSearchResults.length > 0 ? (
                         <div className="space-y-1.5">
                           {liveSearchResults.map((item) => (
-                            <button
+                            <a
                               key={item.id}
-                              type="button"
-                              onMouseDown={() => {
-                                onSelectProduct(item);
-                                setHeaderSearch('');
-                                setSearchFocused(false);
+                              href={getProductHref(item)}
+                              onMouseDown={(e) => {
+                                if (shouldHandleSpaClick(e)) {
+                                  e.preventDefault();
+                                  onSelectProduct(item);
+                                  setHeaderSearch('');
+                                  setSearchFocused(false);
+                                }
+                              }}
+                              onClick={(e) => {
+                                if (shouldHandleSpaClick(e)) {
+                                  e.preventDefault();
+                                }
                               }}
                               className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-[#FAF9FF] text-right transition-colors"
                             >
@@ -351,7 +372,7 @@ export function Navbar({
                                   {formatToman(item.price)} تومان
                                 </p>
                               </div>
-                            </button>
+                            </a>
                           ))}
                         </div>
                       ) : (
@@ -455,25 +476,35 @@ export function Navbar({
                         key={cat.id}
                         className="rounded-2xl p-3.5 bg-[#FAF9F6] hover:bg-white border border-slate-100 hover:border-[#DDD6FE] transition-all space-y-2.5"
                       >
-                        <button
-                          type="button"
-                          onClick={() => handleCategoryPick(cat.id)}
-                          className={`w-full rounded-xl px-3 py-2 text-xs font-extrabold text-right ${
+                        <a
+                          href={getCategoryHref(cat.id)}
+                          onClick={(e) => {
+                            if (shouldHandleSpaClick(e)) {
+                              e.preventDefault();
+                              handleCategoryPick(cat.id);
+                            }
+                          }}
+                          className={`block w-full rounded-xl px-3 py-2 text-xs font-extrabold text-right ${
                             pastelTones[idx % pastelTones.length]
                           }`}
                         >
                           {cat.title}
-                        </button>
+                        </a>
                         <ul className="space-y-1.5 pr-1">
                           {cat.subcategories.map((sub) => (
                             <li key={sub}>
-                              <button
-                                type="button"
-                                onClick={() => handleCategoryPick(cat.id, sub)}
+                              <a
+                                href={getCategoryHref(cat.id, sub)}
+                                onClick={(e) => {
+                                  if (shouldHandleSpaClick(e)) {
+                                    e.preventDefault();
+                                    handleCategoryPick(cat.id, sub);
+                                  }
+                                }}
                                 className="text-xs text-slate-600 hover:text-[#6D28D9] text-right block transition-colors font-medium"
                               >
                                 {sub}
-                              </button>
+                              </a>
                             </li>
                           ))}
                         </ul>
@@ -488,14 +519,19 @@ export function Navbar({
                       {toPersianDigits(config.supportPhone)}
                     </strong>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCategoryPick('all')}
+                  <a
+                    href="/shop/all"
+                    onClick={(e) => {
+                      if (shouldHandleSpaClick(e)) {
+                        e.preventDefault();
+                        handleCategoryPick('all');
+                      }
+                    }}
                     className="inline-flex items-center gap-1 font-extrabold text-[#6D28D9] hover:underline"
                   >
                     <span>مشاهده تمامی کالاهای فروشگاه</span>
                     <ArrowLeft className="w-3.5 h-3.5" />
-                  </button>
+                  </a>
                 </div>
               </motion.div>
             )}
@@ -555,28 +591,43 @@ export function Navbar({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleNavClick('store')}
-                  className="w-full text-right px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold text-slate-900 hover:bg-[#FAF9F6]"
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      handleNavClick('store');
+                    }
+                  }}
+                  className="block w-full text-right px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold text-slate-900 hover:bg-[#FAF9F6]"
                 >
                   صفحه اصلی
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleNavClick('shop')}
-                  className="w-full text-right px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold text-slate-900 hover:bg-[#FAF9F6]"
+                </a>
+                <a
+                  href="/shop/all"
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      handleCategoryPick('all');
+                    }
+                  }}
+                  className="block w-full text-right px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold text-slate-900 hover:bg-[#FAF9F6]"
                 >
                   فروشگاه و دسته‌بندی کالاها
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleNavClick('blog')}
+                </a>
+                <a
+                  href="/blog"
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      handleNavClick('blog');
+                    }
+                  }}
                   className="w-full text-right px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold text-[#5B21B6] bg-[#F5F3FF] flex items-center justify-between"
                 >
                   <span>مجله تخصصی و راهنمای خرید</span>
                   <BookOpen className="w-4 h-4" />
-                </button>
+                </a>
                 {isCustomerLoggedIn && (
                   <button
                     type="button"

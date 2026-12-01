@@ -3,6 +3,11 @@ import React from 'react';
 import { CATEGORIES_META } from '../data/initialStoreData';
 import { CategoryId, StaticPageId, ThemeConfig } from '../types';
 import { toPersianDigits } from '../utils/format';
+import {
+  getCategoryHref,
+  getStaticPageHref,
+  shouldHandleSpaClick,
+} from '../utils/urlRouter';
 import { VarvasayelBrandLogo } from './VarvasayelBrandLogo';
 
 interface GlobalFooterProps {
@@ -13,7 +18,7 @@ interface GlobalFooterProps {
   onOpenPage: (page: StaticPageId) => void;
 }
 
-const OFFICIAL_ENAMAD_HTML = `<a referrerpolicy='origin' target='_blank' href='https://trustseal.enamad.ir/?id=8760812&Code=XC53BzsXnR1feGk1vVEhq5012RWyads1'><img referrerpolicy='origin' src='https://trustseal.enamad.ir/logo.aspx?id=8760812&Code=XC53BzsXnR1feGk1vVEhq5012RWyads1' alt='' style='cursor:pointer' code='XC53BzsXnR1feGk1vVEhq5012RWyads1'></a>`;
+const OFFICIAL_ENAMAD_HTML = `<a referrerpolicy='origin' target='_blank' href='https://trustseal.enamad.ir/?id=8760812&Code=XC53BzsXnR1feGk1vVEhq5012RWyads1'><img referrerpolicy='origin' src='https://trustseal.enamad.ir/logo.aspx?id=8760812&Code=XC53BzsXnR1feGk1vVEhq5012RWyads1' alt='نماد اعتماد الکترونیکی فروشگاه وروسایل' style='cursor:pointer' code='XC53BzsXnR1feGk1vVEhq5012RWyads1'></a>`;
 
 export const GlobalFooter: React.FC<GlobalFooterProps> = ({
   config,
@@ -23,7 +28,7 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
   onOpenPage,
 }) => {
   return (
-    <footer className="mt-12 bg-gradient-to-b from-[#FAF9F6] via-[#EDE9FE]/65 to-[#CCFBF1]/75 pt-12 pb-24 md:pb-10 overflow-hidden border-t border-[#DDD6FE]">
+    <footer className="mt-12 bg-gradient-to-b from-[#FAF9F6] via-[#EDE9FE]/65 to-[#CCFBF1]/75 pt-12 pb-24 md:pb-8 overflow-hidden border-t border-[#DDD6FE]">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 pb-10">
           {/* Brand Summary */}
@@ -39,14 +44,19 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
             <p className="text-xs leading-relaxed text-slate-600 max-w-xs">
               {config.tagline}. خرید مطمئن با ضمانت ۷ روزه بازگشت و تسویه امن درگاه رسمی شاپرک.
             </p>
-            <button
-              type="button"
-              onClick={() => onBrowseCategory('all')}
+            <a
+              href="/shop/all"
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onBrowseCategory('all');
+                }
+              }}
               className="ds-btn-dark-pill inline-flex items-center gap-2 px-5 py-2.5 text-xs cursor-pointer"
             >
               <span>مشاهده تخفیف‌های امروز</span>
               <ArrowLeft className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           {/* Categories */}
@@ -57,13 +67,18 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
             <ul className="space-y-2 text-xs text-slate-700">
               {CATEGORIES_META.map((cat) => (
                 <li key={cat.id}>
-                  <button
-                    type="button"
-                    onClick={() => onBrowseCategory(cat.id)}
+                  <a
+                    href={getCategoryHref(cat.id)}
+                    onClick={(e) => {
+                      if (shouldHandleSpaClick(e)) {
+                        e.preventDefault();
+                        onBrowseCategory(cat.id);
+                      }
+                    }}
                     className="hover:text-[#6D28D9] transition-colors font-medium cursor-pointer"
                   >
                     {cat.title}
-                  </button>
+                  </a>
                 </li>
               ))}
             </ul>
@@ -77,46 +92,80 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
                 <button
                   type="button"
                   onClick={onOpenTracking}
-                  className="hover:text-[#6D28D9] cursor-pointer"
+                  className="hover:text-[#6D28D9] cursor-pointer text-right"
                 >
                   حساب کاربری و سفارش‌ها
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenBlog()}
+                <a
+                  href="/blog"
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenBlog();
+                    }
+                  }}
                   className="hover:text-[#6D28D9] cursor-pointer"
                 >
                   مجله و راهنمای خرید
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenPage('faq')}
+                <a
+                  href={getStaticPageHref('faq')}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenPage('faq');
+                    }
+                  }}
                   className="hover:text-[#6D28D9] cursor-pointer"
                 >
                   سوالات متداول
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenPage('shipping')}
+                <a
+                  href={getStaticPageHref('shipping')}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenPage('shipping');
+                    }
+                  }}
                   className="hover:text-[#6D28D9] cursor-pointer"
                 >
                   روش‌های ارسال
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onOpenPage('returns')}
+                <a
+                  href={getStaticPageHref('returns')}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenPage('returns');
+                    }
+                  }}
                   className="hover:text-[#6D28D9] cursor-pointer"
                 >
                   شرایط بازگشت کالا
-                </button>
+                </a>
+              </li>
+              <li>
+                <a
+                  href={getStaticPageHref('privacy')}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenPage('privacy');
+                    }
+                  }}
+                  className="hover:text-[#6D28D9] cursor-pointer"
+                >
+                  قوانین و حریم خصوصی
+                </a>
               </li>
             </ul>
           </div>
@@ -126,12 +175,24 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
             <p className="text-xs font-extrabold text-[#1E1B4B] mb-3">
               ارتباط مستقیم و پشتیبانی
             </p>
-            <ul className="space-y-2 text-xs text-slate-700">
+            <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
               <li>{config.storeAddress}</li>
-              <li className="font-mono-num font-bold text-[#4338CA]">
-                پشتیبانی: {toPersianDigits(config.supportPhone)}
+              <li>
+                <a
+                  href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
+                  className="font-mono-num font-bold text-[#4338CA] hover:underline"
+                >
+                  پشتیبانی: {toPersianDigits(config.supportPhone)}
+                </a>
               </li>
-              <li className="font-latin">{config.supportEmail}</li>
+              <li>
+                <a
+                  href={`mailto:${config.supportEmail}`}
+                  className="font-latin hover:text-[#6D28D9] hover:underline"
+                >
+                  {config.supportEmail}
+                </a>
+              </li>
             </ul>
           </div>
 
@@ -194,36 +255,56 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
         </div>
 
         {/* Bottom Bar + Web Prime Agency Credit */}
-        <div className="flex flex-wrap items-center justify-between gap-4 py-4 border-t border-[#1E1B4B]/10 text-xs text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-5 border-t border-[#1E1B4B]/10 text-xs text-slate-700">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onBrowseCategory('all')}
-              className="rounded-full border border-[#1E1B4B]/20 bg-white/80 px-3.5 py-1 font-bold text-[#1E1B4B] cursor-pointer"
+            <a
+              href="/shop/all"
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onBrowseCategory('all');
+                }
+              }}
+              className="rounded-full border border-[#1E1B4B]/20 bg-white/80 px-3.5 py-1 font-bold text-[#1E1B4B] hover:border-[#6D28D9] hover:text-[#6D28D9] transition-colors cursor-pointer"
             >
               فروشگاه
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenBlog()}
+            </a>
+            <a
+              href="/blog"
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenBlog();
+                }
+              }}
               className="px-2.5 py-1 hover:text-[#6D28D9] font-semibold cursor-pointer"
             >
               مجله تخصصی
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPage('about')}
+            </a>
+            <a
+              href={getStaticPageHref('about')}
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenPage('about');
+                }
+              }}
               className="px-2.5 py-1 hover:text-[#6D28D9] cursor-pointer"
             >
               درباره ما
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPage('contact')}
+            </a>
+            <a
+              href={getStaticPageHref('contact')}
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenPage('contact');
+                }
+              }}
               className="px-2.5 py-1 hover:text-[#6D28D9] cursor-pointer"
             >
               تماس با ما
-            </button>
+            </a>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-slate-600">
@@ -234,24 +315,17 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
             <a
               href="https://webprime-landing.vercel.app"
               target="_blank"
-              rel="noopener noreferrer" site-credit="webprime"
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/90 hover:bg-[#1E1B4B] text-[#1E1B4B] hover:text-white border border-[#C4B5FD] px-3.5 py-1 font-extrabold transition-all shadow-2xs"
+              rel="noopener noreferrer"
+              data-site-credit="webprime"
+              className="group inline-flex items-center gap-1.5 rounded-full bg-white/90 hover:bg-[#1E1B4B] text-[#1E1B4B] hover:text-white border border-[#C4B5FD] px-3.5 py-1 font-extrabold transition-all shadow-2xs"
             >
               <span>طراحی و توسعه توسط</span>
-              <span className="font-latin font-black text-[#6D28D9] group-hover:text-white">
+              <span className="font-latin font-black text-[#6D28D9] group-hover:text-white transition-colors">
                 Web Prime
               </span>
               <ExternalLink className="w-3 h-3" />
             </a>
           </div>
-        </div>
-
-        {/* Giant Stylized Pastel Brand Display Typography in Footer Background */}
-        <div
-          aria-hidden="true"
-          className="mt-4 text-center font-latin font-black tracking-tighter text-4xl sm:text-7xl lg:text-8xl text-[#312E81]/10 select-none leading-none overflow-hidden"
-        >
-          VARVASAYEL
         </div>
       </div>
     </footer>

@@ -18,6 +18,11 @@ import {
   formatToman,
   toPersianDigits,
 } from '../utils/format';
+import {
+  getCategoryHref,
+  getProductHref,
+  shouldHandleSpaClick,
+} from '../utils/urlRouter';
 import { SafeImage } from './SafeImage';
 
 interface ShopCatalogViewProps {
@@ -26,6 +31,7 @@ interface ShopCatalogViewProps {
   categories?: CategoryMeta[];
   initialCategory: CategoryId;
   initialSubcategory?: string;
+  initialSearchQuery?: string;
   wishlistIds: string[];
   compareIds: string[];
   onSelectProduct: (product: Product) => void;
@@ -33,6 +39,7 @@ interface ShopCatalogViewProps {
   onToggleWishlist: (productId: string) => void;
   onToggleCompare: (productId: string) => void;
   onCategoryChange?: (category: CategoryId, subcategory: string) => void;
+  onSearchQueryChange?: (query: string) => void;
   onBackHome: () => void;
 }
 
@@ -44,6 +51,7 @@ export function ShopCatalogView({
   categories = CATEGORIES_META,
   initialCategory,
   initialSubcategory = '',
+  initialSearchQuery = '',
   wishlistIds,
   compareIds,
   onSelectProduct,
@@ -51,14 +59,20 @@ export function ShopCatalogView({
   onToggleWishlist,
   onToggleCompare,
   onCategoryChange,
+  onSearchQueryChange,
   onBackHome,
 }: ShopCatalogViewProps) {
+  const catalogMaxPrice = useMemo(() => {
+    const highest = products.reduce((max, p) => Math.max(max, p.price || 0), 0);
+    return Math.max(6500000, Math.ceil(highest / 100000) * 100000);
+  }, [products]);
+
   const [category, setCategory] = useState<CategoryId>(initialCategory);
   const [subcategory, setSubcategory] = useState<string>(initialSubcategory);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [onlyDiscounted, setOnlyDiscounted] = useState(false);
   const [onlyInStock, setOnlyInStock] = useState(false);
-  const [maxPrice, setMaxPrice] = useState<number>(6500000);
+  const [maxPrice, setMaxPrice] = useState<number>(catalogMaxPrice);
   const [sortBy, setSortBy] = useState<SortKey>('featured');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [columns, setColumns] = useState<3 | 4>(3);
@@ -67,6 +81,8 @@ export function ShopCatalogView({
   const [visibleCount, setVisibleCount] = useState<number>(24);
   const [prevInitCat, setPrevInitCat] = useState(initialCategory);
   const [prevInitSub, setPrevInitSub] = useState(initialSubcategory);
+  const [prevInitQuery, setPrevInitQuery] = useState(initialSearchQuery);
+  const [prevCatalogMax, setPrevCatalogMax] = useState(catalogMaxPrice);
 
   if (initialCategory !== prevInitCat || initialSubcategory !== prevInitSub) {
     setPrevInitCat(initialCategory);
@@ -74,6 +90,19 @@ export function ShopCatalogView({
     setCategory(initialCategory);
     setSubcategory(initialSubcategory);
     setVisibleCount(24);
+  }
+
+  if (initialSearchQuery !== prevInitQuery) {
+    setPrevInitQuery(initialSearchQuery);
+    setSearchQuery(initialSearchQuery);
+    setVisibleCount(24);
+  }
+
+  if (catalogMaxPrice !== prevCatalogMax) {
+    if (maxPrice >= prevCatalogMax) {
+      setMaxPrice(catalogMaxPrice);
+    }
+    setPrevCatalogMax(catalogMaxPrice);
   }
 
   const activeCategoryMeta = categories.find((c) => c.id === category);
@@ -115,9 +144,10 @@ export function ShopCatalogView({
     setSubcategory('');
     onCategoryChange?.('all', '');
     setSearchQuery('');
+    onSearchQueryChange?.('');
     setOnlyDiscounted(false);
     setOnlyInStock(false);
-    setMaxPrice(6500000);
+    setMaxPrice(catalogMaxPrice);
     setSortBy('featured');
   };
 
@@ -134,42 +164,48 @@ export function ShopCatalogView({
       <div>
         <h3 className="text-xs font-bold text-slate-900 mb-2.5">دسته‌بندی اصلی</h3>
         <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              setCategory('all');
-              setSubcategory('');
-              onCategoryChange?.('all', '');
+          <a
+            href="/shop/all"
+            onClick={(e) => {
+              if (shouldHandleSpaClick(e)) {
+                e.preventDefault();
+                setCategory('all');
+                setSubcategory('');
+                onCategoryChange?.('all', '');
+              }
             }}
-            className={`w-full text-right rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+            className={`block w-full text-right rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
               category === 'all'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-100'
+                ? 'bg-[#1E1B4B] text-white'
+                : 'text-slate-600 hover:bg-[#F5F3FF] hover:text-[#5B21B6]'
             }`}
           >
             همه دسته‌ها ({toPersianDigits(products.length)})
-          </button>
+          </a>
           {categories.map((cat) => {
             const count = products.filter((p) => p.category === cat.id).length;
             const active = category === cat.id;
             return (
-              <button
+              <a
                 key={cat.id}
-                type="button"
-                onClick={() => {
-                  setCategory(cat.id);
-                  setSubcategory('');
-                  onCategoryChange?.(cat.id, '');
+                href={getCategoryHref(cat.id)}
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    setCategory(cat.id);
+                    setSubcategory('');
+                    onCategoryChange?.(cat.id, '');
+                  }
                 }}
                 className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
+                    ? 'bg-[#1E1B4B] text-white'
+                    : 'text-slate-600 hover:bg-[#F5F3FF] hover:text-[#5B21B6]'
                 }`}
               >
                 <span>{cat.title}</span>
                 <span className="tabular-nums opacity-75">{toPersianDigits(count)}</span>
-              </button>
+              </a>
             );
           })}
         </div>
@@ -180,22 +216,25 @@ export function ShopCatalogView({
           <h3 className="text-xs font-bold text-slate-900 mb-2.5">زیردسته‌ها</h3>
           <div className="space-y-1">
             {activeCategoryMeta.subcategories.map((sub) => (
-              <button
+              <a
                 key={sub}
-                type="button"
-                onClick={() => {
-                  const nextSub = subcategory === sub ? '' : sub;
-                  setSubcategory(nextSub);
-                  onCategoryChange?.(category, nextSub);
+                href={getCategoryHref(category, subcategory === sub ? '' : sub)}
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    const nextSub = subcategory === sub ? '' : sub;
+                    setSubcategory(nextSub);
+                    onCategoryChange?.(category, nextSub);
+                  }
                 }}
-                className={`w-full text-right rounded-xl px-3 py-1.5 text-xs transition-colors ${
+                className={`block w-full text-right rounded-xl px-3 py-1.5 text-xs transition-colors ${
                   subcategory === sub
-                    ? 'bg-blue-50 text-blue-700 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-100'
+                    ? 'bg-[#EDE9FE] text-[#5B21B6] font-bold'
+                    : 'text-slate-600 hover:bg-[#F5F3FF] hover:text-[#5B21B6]'
                 }`}
               >
                 {sub}
-              </button>
+              </a>
             ))}
           </div>
         </div>
@@ -211,7 +250,7 @@ export function ShopCatalogView({
         <input
           type="range"
           min={300000}
-          max={6500000}
+          max={catalogMaxPrice}
           step={100000}
           value={maxPrice}
           onChange={(e) => setMaxPrice(Number(e.target.value))}
@@ -260,9 +299,18 @@ export function ShopCatalogView({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-6">
           <div>
             <nav className="flex items-center gap-2 text-xs text-slate-500 mb-2" aria-label="مسیر">
-              <button type="button" onClick={onBackHome} className="hover:text-slate-900 transition-colors">
+              <a
+                href="/"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onBackHome();
+                  }
+                }}
+                className="hover:text-[#6D28D9] transition-colors"
+              >
                 صفحه اصلی
-              </button>
+              </a>
               <span>/</span>
               <span className="text-slate-900 font-medium">
                 {getCategoryLabel(category, categories)}
@@ -270,7 +318,7 @@ export function ShopCatalogView({
               {subcategory && (
                 <>
                   <span>/</span>
-                  <span className="text-blue-600 font-medium">{subcategory}</span>
+                  <span className="text-[#6D28D9] font-semibold">{subcategory}</span>
                 </>
               )}
             </nav>
@@ -289,7 +337,10 @@ export function ShopCatalogView({
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  onSearchQueryChange?.(e.target.value);
+                }}
                 placeholder="جستجو در محصولات..."
                 className="ds-input w-52 sm:w-60 !bg-white pr-9 pl-3 py-2 text-xs"
               />
@@ -368,11 +419,11 @@ export function ShopCatalogView({
               <span className="tabular-nums">
                 نمایش {toPersianDigits(filtered.length)} محصول
               </span>
-              {(category !== 'all' || subcategory || onlyDiscounted || onlyInStock || searchQuery) && (
+              {(category !== 'all' || subcategory || onlyDiscounted || onlyInStock || searchQuery || maxPrice < catalogMaxPrice) && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="text-blue-600 hover:underline font-medium"
+                  className="text-[#6D28D9] hover:underline font-bold"
                 >
                   پاک کردن فیلترها
                 </button>
@@ -421,9 +472,14 @@ export function ShopCatalogView({
                       }`}
                     >
                       <div className={viewMode === 'list' ? 'w-full sm:w-52 shrink-0' : ''}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectProduct(product)}
+                        <a
+                          href={getProductHref(product)}
+                          onClick={(e) => {
+                            if (shouldHandleSpaClick(e)) {
+                              e.preventDefault();
+                              onSelectProduct(product);
+                            }
+                          }}
                           className="relative block w-full overflow-hidden rounded-xl bg-slate-100 aspect-[4/3]"
                         >
                           <SafeImage
@@ -442,7 +498,7 @@ export function ShopCatalogView({
                               <span>مشاهده صفحه محصول</span>
                             </span>
                           </div>
-                        </button>
+                        </a>
                       </div>
 
                       <div className="flex-1 flex flex-col justify-between w-full mt-3 sm:mt-0">
@@ -458,28 +514,35 @@ export function ShopCatalogView({
                             )}
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => onSelectProduct(product)}
-                            className="mt-1.5 text-right text-sm font-semibold text-slate-950 group-hover:text-blue-600 transition-colors line-clamp-2"
+                          <a
+                            href={getProductHref(product)}
+                            onClick={(e) => {
+                              if (shouldHandleSpaClick(e)) {
+                                e.preventDefault();
+                                onSelectProduct(product);
+                              }
+                            }}
+                            className="mt-1.5 block text-right text-sm font-semibold text-slate-950 group-hover:text-[#6D28D9] transition-colors line-clamp-2 min-h-[2.75rem] leading-snug"
                           >
                             {product.title}
-                          </button>
+                          </a>
                         </div>
 
                         <div className="mt-4 pt-3 border-t border-slate-100">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className={`text-base font-bold tabular-nums ${
-                              product.stock <= 0 ? 'text-slate-400 line-through' : 'text-slate-950'
-                            }`}>
-                              {formatToman(product.price)}{' '}
-                              <span className="text-xs font-normal text-slate-500">تومان</span>
-                            </span>
-                            {product.compareAtPrice && product.compareAtPrice > product.price && (
-                              <span className="text-xs text-slate-400 line-through tabular-nums">
-                                {formatToman(product.compareAtPrice)}
+                          <div className="min-h-[40px] flex flex-col justify-center">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className={`text-base font-bold tabular-nums ${
+                                product.stock <= 0 ? 'text-slate-400 line-through' : 'text-slate-950'
+                              }`}>
+                                {formatToman(product.price)}{' '}
+                                <span className="text-xs font-normal text-slate-500">تومان</span>
                               </span>
-                            )}
+                              {product.compareAtPrice && product.compareAtPrice > product.price && (
+                                <span className="text-xs text-slate-400 line-through tabular-nums">
+                                  {formatToman(product.compareAtPrice)}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <div className="mt-3 flex items-center gap-1.5">
@@ -529,7 +592,7 @@ export function ShopCatalogView({
                               aria-label="افزودن به مقایسه"
                               className={`p-2 rounded-xl border transition-colors ${
                                 isComp
-                                  ? 'border-blue-200 bg-blue-50 text-blue-600'
+                                  ? 'border-[#DDD6FE] bg-[#EDE9FE] text-[#6D28D9]'
                                   : 'border-slate-200 text-slate-500 hover:bg-slate-50'
                               }`}
                             >

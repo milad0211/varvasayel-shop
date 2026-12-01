@@ -1,8 +1,14 @@
 <?php
 /**
- * Varvasayel (varvasayel.ir) — Full Server-Side SEO, Canonical, OpenGraph & JSON-LD Layer v5.2
- * Covers: Home, Categories, Products (Product+Offer+Breadcrumb), Blog Posts (BlogPosting),
- *         Static Pages, 404 Handling (no Soft-404), and Admin/Account noindex protection.
+ * Varvasayel (varvasayel.ir) — Full Server-Side SEO, Crawlable HTML, Canonical, OpenGraph & JSON-LD Layer v5.5
+ * Covers:
+ *  - Homepage (WebSite + SearchAction + OnlineStore + ItemList + FAQPage + crawlable internal links)
+ *  - Categories (/shop, /shop/{cat}, /category/{cat} -> canonical /shop/{cat} + CollectionPage + ItemList + BreadcrumbList)
+ *  - Products (Product + Offer + priceValidUntil + OfferShippingDetails + MerchantReturnPolicy + BreadcrumbList)
+ *  - All 16+ Blog Posts (zero 404s for sitemap.xml + BlogPosting with datePublished/author/publisher)
+ *  - Static & FAQ Pages (FAQPage JSON-LD on /faq)
+ *  - Proper HTTP 404 on unknown routes (prevents Soft-404 in Google Search Console)
+ *  - Strict noindex, nofollow on private/transactional routes (/admin, /login, /register, /account, /cart, /checkout)
  */
 declare(strict_types=1);
 
@@ -40,12 +46,30 @@ if (strpos($cleanPath, '/admin') !== 0) {
 }
 
 $appConfig = loadVarvasayelAppConfig();
+$esc = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
+
+$buildProductSlug = static function (string $title): string {
+    $slug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', trim($title)) ?? trim($title);
+    $slug = preg_replace('/-+/u', '-', $slug) ?? $slug;
+    return trim($slug, '-');
+};
+
+$resolveAbsoluteImage = static function (string $rawImg) use ($baseUrl, $defaultLogo): string {
+    $raw = trim($rawImg);
+    if ($raw === '' || strpos($raw, 'visual:') === 0) {
+        return $defaultLogo;
+    }
+    if (strpos($raw, 'http://') === 0 || strpos($raw, 'https://') === 0) {
+        return $raw;
+    }
+    return $baseUrl . '/' . ltrim($raw, '/');
+};
 
 $meta = [
     'title'        => 'وروسایل | فروشگاه اینترنتی لوازم کاربردی خانه، دیجیتال، اکسسوری و خودرو',
     'description'  => 'فروشگاه اینترنتی وروسایل (Varvasayel)؛ خرید آنلاین لوازم کاربردی خانه و آشپزخانه، گجت دیجیتال، سلامت شخصی، پوشاک و لوازم خودرو با ضمانت اصالت، تسویه امن شاپرک و ارسال سریع.',
     'canonical'    => $baseUrl . ($cleanPath === '/' ? '/' : $cleanPath),
-    'robots'       => 'index, follow',
+    'robots'       => 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
     'og_type'      => 'website',
     'og_image'     => $defaultLogo,
     'extra_meta'   => '',
@@ -75,57 +99,262 @@ $staticPages = [
 ];
 
 $blogPages = [
-    'black-friday-iran-shopping-guide'                  => ['راهنمای جامع خرید بلک فرایدی؛ چطور در جمعه سیاه بیشترین تخفیف واقعی را بگیریم؟ | وروسایل', 'ترفندهای طلایی شکار تخفیف واقعی در بلک فرایدی ایران، خرید اقساطی ۴ ماهه اسنپ‌پی بدون کارمزد و ۷٪ تخفیف نقدی شاپرک در فروشگاه وروسایل.'],
-    'best-gadgets-black-friday-deals'                   => ['بهترین گجت‌ها و لوازم کاربردی برای خرید در بلک فرایدی با تخفیف شگفت‌انگیز | وروسایل', 'گلچین پرفروش‌ترین گجت‌های هوشمند، ساعت و هیترهای کم‌مصرف برای شکار در بلک فرایدی همراه با بررسی ارزش خرید و ارسال سریع.'],
-    'car-emergency-and-smart-accessories-checklist'      => ['چک‌لیست کاربردی‌ترین لوازم جانبی و تجهیزات اضطراری خودرو | وروسایل', 'از پمپ باد فندکی اتوماتیک و جاروبرقی پرتابل تا ضربه‌گیرهای اسپرت درب خودرو و هولدرهای بدون لرزش؛ ابزارهای نجات‌بخش در سفر و ترافیک.'],
-    'smart-home-kitchen-practical-gadgets-guide'        => ['۷ گجت مدرن و ارزان‌قیمت خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه روزمره | وروسایل', 'معرفی فویل آلومینیومی نسوز پشت چسبدار، سردوش‌های افزایش فشار توربو فیلتردار و گجت‌های کم‌مصرف برای تحول آشپزخانه و خانه.'],
-    'best-midrange-smartphones-buying-guide'            => ['راهنمای جامع خرید بهترین گوشی‌های میان‌رده و خوش‌قیمت بازار | مجله وروسایل', 'بررسی و مقایسه دقیق بهترین گوشی‌های میان‌رده شیائومی، سامسونگ و موتورولا از نظر کیفیت دوربین، تراشه، دوام باتری و لوازم جانبی محافظتی.'],
-    'best-fast-car-chargers-and-holders-guide'          => ['راهنمای خرید بهترین شارژر فندکی و هولدر موبایل خودرو | مجله وروسایل', 'بررسی تفاوت پروتکل‌های شارژ سریع PD 3.0 و QC 4.0 در شارژرهای فندکی و معرفی استانداردترین پایه‌های نگهدارنده مغناطیسی خودرو.'],
-    'smart-home-and-kitchen-gadgets-guide'              => ['۱۰ وسیله کاربردی خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه | مجله وروسایل', 'از سردوش‌های توربوفن فیلتردار و شیشه‌پاک‌کن مغناطیسی تا هیترهای سرامیکی کم‌مصرف؛ معرفی کاربردی‌ترین ابزارهای مدرن برای هر خانه.'],
-    'home-health-monitoring-blood-pressure-smartwatch'  => ['راهنمای پایش سلامت در خانه؛ مقایسه فشارسنج دیجیتال مچی و ساعت هوشمند | مجله وروسایل', 'چگونه فشار خون، ضربان قلب و کیفیت خواب را در منزل با دقت بالا پایش کنیم؟ بررسی نکات کلیدی خرید فشارسنج سخنگو و ساعت هوشمند.'],
-    'smart-kitchen-gadgets-buying-guide-pro'            => ['راهنمای خرید گجت‌های کاربردی آشپزخانه | مجله وروسایل', 'نکات کلیدی انتخاب ابزارها و لوازم هوشمند و کاربردی آشپزخانه برای صرفه‌جویی در زمان و فضا.'],
-    'car-emergency-and-cleaning-accessories-checklist'  => ['راهنمای لوازم ضروری و نظافت خودرو | مجله وروسایل', 'معرفی کاربردی‌ترین تجهیزات اضطراری، پمپ باد فندکی، جاروبرقی و هولدر موبایل برای هر خودرو.'],
-    'water-saving-turbo-shower-head-review'             => ['بررسی سردوش حمام توربو کم‌مصرف | مجله وروسایل', 'مزایا، نحوه کاهش مصرف آب و افزایش فشار پاشش در سردوش‌های توربو فیلتردار.'],
-    'home-blood-pressure-monitor-accuracy-guide'        => ['راهنمای اندازه‌گیری دقیق فشار خون در منزل | مجله وروسایل', 'نکات استاندارد برای انتخاب و استفاده صحیح از فشارسنج دیجیتال خانگی با دقت بالا.'],
-    'camping-solar-flashlight-and-thermos-guide'        => ['راهنمای انتخاب چراغ قوه خورشیدی و تجهیزات کمپینگ | مجله وروسایل', 'معیارهای مهم خرید چراغ کمپینگ شارژی، فلاسک و لوازم ضروری سفر و طبیعت‌گردی.'],
+    'black-friday-iran-shopping-guide'                  => ['راهنمای جامع خرید بلک فرایدی؛ چطور در جمعه سیاه بیشترین تخفیف واقعی را بگیریم؟ | وروسایل', 'ترفندهای طلایی شکار تخفیف واقعی در بلک فرایدی ایران، مقایسه قیمت واقعی و خرید مطمئن با پرداخت امن شاپرک و ارسال سریع در فروشگاه وروسایل.', '/assets/images/blog_black_friday_guide.jpg'],
+    'best-gadgets-black-friday-deals'                   => ['بهترین گجت‌ها و لوازم کاربردی برای خرید در بلک فرایدی با تخفیف شگفت‌انگیز | وروسایل', 'گلچین پرفروش‌ترین گجت‌های هوشمند، ساعت و هیترهای کم‌مصرف برای شکار در بلک فرایدی همراه با بررسی ارزش خرید و ارسال سریع.', '/assets/images/blog_black_friday_gadgets.jpg'],
+    'car-emergency-and-smart-accessories-checklist'      => ['چک‌لیست کاربردی‌ترین لوازم جانبی و تجهیزات اضطراری خودرو | وروسایل', 'از پمپ باد فندکی اتوماتیک و جاروبرقی پرتابل تا ضربه‌گیرهای اسپرت درب خودرو و هولدرهای بدون لرزش؛ ابزارهای نجات‌بخش در سفر و ترافیک.', '/assets/images/blog_car_emergency_gear.jpg'],
+    'smart-home-kitchen-practical-gadgets-guide'        => ['۷ گجت مدرن و ارزان‌قیمت خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه روزمره | وروسایل', 'معرفی فویل آلومینیومی نسوز پشت چسبدار، سردوش‌های افزایش فشار توربو فیلتردار و گجت‌های کم‌مصرف برای تحول آشپزخانه و خانه.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
+    'best-midrange-smartphones-buying-guide'            => ['راهنمای جامع خرید بهترین گوشی‌های میان‌رده و خوش‌قیمت بازار | مجله وروسایل', 'بررسی و مقایسه دقیق بهترین گوشی‌های میان‌رده شیائومی، سامسونگ و موتورولا از نظر کیفیت دوربین، تراشه، دوام باتری و لوازم جانبی محافظتی.', '/assets/images/blog_black_friday_gadgets.jpg'],
+    'best-fast-car-chargers-and-holders-guide'          => ['راهنمای خرید بهترین شارژر فندکی و هولدر موبایل خودرو | مجله وروسایل', 'بررسی تفاوت پروتکل‌های شارژ سریع PD 3.0 و QC 4.0 در شارژرهای فندکی و معرفی استانداردترین پایه‌های نگهدارنده مغناطیسی خودرو.', '/assets/images/blog_car_emergency_gear.jpg'],
+    'smart-home-and-kitchen-gadgets-guide'              => ['۱۰ وسیله کاربردی خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه | مجله وروسایل', 'از سردوش‌های توربوفن فیلتردار و شیشه‌پاک‌کن مغناطیسی تا هیترهای سرامیکی کم‌مصرف؛ معرفی کاربردی‌ترین ابزارهای مدرن برای هر خانه.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
+    'home-health-monitoring-blood-pressure-smartwatch'  => ['راهنمای پایش سلامت در خانه؛ مقایسه فشارسنج دیجیتال مچی و ساعت هوشمند | مجله وروسایل', 'چگونه فشار خون، ضربان قلب و کیفیت خواب را در منزل با دقت بالا پایش کنیم؟ بررسی نکات کلیدی خرید فشارسنج سخنگو و ساعت هوشمند.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
+    'smart-kitchen-gadgets-buying-guide-pro'            => ['راهنمای خرید گجت‌های کاربردی آشپزخانه | مجله وروسایل', 'نکات کلیدی انتخاب ابزارها و لوازم هوشمند و کاربردی آشپزخانه برای صرفه‌جویی در زمان و فضا.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
+    'car-emergency-and-cleaning-accessories-checklist'  => ['راهنمای لوازم ضروری و نظافت خودرو | مجله وروسایل', 'معرفی کاربردی‌ترین تجهیزات اضطراری، پمپ باد فندکی، جاروبرقی و هولدر موبایل برای هر خودرو.', '/assets/images/blog_car_emergency_gear.jpg'],
+    'water-saving-turbo-shower-head-review'             => ['بررسی سردوش حمام توربو کم‌مصرف | مجله وروسایل', 'مزایا، نحوه کاهش مصرف آب و افزایش فشار پاشش در سردوش‌های توربو فیلتردار.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
+    'home-blood-pressure-monitor-accuracy-guide'        => ['راهنمای اندازه‌گیری دقیق فشار خون در منزل | مجله وروسایل', 'نکات استاندارد برای انتخاب و استفاده صحیح از فشارسنج دیجیتال خانگی با دقت بالا.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
+    'camping-solar-flashlight-and-thermos-guide'        => ['راهنمای انتخاب چراغ قوه خورشیدی و تجهیزات کمپینگ | مجله وروسایل', 'معیارهای مهم خرید چراغ کمپینگ شارژی، فلاسک و لوازم ضروری سفر و طبیعت‌گردی.', '/assets/images/blog_black_friday_gadgets.jpg'],
+    'high-pressure-car-wash-spray-nozzle-guide'         => ['راهنمای خرید سرشلنگ کارواش فشار قوی و شستشوی اصولی خودرو در منزل | مجله وروسایل', 'مقایسه انواع سرشلنگ‌های فلزی و توربو کارواش خانگی برای صرفه‌جویی در مصرف آب و شستشوی بی‌نقص بدنه خودرو.', '/assets/images/blog_carwash_nozzle_guide.jpg'],
+    'car-interior-organizer-accessories-guide'          => ['راهنمای انتخاب نظم‌دهنده صندوق و داخل کابین خودرو | مجله وروسایل', 'معرفی بهترین باکس‌های نظم‌دهنده صندوق عقب، جیب بغل صندلی و اکسسوری‌های مرتب‌سازی فضای داخلی خودرو.', '/assets/images/blog_car_organizer_accessories.jpg'],
+    'fascial-gun-muscle-massager-neck-heat-pad-guide'   => ['راهنمای خرید ماساژور تفنگی عضلات و کمربند گرم‌کننده گردن و کمر | مجله وروسایل', 'بررسی تخصصی مزایای ماساژور تفنگی (Fascial Gun) برای رفع گرفتگی عضلات پس از کار و ورزش همراه با نکات خرید مدل مناسب.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
+];
+
+$faqSchemaItems = [
+    ['نحوه ارسال سفارش‌ها در فروشگاه وروسایل چگونه است؟', 'تمامی سفارش‌ها در سریع‌ترین زمان بسته‌بندی شده و از طریق پست پیشتاز یا تیپاکس به سراسر ایران ارسال می‌شوند. سفارش‌های بالای ۳٬۵۰۰٬۰۰۰ تومان مشمول ارسال رایگان هستند.'],
+    ['آیا پرداخت آنلاین در فروشگاه اینترنتی وروسایل امن است؟', 'بله؛ تمامی پرداخت‌ها از طریق درگاه پرداخت رسمی و دارای مجوز شاپرک (زیبال) با رمزنگاری بانکی انجام می‌شود و فروشگاه دارای نماد اعتماد الکترونیکی معتبر است.'],
+    ['شرایط ۷ روز ضمانت بازگشت کالا چیست؟', 'تمامی کالاها پیش از ارسال کنترل کیفیت می‌شوند و در صورت هرگونه مغایرت یا ایراد فیزیکی، تا ۷ روز پس از تحویل امکان تعویض یا عودت کامل وجه وجود دارد.'],
+    ['چگونه می‌توانم وضعیت سفارش و کد رهگیری پستی خود را پیگیری کنم؟', 'پس از تحویل مرسوله به پست یا تیپاکس، کد رهگیری به‌صورت خودکار پیامک می‌شود و همچنین از طریق پنل کاربری در سایت قابل مشاهده است.'],
+];
+
+$priceValidUntil = date('Y-m-d', strtotime('+90 days'));
+$merchantShippingDetails = [
+    '@type'               => 'OfferShippingDetails',
+    'shippingRate'        => ['@type' => 'MonetaryAmount', 'value' => '750000', 'currency' => 'IRR'],
+    'shippingDestination' => ['@type' => 'DefinedRegion', 'addressCountry' => 'IR'],
+    'deliveryTime'        => [
+        '@type'        => 'ShippingDeliveryTime',
+        'handlingTime' => ['@type' => 'QuantitativeValue', 'minValue' => 1, 'maxValue' => 2, 'unitCode' => 'DAY'],
+        'transitTime'  => ['@type' => 'QuantitativeValue', 'minValue' => 2, 'maxValue' => 5, 'unitCode' => 'DAY'],
+    ],
+];
+$merchantReturnPolicy = [
+    '@type'                => 'MerchantReturnPolicy',
+    'applicableCountry'    => 'IR',
+    'returnPolicyCategory' => 'https://schema.org/MerchantReturnFiniteReturnWindow',
+    'merchantReturnDays'   => 7,
+    'returnMethod'         => 'https://schema.org/ReturnByMail',
+    'returnFees'           => 'https://schema.org/FreeReturn',
 ];
 
 // Noindex transactional & private routes
-if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist|compare)#i', $cleanPath)) {
+if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|account|profile|cart|checkout|wishlist|compare)(?:/.*)?$#i', $cleanPath)) {
     $meta['title'] = (strpos($cleanPath, '/admin') === 0) ? 'پنل مدیریت | وروسایل' : 'حساب کاربری | وروسایل';
     $meta['robots'] = 'noindex, nofollow';
     header('X-Robots-Tag: noindex, nofollow');
+} elseif ($cleanPath === '/') {
+    // Homepage SSR SEO: WebSite + SearchAction + ItemList + FAQPage + Crawlable Links to Categories, Products & Blog
+    $featuredLinksHtml = '';
+    $itemListElements = [];
+    try {
+        $conn = connectVarvasayelPdo($appConfig);
+        /** @var PDO $pdo */
+        $pdo = $conn['pdo'];
+        $stmt = $pdo->query("SELECT id, title, final_price, image_url FROM products WHERE in_stock = 1 ORDER BY featured DESC, id ASC LIMIT 24");
+        $topProducts = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        $pos = 1;
+        foreach ($topProducts as $tp) {
+            $pid = trim((string)($tp['id'] ?? ''));
+            $pTitle = trim((string)($tp['title'] ?? ''));
+            if ($pid === '' || $pTitle === '') continue;
+            $slug = $buildProductSlug($pTitle);
+            $pUrl = $baseUrl . '/product/' . rawurlencode($pid) . ($slug !== '' ? '/' . rawurlencode($slug) : '');
+            $pPrice = (int)($tp['final_price'] ?? 0);
+            $featuredLinksHtml .= '<li><a href="' . $esc($pUrl) . '">' . $esc($pTitle) . ' — ' . number_format($pPrice) . ' تومان</a></li>';
+            if ($pos <= 12) {
+                $itemListElements[] = [
+                    '@type'    => 'ListItem',
+                    'position' => $pos,
+                    'name'     => $pTitle,
+                    'url'      => $pUrl,
+                ];
+            }
+            $pos++;
+        }
+    } catch (Throwable $e) {
+        // Keep homepage functional even if DB is temporarily unreachable
+    }
+
+    $catLinksHtml = '';
+    foreach ($categories as $ck => $cv) {
+        $catLinksHtml .= '<li><a href="' . $esc($baseUrl . '/shop/' . $ck) . '">' . $esc($cv[0]) . '</a></li>';
+    }
+    $blogLinksHtml = '';
+    foreach (array_slice($blogPages, 0, 8, true) as $bSlug => $bInfo) {
+        $blogLinksHtml .= '<li><a href="' . $esc($baseUrl . '/blog/' . rawurlencode($bSlug)) . '">' . $esc($bInfo[0]) . '</a></li>';
+    }
+
+    $meta['json_ld'] = [
+        '@context' => 'https://schema.org',
+        '@graph'   => [
+            [
+                '@type'           => 'WebSite',
+                '@id'             => $baseUrl . '/#website',
+                'url'             => $baseUrl . '/',
+                'name'            => 'فروشگاه اینترنتی وروسایل',
+                'inLanguage'      => 'fa-IR',
+                'potentialAction' => [
+                    '@type'       => 'SearchAction',
+                    'target'      => $baseUrl . '/shop/all?q={search_term_string}',
+                    'query-input' => 'required name=search_term_string',
+                ],
+            ],
+            [
+                '@type'           => 'ItemList',
+                'name'            => 'محصولات پرفروش و منتخب وروسایل',
+                'itemListElement' => $itemListElements,
+            ],
+            [
+                '@type'      => 'FAQPage',
+                'mainEntity' => array_map(static fn($f) => [
+                    '@type'          => 'Question',
+                    'name'           => $f[0],
+                    'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f[1]],
+                ], $faqSchemaItems),
+            ],
+        ],
+    ];
+
+    $meta['noscript_seo'] =
+        '<main style="max-width:960px;margin:24px auto;padding:16px;font-family:sans-serif">' .
+        '<h1>فروشگاه اینترنتی وروسایل — خرید آنلاین لوازم کاربردی خانه، دیجیتال، سلامت و خودرو</h1>' .
+        '<p>' . $esc($meta['description']) . '</p>' .
+        '<section><h2>دسته‌بندی‌های فروشگاه</h2><ul>' . $catLinksHtml . '</ul></section>' .
+        ($featuredLinksHtml !== '' ? '<section><h2>محصولات منتخب و موجود</h2><ul>' . $featuredLinksHtml . '</ul></section>' : '') .
+        '<section><h2>مجله و راهنمای خرید وروسایل</h2><ul>' . $blogLinksHtml . '</ul></section>' .
+        '<nav><a href="' . $baseUrl . '/about">درباره ما</a> | <a href="' . $baseUrl . '/contact">تماس با ما</a> | <a href="' . $baseUrl . '/faq">سوالات متداول</a> | <a href="' . $baseUrl . '/shipping">روش‌های ارسال</a> | <a href="' . $baseUrl . '/returns">ضمانت بازگشت</a></nav>' .
+        '</main>';
 } elseif (isset($staticPages[$cleanPath])) {
     $meta['title'] = $staticPages[$cleanPath][0];
     $meta['description'] = $staticPages[$cleanPath][1];
     if ($cleanPath === '/tracking') {
         $meta['robots'] = 'noindex, follow';
+    } elseif ($cleanPath === '/faq') {
+        $meta['json_ld'] = [
+            '@context'   => 'https://schema.org',
+            '@type'      => 'FAQPage',
+            'mainEntity' => array_map(static fn($f) => [
+                '@type'          => 'Question',
+                'name'           => $f[0],
+                'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f[1]],
+            ], $faqSchemaItems),
+        ];
+    } elseif ($cleanPath === '/blog') {
+        $bLinks = '';
+        $bItems = [];
+        $pos = 1;
+        foreach ($blogPages as $bSlug => $bInfo) {
+            $bUrl = $baseUrl . '/blog/' . rawurlencode($bSlug);
+            $bLinks .= '<li><a href="' . $esc($bUrl) . '">' . $esc($bInfo[0]) . '</a><p>' . $esc($bInfo[1]) . '</p></li>';
+            $bItems[] = ['@type' => 'ListItem', 'position' => $pos++, 'name' => $bInfo[0], 'url' => $bUrl];
+        }
+        $meta['json_ld'] = [
+            '@context' => 'https://schema.org',
+            '@graph'   => [
+                ['@type' => 'Blog', 'name' => 'مجله تخصصی و راهنمای خرید وروسایل', 'url' => $baseUrl . '/blog', 'inLanguage' => 'fa-IR'],
+                ['@type' => 'ItemList', 'name' => 'مقالات مجله وروسایل', 'itemListElement' => $bItems],
+            ],
+        ];
+        $meta['noscript_seo'] = '<main style="max-width:900px;margin:24px auto;padding:16px"><h1>مجله و راهنمای خرید وروسایل</h1><ul>' . $bLinks . '</ul></main>';
     }
 } elseif (preg_match('#^/blog/([^/]+)$#i', $cleanPath, $m)) {
     $slug = urldecode($m[1]);
     if (isset($blogPages[$slug])) {
-        $meta['title'] = $blogPages[$slug][0];
-        $meta['description'] = $blogPages[$slug][1];
+        $bTitle = $blogPages[$slug][0];
+        $bDesc = $blogPages[$slug][1];
+        $bImg = $resolveAbsoluteImage((string)($blogPages[$slug][2] ?? $defaultLogo));
+        $bUrl = $baseUrl . '/blog/' . rawurlencode($slug);
+        $meta['title'] = $bTitle;
+        $meta['description'] = $bDesc;
+        $meta['canonical'] = $bUrl;
         $meta['og_type'] = 'article';
+        $meta['og_image'] = $bImg;
         $meta['json_ld'] = [
-            '@context'         => 'https://schema.org',
-            '@type'            => 'BlogPosting',
-            'headline'         => $blogPages[$slug][0],
-            'description'      => $blogPages[$slug][1],
-            'mainEntityOfPage' => $baseUrl . '/blog/' . rawurlencode($slug),
-            'image'            => $defaultLogo,
-            'publisher'        => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
+            '@context' => 'https://schema.org',
+            '@graph'   => [
+                [
+                    '@type'            => 'BlogPosting',
+                    'headline'         => $bTitle,
+                    'description'      => $bDesc,
+                    'mainEntityOfPage' => $bUrl,
+                    'image'            => [$bImg],
+                    'datePublished'    => '2026-11-26T08:00:00+03:30',
+                    'dateModified'     => date('Y-m-d') . 'T08:00:00+03:30',
+                    'inLanguage'       => 'fa-IR',
+                    'author'           => ['@type' => 'Organization', 'name' => 'تحریریه تخصصی وروسایل', 'url' => $baseUrl],
+                    'publisher'        => [
+                        '@type' => 'Organization',
+                        'name'  => 'فروشگاه اینترنتی وروسایل',
+                        'url'   => $baseUrl,
+                        'logo'  => ['@type' => 'ImageObject', 'url' => $defaultLogo],
+                    ],
+                ],
+                [
+                    '@type'           => 'BreadcrumbList',
+                    'itemListElement' => [
+                        ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
+                        ['@type' => 'ListItem', 'position' => 2, 'name' => 'مجله وروسایل', 'item' => $baseUrl . '/blog'],
+                        ['@type' => 'ListItem', 'position' => 3, 'name' => $bTitle, 'item' => $bUrl],
+                    ],
+                ],
+            ],
         ];
+        $meta['noscript_seo'] =
+            '<article style="max-width:860px;margin:24px auto;padding:16px">' .
+            '<h1>' . $esc($bTitle) . '</h1>' .
+            '<p>' . $esc($bDesc) . '</p>' .
+            '<p><a href="' . $baseUrl . '/blog">بازگشت به مجله وروسایل</a> | <a href="' . $baseUrl . '/shop/all">مشاهده همه محصولات</a></p>' .
+            '</article>';
     } else {
         http_response_code(404);
         $meta['title'] = 'مقاله یافت نشد | وروسایل';
         $meta['robots'] = 'noindex, follow';
     }
-} elseif (preg_match('#^/shop/([a-z0-9_-]+)$#i', $cleanPath, $m)) {
-    $catKey = strtolower($m[1]);
+} elseif ($cleanPath === '/shop' || preg_match('#^/(?:shop|category)/([a-z0-9_-]+)(?:/.*)?$#i', $cleanPath, $m)) {
+    $catKey = isset($m[1]) ? strtolower($m[1]) : 'all';
     if (isset($categories[$catKey])) {
+        $catCanonical = $baseUrl . '/shop/' . $catKey;
         $meta['title'] = $categories[$catKey][0] . ' | خرید آنلاین با ارسال سریع - وروسایل';
         $meta['description'] = $categories[$catKey][1];
+        $meta['canonical'] = $catCanonical;
+
+        $catProductsHtml = '';
+        $catItemList = [];
+        try {
+            $conn = connectVarvasayelPdo($appConfig);
+            /** @var PDO $pdo */
+            $pdo = $conn['pdo'];
+            if ($catKey === 'all') {
+                $stmt = $pdo->query("SELECT id, title, final_price FROM products ORDER BY in_stock DESC, featured DESC, id ASC LIMIT 60");
+            } else {
+                $stmt = $pdo->prepare("SELECT id, title, final_price FROM products WHERE category = :cat ORDER BY in_stock DESC, featured DESC, id ASC LIMIT 60");
+                $stmt->execute([':cat' => $catKey]);
+            }
+            $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+            $pos = 1;
+            foreach ($rows as $row) {
+                $pid = trim((string)($row['id'] ?? ''));
+                $pTitle = trim((string)($row['title'] ?? ''));
+                if ($pid === '' || $pTitle === '') continue;
+                $slug = $buildProductSlug($pTitle);
+                $pUrl = $baseUrl . '/product/' . rawurlencode($pid) . ($slug !== '' ? '/' . rawurlencode($slug) : '');
+                $catProductsHtml .= '<li><a href="' . $esc($pUrl) . '">' . $esc($pTitle) . ' — ' . number_format((int)($row['final_price'] ?? 0)) . ' تومان</a></li>';
+                if ($pos <= 24) {
+                    $catItemList[] = ['@type' => 'ListItem', 'position' => $pos, 'name' => $pTitle, 'url' => $pUrl];
+                }
+                $pos++;
+            }
+        } catch (Throwable $e) {
+            // Keep category page functional
+        }
+
         $meta['json_ld'] = [
             '@context' => 'https://schema.org',
             '@graph'   => [
@@ -133,17 +362,30 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
                     '@type'       => 'CollectionPage',
                     'name'        => $categories[$catKey][0],
                     'description' => $categories[$catKey][1],
-                    'url'         => $baseUrl . '/shop/' . $catKey,
+                    'url'         => $catCanonical,
+                    'inLanguage'  => 'fa-IR',
+                ],
+                [
+                    '@type'           => 'ItemList',
+                    'name'            => $categories[$catKey][0],
+                    'itemListElement' => $catItemList,
                 ],
                 [
                     '@type'           => 'BreadcrumbList',
                     'itemListElement' => [
                         ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
-                        ['@type' => 'ListItem', 'position' => 2, 'name' => $categories[$catKey][0], 'item' => $baseUrl . '/shop/' . $catKey],
+                        ['@type' => 'ListItem', 'position' => 2, 'name' => $categories[$catKey][0], 'item' => $catCanonical],
                     ],
                 ],
             ],
         ];
+
+        $meta['noscript_seo'] =
+            '<main style="max-width:960px;margin:24px auto;padding:16px">' .
+            '<h1>' . $esc($categories[$catKey][0]) . '</h1>' .
+            '<p>' . $esc($categories[$catKey][1]) . '</p>' .
+            ($catProductsHtml !== '' ? '<ul>' . $catProductsHtml . '</ul>' : '') .
+            '</main>';
     } else {
         http_response_code(404);
         $meta['title'] = 'دسته‌بندی یافت نشد | وروسایل';
@@ -157,7 +399,7 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
         $pdo = $conn['pdo'];
         $stmt = $pdo->prepare("SELECT * FROM products WHERE id = :id OR slug = :slug LIMIT 1");
         $stmt->execute([':id' => $prodKey, ':slug' => $prodKey]);
-        $prod = $stmt->fetch();
+        $prod = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($prod) {
             $pTitle = trim((string)$prod['title']);
@@ -170,20 +412,8 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
                 $pDescMeta = 'خرید آنلاین ' . $pTitle . ' با تضمین سلامت فیزیکی و ارسال سریع به سراسر ایران از وروسایل.';
             }
 
-            $rawImg = trim((string)($prod['image_url'] ?? ''));
-            if ($rawImg !== '' && strpos($rawImg, 'visual:') !== 0) {
-                $pImage = (strpos($rawImg, 'http://') === 0 || strpos($rawImg, 'https://') === 0)
-                    ? $rawImg
-                    : $baseUrl . '/' . ltrim($rawImg, '/');
-            } else {
-                $pImage = $defaultLogo;
-            }
-
-            // Clean, parenthesized-free Persian keyword slug for maximum SEO impact
-            $cleanTitleSlug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', $pTitle) ?? $pTitle;
-            $cleanTitleSlug = preg_replace('/-+/u', '-', $cleanTitleSlug) ?? $cleanTitleSlug;
-            $cleanTitleSlug = trim($cleanTitleSlug, '-');
-
+            $pImage = $resolveAbsoluteImage((string)($prod['image_url'] ?? ''));
+            $cleanTitleSlug = $buildProductSlug($pTitle);
             $canonicalUrl = $baseUrl . '/product/' . rawurlencode((string)$prod['id']) . ($cleanTitleSlug !== '' ? ('/' . rawurlencode($cleanTitleSlug)) : '');
             $catKey = (string)($prod['category'] ?? 'home_living');
             $catName = $categories[$catKey][0] ?? 'محصولات';
@@ -203,19 +433,25 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
                 '@graph'   => [
                     [
                         '@type'       => 'Product',
+                        '@id'         => $canonicalUrl . '#product',
                         'name'        => $pTitle,
                         'sku'         => (string)($prod['sku'] ?: $prod['id']),
+                        'mpn'         => (string)($prod['sku'] ?: $prod['id']),
+                        'category'    => $catName,
                         'image'       => [$pImage],
                         'description' => $pDescMeta,
                         'brand'       => ['@type' => 'Brand', 'name' => (string)($prod['brand'] ?: 'وروسایل')],
                         'offers'      => [
-                            '@type'         => 'Offer',
-                            'url'           => $canonicalUrl,
-                            'priceCurrency' => 'IRR',
-                            'price'         => $pPrice * 10,
-                            'availability'  => $pInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-                            'itemCondition' => 'https://schema.org/NewCondition',
-                            'seller'        => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
+                            '@type'                   => 'Offer',
+                            'url'                     => $canonicalUrl,
+                            'priceCurrency'           => 'IRR',
+                            'price'                   => $pPrice * 10,
+                            'priceValidUntil'         => $priceValidUntil,
+                            'availability'            => $pInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+                            'itemCondition'           => 'https://schema.org/NewCondition',
+                            'shippingDetails'         => $merchantShippingDetails,
+                            'hasMerchantReturnPolicy' => $merchantReturnPolicy,
+                            'seller'                  => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
                         ],
                     ],
                     [
@@ -231,10 +467,11 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
 
             $statusFa = $pInStock ? 'موجود در انبار' : 'ناموجود';
             $meta['noscript_seo'] =
-                '<article style="max-width:800px;margin:24px auto;padding:16px">' .
-                '<h1>' . htmlspecialchars($pTitle, ENT_QUOTES, 'UTF-8') . '</h1>' .
+                '<article style="max-width:840px;margin:24px auto;padding:16px">' .
+                '<nav><a href="' . $baseUrl . '/">صفحه اصلی</a> / <a href="' . $esc($baseUrl . '/shop/' . $catKey) . '">' . $esc($catName) . '</a></nav>' .
+                '<h1>' . $esc($pTitle) . '</h1>' .
                 '<p>قیمت: ' . number_format($pPrice) . ' تومان | وضعیت: ' . $statusFa . '</p>' .
-                '<p>' . htmlspecialchars($pDescMeta, ENT_QUOTES, 'UTF-8') . '</p>' .
+                '<p>' . $esc($pDescMeta) . '</p>' .
                 '</article>';
         } else {
             http_response_code(404);
@@ -244,9 +481,13 @@ if (preg_match('#^/(?:admin|admin-portal|customer|account|cart|checkout|wishlist
     } catch (Throwable $e) {
         // Keep SPA functional if DB is temporarily unreachable
     }
+} else {
+    // Unknown route -> proper HTTP 404 to prevent Soft-404 issues in Google Search Console
+    http_response_code(404);
+    $meta['title'] = 'صفحه مورد نظر یافت نشد | وروسایل';
+    $meta['robots'] = 'noindex, follow';
 }
 
-$esc = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
 $html = preg_replace('/<title>.*?<\/title>/isu', '<title>' . $esc($meta['title']) . '</title>', $html, 1) ?? $html;
 $html = preg_replace('/<meta\s+name="description"[^>]*>/isu', '<meta name="description" content="' . $esc($meta['description']) . '" />', $html, 1) ?? $html;
 $html = preg_replace('/<meta\s+name="robots"[^>]*>/isu', '<meta name="robots" content="' . $esc($meta['robots']) . '" />', $html, 1) ?? $html;
@@ -256,6 +497,10 @@ $html = preg_replace('/<meta\s+property="og:description"[^>]*>/isu', '<meta prop
 $html = preg_replace('/<meta\s+property="og:image"[^>]*>/isu', '<meta property="og:image" content="' . $esc($meta['og_image']) . '" />', $html, 1) ?? $html;
 $html = preg_replace('/<meta\s+name="twitter:title"[^>]*>/isu', '<meta name="twitter:title" content="' . $esc($meta['title']) . '" />', $html, 1) ?? $html;
 $html = preg_replace('/<meta\s+name="twitter:description"[^>]*>/isu', '<meta name="twitter:description" content="' . $esc($meta['description']) . '" />', $html, 1) ?? $html;
+$html = preg_replace('/<meta\s+name="twitter:image"[^>]*>/isu', '<meta name="twitter:image" content="' . $esc($meta['og_image']) . '" />', $html, 1) ?? $html;
+// Strip any static canonical/og:url before injecting exact canonical for this route
+$html = preg_replace('/<link\s+rel="canonical"[^>]*>\s*/iu', '', $html) ?? $html;
+$html = preg_replace('/<meta\s+property="og:url"[^>]*>\s*/iu', '', $html) ?? $html;
 
 $headAdditions =
     '    <link rel="canonical" href="' . $esc($meta['canonical']) . '" />' . "\n" .

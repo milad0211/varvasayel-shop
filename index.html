@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#6D28D9" />
     <title>وروسایل | فروشگاه اینترنتی لوازم کاربردی خانه، دیجیتال، اکسسوری و خودرو</title>
     <link
       rel="icon"
@@ -13,18 +14,21 @@
       rel="apple-touch-icon"
       href="/assets/images/varvasayel_luxury_logo_1795549406078.jpg"
     />
+    <link rel="canonical" href="https://varvasayel.ir/" />
     <meta
       name="description"
-      content="فروشگاه اینترنتی وروسایل (Varvasayel)؛ خرید آنلاین انواع لوازم کاربردی خانه و آشپزخانه، گجت دیجیتال، سلامت شخصی، پوشاک و لوازم خودرو با ضمانت اصالت، تسویه امن شاپرک و ارسال سریع."
+      content="فروشگاه اینترنتی وروسایل (Varvasayel)؛ خرید آنلاین لوازم کاربردی خانه و آشپزخانه، گجت دیجیتال، سلامت شخصی، پوشاک و لوازم خودرو با ضمانت اصالت، پرداخت امن شاپرک و ارسال سریع."
     />
     <meta
       name="keywords"
       content="وروسایل, varvasayel, فروشگاه اینترنتی وروسایل, لوازم کاربردی منزل, گجت دیجیتال, لوازم جانبی موبایل, لوازم جانبی خودرو"
     />
     <meta name="referrer" content="origin" />
-    <meta name="robots" content="index, follow" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
     <meta name="google-site-verification" content="ca2e5a7ff8ea3ab9" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="fa_IR" />
+    <meta property="og:url" content="https://varvasayel.ir/" />
     <meta property="og:site_name" content="فروشگاه اینترنتی وروسایل (Varvasayel)" />
     <meta
       property="og:title"
@@ -36,7 +40,7 @@
     />
     <meta
       property="og:image"
-      content="/assets/images/varvasayel_luxury_logo_1795549406078.jpg"
+      content="https://varvasayel.ir/assets/images/varvasayel_luxury_logo_1795549406078.jpg"
     />
     <meta name="twitter:card" content="summary_large_image" />
     <meta
@@ -47,6 +51,10 @@
       name="twitter:description"
       content="خرید مطمئن از وروسایل؛ تنوع کامل ۶ دپارتمان تخصصی با تضمین بهترین قیمت، تسویه رسمی شاپرک و ارسال فوری به سراسر ایران."
     />
+    <meta
+      name="twitter:image"
+      content="https://varvasayel.ir/assets/images/varvasayel_luxury_logo_1795549406078.jpg"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -56,23 +64,49 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "OnlineStore",
-        "name": "فروشگاه اینترنتی وروسایل (Varvasayel)",
-        "alternateName": "Varvasayel",
-        "url": "https://varvasayel.ir",
-        "telephone": "+989206005373",
-        "email": "info@varvasayel.ir",
-        "description": "فروشگاه اینترنتی تخصصی لوازم کاربردی خانه و آشپزخانه، گجت‌های دیجیتال، سلامت شخصی، پوشاک و لوازم جانبی خودرو با ضمانت اصالت، تسویه امن شاپرک و ارسال سریع.",
-        "priceRange": "$$",
-        "address": {
-          "@type": "PostalAddress",
-          "addressCountry": "IR"
-        },
-        "creator": {
-          "@type": "Organization",
-          "name": "Web Prime",
-          "url": "https://webprime-landing.vercel.app"
-        }
+        "@graph": [
+          {
+            "@type": "OnlineStore",
+            "@id": "https://varvasayel.ir/#organization",
+            "name": "فروشگاه اینترنتی وروسایل (Varvasayel)",
+            "alternateName": "Varvasayel",
+            "url": "https://varvasayel.ir",
+            "logo": "https://varvasayel.ir/assets/images/varvasayel_luxury_logo_1795549406078.jpg",
+            "image": "https://varvasayel.ir/assets/images/varvasayel_luxury_logo_1795549406078.jpg",
+            "telephone": "+989206005373",
+            "email": "info@varvasayel.ir",
+            "description": "فروشگاه اینترنتی تخصصی لوازم کاربردی خانه و آشپزخانه، گجت‌های دیجیتال، سلامت شخصی، پوشاک و لوازم جانبی خودرو با ضمانت اصالت، تسویه امن شاپرک و ارسال سریع.",
+            "priceRange": "$$",
+            "currenciesAccepted": "IRR",
+            "areaServed": "IR",
+            "address": {
+              "@type": "PostalAddress",
+              "addressCountry": "IR"
+            },
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "telephone": "+989206005373",
+              "contactType": "customer service",
+              "areaServed": "IR",
+              "availableLanguage": ["fa"]
+            }
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://varvasayel.ir/#website",
+            "url": "https://varvasayel.ir/",
+            "name": "فروشگاه اینترنتی وروسایل",
+            "inLanguage": "fa-IR",
+            "publisher": {
+              "@id": "https://varvasayel.ir/#organization"
+            },
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "https://varvasayel.ir/shop/all?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          }
+        ]
       }
     </script>
   </head>

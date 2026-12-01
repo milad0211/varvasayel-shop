@@ -58,12 +58,9 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({ config }) 
                     <Headphones className="w-5 h-5 text-[#A7F3D0]" />
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-[#34D399] ring-4 ring-[#34D399]/25" />
-                      <h3 className="text-[15px] font-black tracking-tight">
-                        پشتیبانی فروشگاه {config.storeName}
-                      </h3>
-                    </div>
+                    <h3 className="text-[15px] font-black tracking-tight">
+                      پشتیبانی فروشگاه {config.storeName}
+                    </h3>
                     <p className="text-[11.5px] text-white/85 font-medium mt-0.5">
                       سؤالی دارید؟ از طریق کانال‌های زیر با ما در ارتباط باشید
                     </p>
@@ -244,8 +241,6 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({ config }) 
         aria-label={isOpen ? 'بستن پنجره پشتیبانی' : 'ارتباط با پشتیبانی'}
         className="group relative flex items-center gap-2.5 rounded-full p-1.5 sm:pr-4 bg-gradient-to-l from-[#312E81] via-[#5B21B6] to-[#6D28D9] text-white shadow-[0_14px_34px_-6px_rgba(91,33,182,0.5)] hover:shadow-[0_18px_40px_-6px_rgba(91,33,182,0.68)] transition-all duration-200 cursor-pointer border border-white/20"
       >
-        <span className="absolute top-0 right-0 w-3.5 h-3.5 rounded-full bg-[#10B981] border-2 border-white shadow-xs" />
-
         <div className="hidden sm:flex flex-col items-start text-right pl-1">
           <span className="text-[12px] font-black leading-tight">
             پشتیبانی {config.storeName}

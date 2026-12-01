@@ -40,6 +40,13 @@ import {
   formatToman,
   toPersianDigits,
 } from '../utils/format';
+import {
+  getBlogHref,
+  getCategoryHref,
+  getProductHref,
+  getStaticPageHref,
+  shouldHandleSpaClick,
+} from '../utils/urlRouter';
 import { SafeImage } from './SafeImage';
 
 interface StorefrontViewProps {
@@ -215,7 +222,19 @@ export function StorefrontView({
       {/* =====================================================================
           SECTION 1: ABOVE-THE-FOLD HERO + 6 HOVER-GLOW DEPARTMENT CARDS
          ===================================================================== */}
-      <section className="mx-auto max-w-6xl px-4 pt-5 pb-6 sm:px-6 overflow-hidden">
+      <section className="mx-auto max-w-6xl px-4 pt-4 pb-6 sm:px-6 overflow-hidden">
+        {/* Compact Semantic H1 Storefront Headline Strip (SEO + Crisp Above-the-Fold Orientation) */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E6F2]">
+          <h1 className="text-sm sm:text-base lg:text-lg font-black text-[#1E1B4B] leading-snug [text-wrap:balance]">
+            فروشگاه اینترنتی {config.storeName} — خرید آنلاین لوازم خانه، آشپزخانه، دیجیتال و خودرو
+          </h1>
+          <div className="hidden md:flex items-center gap-3 text-[11px] font-bold text-slate-500">
+            <span>ارسال سریع به سراسر ایران</span>
+            <span className="text-slate-300">|</span>
+            <span>۷ روز ضمانت بازگشت کالا</span>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Featured Deal Showcase Card (Right Side in RTL / Col-Span-6) */}
           {featuredOfferProduct && (
@@ -237,9 +256,14 @@ export function StorefrontView({
                 >
                   {/* Product Image Frame */}
                   <div className="sm:col-span-5 order-1 sm:order-2">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProduct(featuredOfferProduct)}
+                    <a
+                      href={getProductHref(featuredOfferProduct)}
+                      onClick={(e) => {
+                        if (shouldHandleSpaClick(e)) {
+                          e.preventDefault();
+                          onSelectProduct(featuredOfferProduct);
+                        }
+                      }}
                       className="group block w-full aspect-square rounded-3xl bg-gradient-to-br from-[#F5F3FF] via-white to-[#CCFBF1]/40 p-2.5 shadow-inner border border-[#EDE9FE] overflow-hidden"
                     >
                       <div className="w-full h-full rounded-2xl overflow-hidden">
@@ -249,7 +273,7 @@ export function StorefrontView({
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         />
                       </div>
-                    </button>
+                    </a>
                   </div>
 
                   {/* Deal Info + Royal Discount Badge + Pastel Trust Boxes */}
@@ -261,13 +285,18 @@ export function StorefrontView({
                       </span>
 
                       <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onSelectProduct(featuredOfferProduct)}
+                        <a
+                          href={getProductHref(featuredOfferProduct)}
+                          onClick={(e) => {
+                            if (shouldHandleSpaClick(e)) {
+                              e.preventDefault();
+                              onSelectProduct(featuredOfferProduct);
+                            }
+                          }}
                           className="text-right text-base sm:text-lg lg:text-xl font-black text-[#1E1B4B] hover:text-[#6D28D9] leading-snug line-clamp-2 transition-colors"
                         >
                           {featuredOfferProduct.title}
-                        </button>
+                        </a>
 
                         {/* Royal Amethyst-Rose Scalloped Discount Badge */}
                         <div className="relative shrink-0 flex flex-col items-center justify-center w-14 h-14 sm:w-15 sm:h-15 rounded-2xl rotate-6 bg-gradient-to-br from-[#E11D48] via-[#DB2777] to-[#6D28D9] text-white shadow-[0_10px_22px_-4px_rgba(225,29,72,0.45)]">
@@ -327,15 +356,20 @@ export function StorefrontView({
                         )}
                       </div>
 
-                      <motion.button
+                      <motion.a
                         whileTap={{ scale: 0.96 }}
-                        type="button"
-                        onClick={() => onSelectProduct(featuredOfferProduct)}
+                        href={getProductHref(featuredOfferProduct)}
+                        onClick={(e) => {
+                          if (shouldHandleSpaClick(e)) {
+                            e.preventDefault();
+                            onSelectProduct(featuredOfferProduct);
+                          }
+                        }}
                         className="inline-flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-l from-[#E11D48] via-[#DB2777] to-[#6D28D9] hover:opacity-95 px-5 sm:px-6 py-3 text-xs sm:text-sm font-extrabold text-white shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] transition-all"
                       >
                         <span>خرید و جزئیات</span>
                         <ChevronLeft className="w-4 h-4" />
-                      </motion.button>
+                      </motion.a>
                     </div>
                   </div>
                 </motion.div>
@@ -362,16 +396,21 @@ export function StorefrontView({
             </div>
           )}
 
-          {/* 6 Hover-Glow Specialized Sub-Category Cards (Left Side in RTL / Col-Span-6 — Zero Duplication with Main Departments Below) */}
-          <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-4">
+          {/* 6 Hover-Glow Specialized Sub-Category Cards (Left Side in RTL / Col-Span-6 — Aligned Full Height) */}
+          <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-4 auto-rows-fr">
             {heroSpecializedCategories.map((subCat) => (
-              <motion.button
+              <motion.a
                 key={subCat.id}
-                type="button"
+                href={getCategoryHref(subCat.categoryId, subCat.subcategory)}
                 whileHover={{ y: -6 }}
                 whileTap={{ scale: 0.97 }}
-                onClick={() => onBrowseCategory(subCat.categoryId, subCat.subcategory)}
-                className="group relative overflow-hidden rounded-[28px] bg-[#EEF2FA]/85 hover:bg-white border border-[#E2E8F0] hover:border-[#F43F5E]/45 p-3.5 pb-6 flex flex-col items-center justify-between text-center shadow-xs hover:shadow-[0_20px_40px_-14px_rgba(30,27,75,0.12)] transition-all duration-300"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onBrowseCategory(subCat.categoryId, subCat.subcategory);
+                  }
+                }}
+                className="group relative h-full overflow-hidden rounded-[28px] bg-[#EEF2FA]/85 hover:bg-white border border-[#E2E8F0] hover:border-[#F43F5E]/45 p-3.5 pb-5 flex flex-col items-center justify-between text-center shadow-xs hover:shadow-[0_20px_40px_-14px_rgba(30,27,75,0.12)] transition-all duration-300"
               >
                 {/* Centered Unclipped Category Visual */}
                 <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-white shadow-xs border border-white flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]">
@@ -392,7 +431,7 @@ export function StorefrontView({
                   aria-hidden="true"
                   className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 w-28 h-12 rounded-full bg-gradient-to-t from-[#F43F5E]/40 via-[#FB7185]/20 to-transparent blur-md opacity-0 group-hover:opacity-100 transition-opacity duration-300"
                 />
-              </motion.button>
+              </motion.a>
             ))}
           </div>
         </div>
@@ -419,17 +458,22 @@ export function StorefrontView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 items-stretch">
           {categories.map((cat) => {
             const count = products.filter((p) => p.category === cat.id).length;
             return (
-              <motion.button
+              <motion.a
                 key={`best-${cat.id}`}
-                type="button"
+                href={getCategoryHref(cat.id)}
                 whileHover={{ y: -6 }}
                 whileTap={{ scale: 0.97 }}
-                onClick={() => onBrowseCategory(cat.id)}
-                className="group relative overflow-hidden rounded-[28px] bg-[#EEF2FA]/85 hover:bg-white border border-[#E2E8F0] hover:border-[#F43F5E]/45 pt-5 pb-7 px-3.5 flex flex-col items-center justify-between text-center shadow-xs hover:shadow-[0_22px_44px_-12px_rgba(30,27,75,0.14)] transition-all duration-300"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onBrowseCategory(cat.id);
+                  }
+                }}
+                className="group relative h-full overflow-hidden rounded-[28px] bg-[#EEF2FA]/85 hover:bg-white border border-[#E2E8F0] hover:border-[#F43F5E]/45 pt-5 pb-7 px-3.5 flex flex-col items-center justify-between text-center shadow-xs hover:shadow-[0_22px_44px_-12px_rgba(30,27,75,0.14)] transition-all duration-300"
               >
                 {/* Centered Unclipped Category Visual */}
                 <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden bg-white shadow-xs border border-white flex items-center justify-center transition-transform duration-300 group-hover:scale-105 group-hover:-translate-y-1">
@@ -463,7 +507,7 @@ export function StorefrontView({
                   aria-hidden="true"
                   className="pointer-events-none absolute -bottom-7 group-hover:-bottom-4 left-1/2 -translate-x-1/2 w-11 h-7 rounded-t-full bg-gradient-to-t from-[#FDA4AF]/55 via-white to-white shadow-[0_-3px_10px_rgba(225,29,72,0.28)] opacity-0 group-hover:opacity-100 transition-all duration-300"
                 />
-              </motion.button>
+              </motion.a>
             );
           })}
         </div>
@@ -541,9 +585,14 @@ export function StorefrontView({
                 <div>
                   {/* Soft Pedestal Image Container */}
                   <div className="relative overflow-hidden rounded-2xl bg-[#F8FAFC] aspect-square">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProduct(product)}
+                    <a
+                      href={getProductHref(product)}
+                      onClick={(e) => {
+                        if (shouldHandleSpaClick(e)) {
+                          e.preventDefault();
+                          onSelectProduct(product);
+                        }
+                      }}
                       className="block w-full h-full text-right"
                     >
                       <SafeImage
@@ -551,7 +600,7 @@ export function StorefrontView({
                         alt={product.title}
                         className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
-                    </button>
+                    </a>
 
                     {/* Top-Left Wishlist Heart Circle */}
                     <motion.button
@@ -581,14 +630,19 @@ export function StorefrontView({
 
                     {/* Bottom Product Page Link & Compare Strip on Hover */}
                     <div className="opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 absolute bottom-2.5 inset-x-2.5 flex items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onSelectProduct(product)}
+                      <a
+                        href={getProductHref(product)}
+                        onClick={(e) => {
+                          if (shouldHandleSpaClick(e)) {
+                            e.preventDefault();
+                            onSelectProduct(product);
+                          }
+                        }}
                         className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-white/95 py-1.5 px-2.5 text-[11px] font-extrabold text-[#1E1B4B] shadow-sm backdrop-blur-xs hover:bg-[#6D28D9] hover:text-white transition-colors"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         <span>صفحه محصول</span>
-                      </button>
+                      </a>
                       <button
                         type="button"
                         onClick={() => onToggleCompare(product.id)}
@@ -610,22 +664,27 @@ export function StorefrontView({
                   </div>
 
                   <div className="mt-3 px-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProduct(product)}
+                    <a
+                      href={getProductHref(product)}
+                      onClick={(e) => {
+                        if (shouldHandleSpaClick(e)) {
+                          e.preventDefault();
+                          onSelectProduct(product);
+                        }
+                      }}
                       className="block text-right text-sm font-extrabold text-[#1E1B4B] group-hover:text-[#6D28D9] line-clamp-2 min-h-[2.7rem] leading-snug transition-colors"
                     >
                       {product.title}
-                    </button>
+                    </a>
                     <p className="mt-1 text-[11px] text-slate-400 truncate">
                       {getCategoryLabel(product.category, categories)} · {product.subcategory}
                     </p>
                   </div>
                 </div>
 
-                {/* Bottom Price + Circular Quick-Add (+) Button */}
+                {/* Bottom Price + Circular Quick-Add (+) Button (Baseline-Aligned Across All Rows) */}
                 <div className="mt-3.5 pt-3 border-t border-slate-100 px-1 flex items-center justify-between gap-2">
-                  <div>
+                  <div className="min-h-[42px] flex flex-col justify-center">
                     <div className="flex items-baseline gap-1">
                       <span className={`text-base font-black tabular-nums ${
                         product.stock <= 0 ? 'text-slate-400 line-through' : 'text-[#1E1B4B]'
@@ -683,14 +742,19 @@ export function StorefrontView({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onBrowseCategory('all')}
+          <a
+            href="/shop/all"
+            onClick={(e) => {
+              if (shouldHandleSpaClick(e)) {
+                e.preventDefault();
+                onBrowseCategory('all');
+              }
+            }}
             className="ds-btn-secondary inline-flex items-center gap-2 px-6 py-3 text-xs sm:text-sm"
           >
             <span>جستجو و فیلتر پیشرفته در فروشگاه</span>
             <ArrowLeft className="w-4 h-4" />
-          </button>
+          </a>
         </div>
       </section>
 
@@ -717,16 +781,23 @@ export function StorefrontView({
               مشخصات فنی، مزایای کلیدی و ضمانت اصالت هر کالا را در یک نگاه بررسی کنید و وارد صفحه تخصصی آن شوید.
             </p>
 
-            <div className="mt-5 flex justify-center">
-              <button
-                type="button"
-                onClick={() => onSelectProduct(activeSpotlight)}
-                className="ds-btn-dark-pill inline-flex items-center gap-2 px-6 py-2.5 text-xs sm:text-sm"
-              >
-                <span>ورود به صفحه تخصصی این محصول</span>
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            </div>
+            {activeSpotlight && (
+              <div className="mt-5 flex justify-center">
+                <a
+                  href={getProductHref(activeSpotlight)}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onSelectProduct(activeSpotlight);
+                    }
+                  }}
+                  className="ds-btn-dark-pill inline-flex items-center gap-2 px-6 py-2.5 text-xs sm:text-sm"
+                >
+                  <span>ورود به صفحه تخصصی این محصول</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </a>
+              </div>
+            )}
           </div>
 
           {activeSpotlight && (
@@ -780,14 +851,20 @@ export function StorefrontView({
               {/* Center Tilted Product Showcase Card */}
               <div className="lg:col-span-4 order-1 lg:order-2 flex flex-col items-center">
                 <AnimatePresence mode="wait">
-                  <motion.div
+                  <motion.a
                     key={activeSpotlight.id}
+                    href={getProductHref(activeSpotlight)}
                     initial={{ opacity: 0, scale: 0.92, rotate: -3 }}
                     animate={{ opacity: 1, scale: 1, rotate: -2 }}
                     exit={{ opacity: 0, scale: 0.92, rotate: 3 }}
                     transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                    onClick={() => onSelectProduct(activeSpotlight)}
-                    className="cursor-pointer group relative w-60 sm:w-72 aspect-square rounded-[32px] bg-gradient-to-b from-[#EDE9FE] via-white to-[#CCFBF1]/60 p-4 shadow-[0_24px_48px_-15px_rgba(109,40,217,0.2)] border border-[#DDD6FE]"
+                    onClick={(e) => {
+                      if (shouldHandleSpaClick(e)) {
+                        e.preventDefault();
+                        onSelectProduct(activeSpotlight);
+                      }
+                    }}
+                    className="cursor-pointer group relative block w-60 sm:w-72 aspect-square rounded-[32px] bg-gradient-to-b from-[#EDE9FE] via-white to-[#CCFBF1]/60 p-4 shadow-[0_24px_48px_-15px_rgba(109,40,217,0.2)] border border-[#DDD6FE]"
                   >
                     <div className="w-full h-full rounded-3xl overflow-hidden">
                       <SafeImage
@@ -799,7 +876,7 @@ export function StorefrontView({
                     <span className="absolute -top-3 -right-3 rounded-full bg-gradient-to-l from-[#6D28D9] to-[#0D9488] px-3.5 py-1 text-[11px] font-bold text-white shadow-md">
                       منتخب هوشمند
                     </span>
-                  </motion.div>
+                  </motion.a>
                 </AnimatePresence>
               </div>
 
@@ -889,12 +966,12 @@ export function StorefrontView({
       </section>
 
       {/* =====================================================================
-          SECTION 4: /01 TO /04 BENTO VALUE PROPOSITION + TRUST CARD
+          SECTION 4: VALUE PROPOSITION BENTO + TRUST CARD
          ===================================================================== */}
       <section className="mx-auto max-w-6xl px-4 py-6 sm:px-6 overflow-hidden">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
-            <span className="font-latin text-sm font-black text-[#6D28D9]">/01</span>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+          <div className="h-full rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
+            <span className="text-sm font-black text-[#6D28D9] tabular-nums">۰۱.</span>
             <div className="mt-6">
               <h3 className="text-base font-extrabold text-[#1E1B4B]">تنوع کامل ۶ دپارتمان</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
@@ -903,8 +980,8 @@ export function StorefrontView({
             </div>
           </div>
 
-          <div className="rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
-            <span className="font-latin text-sm font-black text-[#0D9488]">/02</span>
+          <div className="h-full rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
+            <span className="text-sm font-black text-[#0D9488] tabular-nums">۰۲.</span>
             <div className="mt-6">
               <h3 className="text-base font-extrabold text-[#1E1B4B]">تضمین بهترین قیمت بازار</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
@@ -913,8 +990,8 @@ export function StorefrontView({
             </div>
           </div>
 
-          <div className="rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
-            <span className="font-latin text-sm font-black text-[#D97706]">/03</span>
+          <div className="h-full rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
+            <span className="text-sm font-black text-[#D97706] tabular-nums">۰۳.</span>
             <div className="mt-6">
               <h3 className="text-base font-extrabold text-[#1E1B4B]">رهگیری لحظه‌ای مرسولات</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
@@ -923,8 +1000,8 @@ export function StorefrontView({
             </div>
           </div>
 
-          <div className="rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
-            <span className="font-latin text-sm font-black text-[#E11D48]">/04</span>
+          <div className="h-full rounded-3xl bg-white border border-slate-200/80 p-6 flex flex-col justify-between min-h-44 shadow-2xs">
+            <span className="text-sm font-black text-[#E11D48] tabular-nums">۰۴.</span>
             <div className="mt-6">
               <h3 className="text-base font-extrabold text-[#1E1B4B]">تعهد ما در {config.storeName}</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
@@ -971,23 +1048,34 @@ export function StorefrontView({
                 مقالات تحلیلی با تصاویر اختصاصی، جداول مقایسه مشخصات فنی و راهنمای انتخاب بهترین کالاها
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenBlog()}
+            <a
+              href="/blog"
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenBlog();
+                }
+              }}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#EDE9FE] hover:bg-[#DDD6FE] text-[#5B21B6] px-4 py-2.5 text-xs font-extrabold transition-colors"
             >
               <span>ورود به مجله و مشاهده همه مقالات</span>
               <ArrowLeft className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* Right Tall Feature Card (Col-Span-3) */}
             {blogRightTall && (
-              <motion.article
+              <motion.a
+                href={getBlogHref(blogRightTall)}
                 whileHover={{ y: -4 }}
-                onClick={() => onOpenBlog(blogRightTall.id)}
-                className="lg:col-span-3 cursor-pointer group rounded-[28px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-lg border border-slate-800/80"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onOpenBlog(blogRightTall.id);
+                  }
+                }}
+                className="lg:col-span-3 h-full cursor-pointer group rounded-[28px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-lg border border-slate-800/80"
               >
                 <div className="relative h-52 overflow-hidden">
                   <SafeImage
@@ -1022,15 +1110,21 @@ export function StorefrontView({
                     <span className="text-[10.5px] text-slate-400">{blogRightTall.date}</span>
                   </div>
                 </div>
-              </motion.article>
+              </motion.a>
             )}
 
             {/* Center Column: 1 Wide Top Card + 2 Bottom Cards (Col-Span-6) */}
             <div className="lg:col-span-6 flex flex-col gap-5 justify-between">
               {blogCenterTop && (
-                <motion.article
+                <motion.a
+                  href={getBlogHref(blogCenterTop)}
                   whileHover={{ y: -3 }}
-                  onClick={() => onOpenBlog(blogCenterTop.id)}
+                  onClick={(e) => {
+                    if (shouldHandleSpaClick(e)) {
+                      e.preventDefault();
+                      onOpenBlog(blogCenterTop.id);
+                    }
+                  }}
                   className="cursor-pointer group relative rounded-[28px] overflow-hidden min-h-[225px] flex flex-col justify-end p-6 text-white shadow-md border border-[#DDD6FE]"
                 >
                   <SafeImage
@@ -1054,18 +1148,24 @@ export function StorefrontView({
                       {blogCenterTop.title}
                     </h3>
                   </div>
-                </motion.article>
+                </motion.a>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 flex-1">
                 {[blogCenterBottomRight, blogCenterBottomLeft]
                   .filter(Boolean)
                   .map((post) => (
-                    <motion.article
+                    <motion.a
                       key={post.id}
+                      href={getBlogHref(post)}
                       whileHover={{ y: -3 }}
-                      onClick={() => onOpenBlog(post.id)}
-                      className="cursor-pointer group rounded-[26px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-md border border-slate-800/80"
+                      onClick={(e) => {
+                        if (shouldHandleSpaClick(e)) {
+                          e.preventDefault();
+                          onOpenBlog(post.id);
+                        }
+                      }}
+                      className="cursor-pointer group h-full rounded-[26px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-md border border-slate-800/80"
                     >
                       <div className="relative h-40 overflow-hidden">
                         <SafeImage
@@ -1087,17 +1187,23 @@ export function StorefrontView({
                           <span className="text-[#A7F3D0] font-bold">مطالعه ←</span>
                         </div>
                       </div>
-                    </motion.article>
+                    </motion.a>
                   ))}
               </div>
             </div>
 
             {/* Left Tall Feature Card (Col-Span-3) */}
             {blogLeftTall && (
-              <motion.article
+              <motion.a
+                href={getBlogHref(blogLeftTall)}
                 whileHover={{ y: -4 }}
-                onClick={() => onOpenBlog(blogLeftTall.id)}
-                className="lg:col-span-3 cursor-pointer group rounded-[28px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-lg border border-slate-800/80"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onOpenBlog(blogLeftTall.id);
+                  }
+                }}
+                className="lg:col-span-3 h-full cursor-pointer group rounded-[28px] overflow-hidden bg-[#181826] text-white flex flex-col justify-between shadow-lg border border-slate-800/80"
               >
                 <div className="relative h-52 overflow-hidden">
                   <SafeImage
@@ -1132,7 +1238,7 @@ export function StorefrontView({
                     <span className="text-[10.5px] text-slate-400">{blogLeftTall.date}</span>
                   </div>
                 </div>
-              </motion.article>
+              </motion.a>
             )}
           </div>
         </div>
@@ -1147,21 +1253,31 @@ export function StorefrontView({
               تمامی محصولات با ضمانت سلامت فیزیکی، تست کنترل کیفیت و بسته‌بندی ایمن در سریع‌ترین زمان ممکن به دست شما می‌رسند.
             </p>
             <div className="pt-1 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => onBrowseCategory('all')}
+              <a
+                href="/shop/all"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onBrowseCategory('all');
+                  }
+                }}
                 className="ds-btn-dark-pill inline-flex items-center gap-2 px-6 py-3 text-xs sm:text-sm"
               >
                 <span>مشاهده همه کالاهای فروشگاه</span>
                 <ArrowLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenBlog('blog-1')}
+              </a>
+              <a
+                href="/blog"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    onOpenBlog();
+                  }
+                }}
                 className="rounded-full bg-white hover:bg-slate-50 text-[#1E1B4B] border border-[#C4B5FD] px-5 py-3 text-xs sm:text-sm font-bold transition-colors shadow-2xs"
               >
                 مجله تخصصی و راهنمای خرید
-              </button>
+              </a>
             </div>
           </div>
 
@@ -1202,14 +1318,19 @@ export function StorefrontView({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onOpenPage('faq')}
+            <a
+              href={getStaticPageHref('faq')}
+              onClick={(e) => {
+                if (shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenPage('faq');
+                }
+              }}
               className="ds-btn-dark-pill inline-flex items-center gap-2 px-6 py-3 text-xs sm:text-sm"
             >
               <span>مشاهده صفحه کامل سوالات متداول</span>
               <ArrowLeft className="w-4 h-4" />
-            </button>
+            </a>
           </div>
 
           <div className="lg:col-span-7 space-y-3">
@@ -1230,7 +1351,9 @@ export function StorefrontView({
                     className="w-full flex items-center justify-between gap-4 text-right"
                   >
                     <span className="text-xs sm:text-sm font-bold text-[#1E1B4B] leading-relaxed">
-                      <span className="font-latin ml-1.5 text-[#6D28D9]">{idx + 1}.</span>
+                      <span className="ml-1.5 text-[#6D28D9] tabular-nums">
+                        {toPersianDigits(idx + 1)}.
+                      </span>
                       {item.q}
                     </span>
                     <span

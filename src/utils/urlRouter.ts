@@ -14,6 +14,7 @@ export interface RouteStateSnapshot {
   selectedBlogPostId: string | null;
   shopCategory: CategoryId;
   shopSubcategory: string;
+  searchQuery?: string;
   activeStaticPage: StaticPageId;
   trackingCodeFocus: string;
   isCustomerLoggedIn?: boolean;
@@ -27,6 +28,7 @@ export interface ParsedRouteState {
   selectedBlogPostId?: string | null;
   shopCategory?: CategoryId;
   shopSubcategory?: string;
+  searchQuery?: string;
   activeStaticPage?: StaticPageId;
   trackingCodeFocus?: string;
   authTab?: 'login' | 'register';
@@ -72,6 +74,59 @@ export function createUrlSlug(input: string): string {
     .replace(/^-|-$/g, '');
 }
 
+/**
+ * Crawlable canonical href builders (100% aligned with public/sitemap.php & public/index.php).
+ */
+export function getProductHref(product: Pick<Product, 'id' | 'title'>): string {
+  const pid = encodeURIComponent(product.id);
+  const slug = createUrlSlug(product.title);
+  return slug ? `/product/${pid}/${encodeURIComponent(slug)}` : `/product/${pid}`;
+}
+
+export function getCategoryHref(cat: CategoryId, sub = ''): string {
+  const cleanCat = cat || 'all';
+  const cleanSub = sub.trim();
+  if (cleanCat === 'all' && !cleanSub) {
+    return '/shop/all';
+  }
+  if (!cleanSub) {
+    return `/shop/${encodeURIComponent(cleanCat)}`;
+  }
+  const subSlug = createUrlSlug(cleanSub);
+  return `/shop/${encodeURIComponent(cleanCat)}/${encodeURIComponent(subSlug || cleanSub)}`;
+}
+
+export function getBlogHref(
+  slugOrPost?: string | Pick<BlogPost, 'slug' | 'id'> | null
+): string {
+  if (!slugOrPost) return '/blog';
+  const slug =
+    typeof slugOrPost === 'string'
+      ? slugOrPost
+      : slugOrPost.slug || slugOrPost.id;
+  return slug ? `/blog/${encodeURIComponent(slug)}` : '/blog';
+}
+
+export function getStaticPageHref(page: StaticPageId): string {
+  return `/${encodeURIComponent(page)}`;
+}
+
+/**
+ * Returns true when an anchor click should be intercepted for SPA navigation
+ * while preserving native browser behavior for Ctrl/Cmd/Shift/middle clicks.
+ */
+export function shouldHandleSpaClick(e: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  button?: number;
+}): boolean {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+  if (typeof e.button === 'number' && e.button !== 0) return false;
+  return true;
+}
+
 function safeDecode(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -81,7 +136,7 @@ function safeDecode(segment: string): string {
 }
 
 /**
- * Builds the canonical clean pathname for any state in the store.
+ * Builds the canonical clean pathname (and optional search query) for any state in the store.
  */
 export function buildRoutePath(
   state: RouteStateSnapshot,
@@ -91,23 +146,16 @@ export function buildRoutePath(
     case 'store':
       return '/';
 
-    case 'product': {
-      const pid = encodeURIComponent(state.selectedProduct.id);
-      const slug = createUrlSlug(state.selectedProduct.title);
-      return slug ? `/product/${pid}/${encodeURIComponent(slug)}` : `/product/${pid}`;
-    }
+    case 'product':
+      return getProductHref(state.selectedProduct);
 
     case 'shop': {
-      const cat = state.shopCategory || 'all';
-      const sub = state.shopSubcategory?.trim() || '';
-      if (cat === 'all' && !sub) {
-        return '/shop';
-      }
-      if (!sub) {
-        return `/category/${encodeURIComponent(cat)}`;
-      }
-      const subSlug = createUrlSlug(sub);
-      return `/category/${encodeURIComponent(cat)}/${encodeURIComponent(subSlug || sub)}`;
+      const basePath = getCategoryHref(
+        state.shopCategory || 'all',
+        state.shopSubcategory || ''
+      );
+      const q = (state.searchQuery || '').trim();
+      return q ? `${basePath}?q=${encodeURIComponent(q)}` : basePath;
     }
 
     case 'blog': {
@@ -253,6 +301,7 @@ export function parseUrlToRouteState(
       activeView: 'shop',
       shopCategory: resolvedCategory,
       shopSubcategory: resolvedSubcategory,
+      searchQuery: (params.get('q') || '').trim(),
     };
   }
 
