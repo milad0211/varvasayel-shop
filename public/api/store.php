@@ -1719,6 +1719,154 @@ if ($method === 'GET') {
 // 7. POST ACTIONS (100% PDO PREPARED STATEMENTS & TRANSACTIONS)
 // ============================================================================
 if ($method === 'POST') {
+    // 7.00 ADMIN IMAGE UPLOAD ENDPOINT (?action=upload_image&folder=categories)
+    // Placed before strict JSON body parsing so multipart/form-data file uploads work seamlessly.
+    if ($action === 'upload_image') {
+        $rawForAuth = '';
+        $jsonBodyForAuth = null;
+        if (empty($_FILES['file'])) {
+            $rawForAuth = (string)file_get_contents('php://input');
+            $decoded = $rawForAuth !== '' ? json_decode($rawForAuth, true) : null;
+            if (is_array($decoded)) {
+                $jsonBodyForAuth = $decoded;
+            }
+        }
+        $authPayload = is_array($jsonBodyForAuth) ? $jsonBodyForAuth : $_POST;
+        $token = getRequestAdminToken($authPayload);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $allowedFolders = ['categories', 'products', 'banners'];
+        $rawFolder = strtolower(trim((string)($_GET['folder'] ?? $authPayload['folder'] ?? 'categories')));
+        $safeFolder = in_array($rawFolder, $allowedFolders, true) ? $rawFolder : 'categories';
+
+        $allowedMimes = [
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+            'image/webp' => 'webp',
+            'image/gif'  => 'gif',
+        ];
+        $maxBytes = 5 * 1024 * 1024; // 5 MB
+        $binaryData = null;
+
+        if (!empty($_FILES['file']) && is_array($_FILES['file'])) {
+            $uploadErr = (int)($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE);
+            if ($uploadErr !== UPLOAD_ERR_OK) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'خطا در دریافت فایل تصویر (کد ' . $uploadErr . ').'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $tmpPath = (string)($_FILES['file']['tmp_name'] ?? '');
+            $fileSize = (int)($_FILES['file']['size'] ?? 0);
+            if ($tmpPath === '' || !is_uploaded_file($tmpPath) || $fileSize <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'فایل تصویر معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            if ($fileSize > $maxBytes) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'حجم تصویر نباید بیشتر از ۵ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $binaryData = @file_get_contents($tmpPath);
+        } elseif (is_array($jsonBodyForAuth) && !empty($jsonBodyForAuth['imageData'])) {
+            $dataUri = trim((string)$jsonBodyForAuth['imageData']);
+            if (preg_match('/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+\/=\s]+)$/i', $dataUri, $m)) {
+                $decodedBin = base64_decode(preg_replace('/\s+/', '', $m[1]), true);
+                if ($decodedBin !== false && strlen($decodedBin) > 0) {
+                    if (strlen($decodedBin) > $maxBytes) {
+                        http_response_code(413);
+                        echo json_encode(['ok' => false, 'error' => 'حجم تصویر نباید بیشتر از ۵ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
+                        exit;
+                    }
+                    $binaryData = $decodedBin;
+                }
+            }
+        }
+
+        if (!is_string($binaryData) || $binaryData === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'هیچ فایل تصویری ارسال نشده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Strict binary image signature & MIME verification
+        $detectedMime = '';
+        if (function_exists('finfo_open')) {
+            $finfo = @finfo_open(FILEINFO_MIME_TYPE);
+            if ($finfo) {
+                $detectedMime = (string)@finfo_buffer($finfo, $binaryData);
+                @finfo_close($finfo);
+            }
+        }
+        $imgInfo = @getimagesizefromstring($binaryData);
+        if (!$imgInfo || empty($imgInfo['mime'])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'فایل انتخاب‌شده یک تصویر معتبر (JPG/PNG/WebP/GIF) نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $verifiedMime = strtolower((string)$imgInfo['mime']);
+        if ($detectedMime !== '' && strtolower($detectedMime) !== $verifiedMime) {
+            // Allow jpeg/jpg alias while rejecting polyglots
+            $normDetected = strtolower($detectedMime) === 'image/jpg' ? 'image/jpeg' : strtolower($detectedMime);
+            $normVerified = $verifiedMime === 'image/jpg' ? 'image/jpeg' : $verifiedMime;
+            if ($normDetected !== $normVerified) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'نوع فایل تصویر با محتوای آن مطابقت ندارد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        }
+        if ($verifiedMime === 'image/jpg') {
+            $verifiedMime = 'image/jpeg';
+        }
+        if (!isset($allowedMimes[$verifiedMime])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'فقط فرمت‌های JPG، PNG، WebP و GIF مجاز هستند.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $ext = $allowedMimes[$verifiedMime];
+        $uploadsBase = dirname(__DIR__) . '/uploads/' . $safeFolder;
+        if (!is_dir($uploadsBase) && !@mkdir($uploadsBase, 0755, true)) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'امکان ایجاد پوشه آپلود روی سرور وجود ندارد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Defense-in-depth: disable script execution inside upload directory
+        $htaccessPath = $uploadsBase . '/.htaccess';
+        if (!file_exists($htaccessPath)) {
+            @file_put_contents(
+                $htaccessPath,
+                "Options -Indexes -ExecCGI\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi)$\">\n  Require all denied\n</FilesMatch>\n"
+            );
+        }
+
+        $prefix = $safeFolder === 'categories' ? 'cat_' : ($safeFolder === 'banners' ? 'bnr_' : 'prd_');
+        $fileName = $prefix . time() . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
+        $targetPath = $uploadsBase . '/' . $fileName;
+
+        if (@file_put_contents($targetPath, $binaryData) === false) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'ذخیره فایل تصویر روی هاست ناموفق بود.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $publicUrl = '/uploads/' . $safeFolder . '/' . $fileName;
+        echo json_encode([
+            'ok'     => true,
+            'url'    => $publicUrl,
+            'mime'   => $verifiedMime,
+            'size'   => strlen($binaryData),
+            'width'  => (int)($imgInfo[0] ?? 0),
+            'height' => (int)($imgInfo[1] ?? 0),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
     $rawInput = file_get_contents('php://input');
     $body = $rawInput ? json_decode($rawInput, true) : null;
     if (!is_array($body)) {

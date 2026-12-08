@@ -16,6 +16,7 @@ import {
   Gift,
   Globe,
   Headphones,
+  ImagePlus,
   Layers,
   LayoutDashboard,
   Lock,
@@ -363,6 +364,7 @@ export function AdminDashboardView({
   const [catFormTitle, setCatFormTitle] = useState('');
   const [catFormDesc, setCatFormDesc] = useState('');
   const [catFormVisualKey, setCatFormVisualKey] = useState('cat-home');
+  const [isUploadingCategoryImage, setIsUploadingCategoryImage] = useState(false);
   const [catFormSubcategoriesText, setCatFormSubcategoriesText] = useState('');
   const [showNewCatForm, setShowNewCatForm] = useState(false);
   const [newSubcatInputs, setNewSubcatInputs] = useState<Record<string, string>>({});
@@ -573,6 +575,49 @@ export function AdminDashboardView({
     setCatFormSubcategoriesText(cat.subcategories.join('، '));
   };
 
+  const handleUploadCategoryImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type.toLowerCase())) {
+      showToast('فقط تصاویر با فرمت JPG، PNG، WebP یا GIF مجاز هستند.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('حجم تصویر انتخاب‌شده نباید بیشتر از ۵ مگابایت باشد.');
+      return;
+    }
+
+    setIsUploadingCategoryImage(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('folder', 'categories');
+
+      const res = await fetch('/api/store.php?action=upload_image&folder=categories', {
+        method: 'POST',
+        headers: {
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && typeof data.url === 'string') {
+        setCatFormVisualKey(data.url);
+        showToast('تصویر دسته با موفقیت روی سرور آپلود شد ✓ برای ثبت نهایی دکمه ذخیره را بزنید.');
+      } else {
+        showToast(data?.error || 'خطا در آپلود تصویر روی سرور. لطفاً مجدد تلاش کنید.');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور برای آپلود تصویر.');
+    } finally {
+      setIsUploadingCategoryImage(false);
+    }
+  };
+
   const handleSaveNewCategory = (e: FormEvent) => {
     e.preventDefault();
     if (!catFormTitle.trim()) return;
@@ -580,12 +625,13 @@ export function AdminDashboardView({
       .split(/[,،\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const cleanedVisual = catFormVisualKey.trim() || 'cat-home';
     const newCat: CategoryMeta = {
       id: `dept_${Date.now()}`,
       title: catFormTitle.trim(),
       description:
         catFormDesc.trim() || `مجموعه منتخب کالاهای ${catFormTitle.trim()} با ضمانت اصالت`,
-      visualKey: catFormVisualKey,
+      visualKey: cleanedVisual,
       subcategories: subList.length > 0 ? subList : ['کالاهای منتخب'],
     };
     onUpdateCategories([...categories, newCat]);
@@ -600,6 +646,7 @@ export function AdminDashboardView({
       .split(/[,،\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const cleanedVisual = catFormVisualKey.trim() || 'cat-home';
     onUpdateCategories(
       categories.map((c) =>
         c.id === catId
@@ -607,7 +654,7 @@ export function AdminDashboardView({
               ...c,
               title: catFormTitle.trim(),
               description: catFormDesc.trim() || c.description,
-              visualKey: catFormVisualKey,
+              visualKey: cleanedVisual,
               subcategories: subList.length > 0 ? subList : ['کالاهای منتخب'],
             }
           : c
@@ -2860,19 +2907,103 @@ jobs:
 
                           <div>
                             <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                              آیکون و تصویر گرافیکی دپارتمان
+                              آیکون گرافیکی پیش‌فرض دپارتمان
                             </label>
                             <select
-                              value={catFormVisualKey}
-                              onChange={(e) => setCatFormVisualKey(e.target.value)}
+                              value={
+                                VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey)
+                                  ? catFormVisualKey
+                                  : '__custom__'
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== '__custom__') {
+                                  setCatFormVisualKey(e.target.value);
+                                }
+                              }}
                               className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
                             >
+                              {!VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey) && (
+                                <option value="__custom__">
+                                  تصویر اختصاصی انتخاب‌شده (آپلود / لینک مستقیم)
+                                </option>
+                              )}
                               {VISUAL_ICON_OPTIONS.map((opt) => (
                                 <option key={opt.key} value={opt.key}>
                                   {opt.label}
                                 </option>
                               ))}
                             </select>
+                          </div>
+                        </div>
+
+                        {/* Category Custom Image Upload & Live Preview */}
+                        <div className="rounded-2xl bg-white/95 border border-[#DDD6FE] p-3.5 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                          <div className="w-20 h-20 rounded-2xl border-2 border-[#C4B5FD] bg-[#FAF9F6] overflow-hidden shrink-0 shadow-xs">
+                            <SafeImage
+                              src={catFormVisualKey || 'cat-home'}
+                              alt={catFormTitle || 'پیش‌نمایش تصویر دسته'}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="flex-1 w-full space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-black text-[#4C1D95]">
+                                  تصویر اختصاصی دپارتمان (آپلود از سیستم یا لینک مستقیم)
+                                </p>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  فرمت‌های مجاز: JPG، PNG، WebP، GIF — حداکثر ۵ مگابایت (ابعاد پیشنهادی مربعی ۵۰۰×۵۰۰)
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label
+                                  className={`cursor-pointer inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition-colors shadow-xs ${
+                                    isUploadingCategoryImage
+                                      ? 'bg-slate-200 text-slate-500 pointer-events-none'
+                                      : 'bg-[#6D28D9] hover:bg-[#5B21B6] text-white'
+                                  }`}
+                                >
+                                  <ImagePlus className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isUploadingCategoryImage
+                                      ? 'در حال آپلود تصویر...'
+                                      : 'آپلود تصویر از سیستم'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    onChange={handleUploadCategoryImage}
+                                    disabled={isUploadingCategoryImage}
+                                    className="hidden"
+                                  />
+                                </label>
+                                {!VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCatFormVisualKey('cat-home')}
+                                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 text-[11px] font-extrabold transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف تصویر</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={
+                                VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey)
+                                  ? ''
+                                  : catFormVisualKey
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value.trim();
+                                setCatFormVisualKey(val || 'cat-home');
+                              }}
+                              placeholder="یا لینک مستقیم تصویر را اینجا وارد کنید (مثلاً: /uploads/categories/... یا https://...)"
+                              className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-[11px] font-latin text-left"
+                            />
                           </div>
                         </div>
 
@@ -2965,21 +3096,111 @@ jobs:
                                 />
                               </div>
 
-                              <div>
-                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                                  آیکون گرافیکی
-                                </label>
-                                <select
-                                  value={catFormVisualKey}
-                                  onChange={(e) => setCatFormVisualKey(e.target.value)}
-                                  className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-xs"
-                                >
-                                  {VISUAL_ICON_OPTIONS.map((opt) => (
-                                    <option key={opt.key} value={opt.key}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
+                              {/* Edit Category Image / Visual Picker */}
+                              <div className="rounded-2xl bg-[#FAF9F6] border border-[#DDD6FE] p-3 space-y-2.5">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-16 h-16 rounded-2xl border-2 border-[#C4B5FD] bg-white overflow-hidden shrink-0">
+                                    <SafeImage
+                                      src={catFormVisualKey || 'cat-home'}
+                                      alt={catFormTitle || cat.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </div>
+                                  <div className="flex-1 min-w-0 space-y-1.5">
+                                    <span className="block text-[11px] font-black text-[#4C1D95]">
+                                      تصویر یا آیکون دپارتمان
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <label
+                                        className={`cursor-pointer inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
+                                          isUploadingCategoryImage
+                                            ? 'bg-slate-200 text-slate-500 pointer-events-none'
+                                            : 'bg-[#6D28D9] hover:bg-[#5B21B6] text-white'
+                                        }`}
+                                      >
+                                        <ImagePlus className="w-3.5 h-3.5" />
+                                        <span>
+                                          {isUploadingCategoryImage
+                                            ? 'در حال آپلود...'
+                                            : 'آپلود تصویر جدید'}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp,image/gif"
+                                          onChange={handleUploadCategoryImage}
+                                          disabled={isUploadingCategoryImage}
+                                          className="hidden"
+                                        />
+                                      </label>
+                                      {!VISUAL_ICON_OPTIONS.some(
+                                        (o) => o.key === catFormVisualKey
+                                      ) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setCatFormVisualKey('cat-home')}
+                                          className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-2.5 py-1.5 text-[11px] font-bold transition-colors"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>بازگشت به آیکون</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 gap-2">
+                                  <div>
+                                    <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                                      یا انتخاب از آیکون‌های آماده:
+                                    </label>
+                                    <select
+                                      value={
+                                        VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey)
+                                          ? catFormVisualKey
+                                          : '__custom__'
+                                      }
+                                      onChange={(e) => {
+                                        if (e.target.value !== '__custom__') {
+                                          setCatFormVisualKey(e.target.value);
+                                        }
+                                      }}
+                                      className="ds-input w-full !bg-white px-3 py-1.5 text-xs"
+                                    >
+                                      {!VISUAL_ICON_OPTIONS.some(
+                                        (o) => o.key === catFormVisualKey
+                                      ) && (
+                                        <option value="__custom__">
+                                          تصویر اختصاصی فعلی (آپلود / لینک مستقیم)
+                                        </option>
+                                      )}
+                                      {VISUAL_ICON_OPTIONS.map((opt) => (
+                                        <option key={opt.key} value={opt.key}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10.5px] font-bold text-slate-500 mb-1">
+                                      یا لینک مستقیم تصویر (URL):
+                                    </label>
+                                    <input
+                                      type="text"
+                                      dir="ltr"
+                                      value={
+                                        VISUAL_ICON_OPTIONS.some((o) => o.key === catFormVisualKey)
+                                          ? ''
+                                          : catFormVisualKey
+                                      }
+                                      onChange={(e) => {
+                                        const val = e.target.value.trim();
+                                        setCatFormVisualKey(val || 'cat-home');
+                                      }}
+                                      placeholder="/uploads/categories/... یا https://..."
+                                      className="ds-input w-full !bg-white px-3 py-1.5 text-[11px] font-latin text-left"
+                                    />
+                                  </div>
+                                </div>
                               </div>
 
                               <div>
@@ -3033,7 +3254,7 @@ jobs:
                                       src={cat.visualKey}
                                       alt={cat.title}
                                       compact
-                                      className="w-full h-full"
+                                      className="w-full h-full object-cover"
                                     />
                                   </div>
                                   <div>

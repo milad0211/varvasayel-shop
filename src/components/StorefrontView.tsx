@@ -481,7 +481,7 @@ export function StorefrontView({
                   <SafeImage
                     src={cat.visualKey}
                     alt={`خرید اینترنتی ${cat.title} در فروشگاه وروسایل`}
-                    className="w-full h-full rounded-2xl"
+                    className="w-full h-full rounded-2xl object-cover"
                   />
                 </div>
 
