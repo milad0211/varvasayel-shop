@@ -584,12 +584,14 @@ function applyProductSyncWithFinancialGuardrails(
         ];
     }
 
-    // GUARDRAIL 2: Out-of-Stock Handling — set in_stock = 0 and stock_qty = 0, NEVER delete the row
+    // GUARDRAIL 2: Out-of-Stock Handling — set in_stock = 0 and stock_qty = 0, clear stale review flags, NEVER delete the row
     if (!$detectedInStock) {
         $stmt = $pdo->prepare("
             UPDATE products
             SET in_stock = 0,
                 stock_qty = 0,
+                needs_review = 0,
+                pending_source_price = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = :id
         ");
