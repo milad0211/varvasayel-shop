@@ -281,7 +281,9 @@ export async function fetchAuthenticatedCustomerData(): Promise<{
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
     if (!data?.ok) return null;
-    const profile = data.profile ? buildProfileFromServerDto(data.profile) : undefined;
+    const profile = data.profile
+      ? hydrateServerProfile(data.profile, String(data.customerPhone || ''))
+      : undefined;
     const wishlistIds = Array.isArray(data.wishlistIds)
       ? data.wishlistIds.filter(
           (id: unknown): id is string => typeof id === 'string' && id.trim() !== ''
