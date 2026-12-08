@@ -14,6 +14,61 @@ export function formatToman(amount: number): string {
 }
 
 /**
+ * Formats a Date / ISO timestamp into exact Persian Jalali date + Asia/Tehran clock time
+ * (e.g. "۱۸ آذر ۱۴۰۵ — ساعت ۰۰:۲۵"). Never returns a vague "هم‌اکنون".
+ */
+export function formatJalaliDateTime(
+  input: Date | string | number = new Date(),
+  includeTime = true
+): string {
+  const dt = input instanceof Date ? input : new Date(input);
+  const safeDate = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  try {
+    const datePart = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(safeDate);
+    if (!includeTime) return datePart;
+    const timePart = new Intl.DateTimeFormat('fa-IR', {
+      timeZone: 'Asia/Tehran',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(safeDate);
+    return `${datePart} — ساعت ${timePart}`;
+  } catch {
+    return toPersianDigits(safeDate.toLocaleString('fa-IR'));
+  }
+}
+
+/**
+ * Downloads a UTF-8 BOM CSV file that opens cleanly in Microsoft Excel with Persian RTL text.
+ */
+export function downloadPersianCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number)[][]
+): void {
+  const csvLines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+  ];
+  const blob = new Blob(['\uFEFF' + csvLines.join('\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
  * Smart Pricing Engine formula:
  * final_price = ceil((source_price * (1 + cash_margin_percent / 100)) / round_step) * round_step
  */

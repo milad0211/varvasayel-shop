@@ -389,26 +389,27 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
                     :code, :cn, :ph, :ct, :ad, :pc,
                     :sm, :pt, :pm, 'pending_payment',
                     :gw, :cc, :da, :sub,
-                    :sc, :tot, 'pending', :tcode, 'هم‌اکنون'
+                    :sc, :tot, 'pending', :tcode, :clabel
                 )
             ");
             $insOrd->execute([
-                ':code'  => $orderCode,
-                ':cn'    => $customerName,
-                ':ph'    => $mobile,
-                ':ct'    => $city,
-                ':ad'    => $address,
-                ':pc'    => $postalCode,
-                ':sm'    => $shippingMethod,
-                ':pt'    => $paymentType,
-                ':pm'    => $rawPayMethod,
-                ':gw'    => $activeProviderName,
-                ':cc'    => $couponCode !== '' ? $couponCode : null,
-                ':da'    => $discountAmount,
-                ':sub'   => $subtotal,
-                ':sc'    => $shippingCost,
-                ':tot'   => $totalAmountToman,
-                ':tcode' => $orderCode,
+                ':code'   => $orderCode,
+                ':cn'     => $customerName,
+                ':ph'     => $mobile,
+                ':ct'     => $city,
+                ':ad'     => $address,
+                ':pc'     => $postalCode,
+                ':sm'     => $shippingMethod,
+                ':pt'     => $paymentType,
+                ':pm'     => $rawPayMethod,
+                ':gw'     => $activeProviderName,
+                ':cc'     => $couponCode !== '' ? $couponCode : null,
+                ':da'     => $discountAmount,
+                ':sub'    => $subtotal,
+                ':sc'     => $shippingCost,
+                ':tot'    => $totalAmountToman,
+                ':tcode'  => $orderCode,
+                ':clabel' => formatMysqlTimestampToJalaliTehran(null, true),
             ]);
             $orderDbId = (int)$pdo->lastInsertId();
         }
@@ -1043,7 +1044,9 @@ if ($action === 'verify') {
 
         $verifiedOrderSnapshot = [
             'trackingCode'     => (string)$orderRow['order_code'],
-            'createdAt'        => (string)($orderRow['created_at_label'] ?? 'هم‌اکنون'),
+            'createdAt'        => !isPlaceholderNowLabel($orderRow['created_at_label'] ?? null)
+                ? (string)$orderRow['created_at_label']
+                : formatMysqlTimestampToJalaliTehran((string)($orderRow['created_at'] ?? ''), true),
             'customerName'     => (string)($orderRow['customer_name'] ?? 'خریدار وروسایل'),
             'customerPhone'    => (string)($orderRow['phone'] ?? ''),
             'city'             => (string)($orderRow['city'] ?? ''),

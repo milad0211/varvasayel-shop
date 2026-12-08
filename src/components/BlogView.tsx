@@ -21,6 +21,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { BlogPost, Product, ThemeConfig } from '../types';
 import {
+  formatJalaliDateTime,
   formatToman,
   toPersianDigits,
 } from '../utils/format';
@@ -127,7 +128,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
       [activePost.id]: [
         {
           name: commentName.trim(),
-          date: 'هم‌اکنون',
+          date: formatJalaliDateTime(new Date()),
           text: commentText.trim(),
         },
         ...(prev[activePost.id] ?? []),

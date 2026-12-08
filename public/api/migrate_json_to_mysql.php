@@ -406,6 +406,16 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                 $wStmt = $pdo->prepare($wSql);
                 $wStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
+            $chkOosRev = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'clear_stale_oos_reviews_v1' LIMIT 1");
+            $chkOosRev->execute();
+            if ($chkOosRev->fetchColumn() === false) {
+                $pdo->exec("UPDATE products SET needs_review = 0, pending_source_price = NULL WHERE (in_stock = 0 OR stock_qty <= 0) AND needs_review = 1");
+                $rSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('clear_stale_oos_reviews_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('clear_stale_oos_reviews_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $rStmt = $pdo->prepare($rSql);
+                $rStmt->execute([':v' => json_encode(['cleanedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
             return;
         }
 
@@ -495,6 +505,68 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
             }
         }
     }
+}
+
+/**
+ * Pure PHP Gregorian -> Persian Jalali converter + Asia/Tehran date-time formatter.
+ * Works reliably on every cPanel PHP 8 host regardless of ext-intl availability.
+ */
+function gregorianToJalaliYmd(int $gy, int $gm, int $gd): array {
+    $gdm = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    $gy2 = ($gm > 2) ? ($gy + 1) : $gy;
+    $days = 355666 + (365 * $gy) + (int)(($gy2 + 3) / 4) - (int)(($gy2 + 99) / 100) + (int)(($gy2 + 399) / 400) + $gd + $gdm[$gm - 1];
+    $jy = -1595 + (33 * (int)($days / 12053));
+    $days %= 12053;
+    $jy += 4 * (int)($days / 1461);
+    $days %= 1461;
+    if ($days > 365) {
+        $jy += (int)(($days - 1) / 365);
+        $days = ($days - 1) % 365;
+    }
+    if ($days < 186) {
+        $jm = 1 + (int)($days / 31);
+        $jd = 1 + ($days % 31);
+    } else {
+        $jm = 7 + (int)(($days - 186) / 30);
+        $jd = 1 + (($days - 186) % 30);
+    }
+    return [$jy, $jm, $jd];
+}
+
+function toPersianDigitsPhp(string $str): string {
+    return str_replace(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'], ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'], $str);
+}
+
+function formatMysqlTimestampToJalaliTehran(?string $rawTs = null, bool $includeTime = true): string {
+    $months = [
+        1 => 'فروردین', 2 => 'اردیبهشت', 3 => 'خرداد', 4 => 'تیر',
+        5 => 'مرداد', 6 => 'شهریور', 7 => 'مهر', 8 => 'آبان',
+        9 => 'آذر', 10 => 'دی', 11 => 'بهمن', 12 => 'اسفند',
+    ];
+    try {
+        $tzTehran = new DateTimeZone('Asia/Tehran');
+        $clean = trim((string)($rawTs ?? ''));
+        if ($clean === '' || $clean === '0000-00-00 00:00:00') {
+            $dt = new DateTimeImmutable('now', $tzTehran);
+        } else {
+            $dt = (new DateTimeImmutable($clean))->setTimezone($tzTehran);
+        }
+        [$jy, $jm, $jd] = gregorianToJalaliYmd((int)$dt->format('Y'), (int)$dt->format('n'), (int)$dt->format('j'));
+        $monthName = $months[$jm] ?? (string)$jm;
+        $datePart = toPersianDigitsPhp((string)$jd) . ' ' . $monthName . ' ' . toPersianDigitsPhp((string)$jy);
+        if (!$includeTime) {
+            return $datePart;
+        }
+        $timePart = toPersianDigitsPhp($dt->format('H:i'));
+        return $datePart . ' — ساعت ' . $timePart;
+    } catch (Throwable $e) {
+        return toPersianDigitsPhp(date('Y/m/d H:i'));
+    }
+}
+
+function isPlaceholderNowLabel(?string $label): bool {
+    $t = trim((string)($label ?? ''));
+    return $t === '' || $t === 'هم‌اکنون' || $t === 'هم اکنون' || $t === 'لحظاتی پیش';
 }
 
 /**

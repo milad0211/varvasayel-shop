@@ -5,6 +5,7 @@ import {
   Boxes,
   Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Database,
   Download,
@@ -61,6 +62,7 @@ import {
 import {
   calculateDiscountPercent,
   calculateSmartFinalPrice,
+  downloadPersianCsv,
   formatToman,
   toPersianDigits,
 } from '../utils/format';
@@ -218,7 +220,9 @@ export function AdminDashboardView({
   const [mihanSyncReport, setMihanSyncReport] = useState<{
     autoDailySyncEnabled: boolean;
     syncIntervalHours: number;
+    scheduleDescription?: string;
     lastSyncAt: string;
+    lastSyncAtFa?: string;
     nextScheduledSyncAt: string;
     totalCatalogProducts: number;
     matchedInReference: number;
@@ -226,6 +230,24 @@ export function AdminDashboardView({
     outOfStockCount: number;
     priceUpdatedCount: number;
     volatilityShieldAlertsCount: number;
+    directSyncSummary?: {
+      checkedCount: number;
+      updatedCount: number;
+      outOfStockCount: number;
+      flaggedCount: number;
+      errorCount: number;
+    } | null;
+    recentLogs?: Array<{
+      id: number;
+      ranAt: string;
+      ranAtFa: string;
+      triggerMode: string;
+      checkedCount: number;
+      updatedCount: number;
+      outOfStockCount: number;
+      flaggedCount: number;
+      errorCount: number;
+    }>;
     sampleSyncedItems?: Array<{
       id: string;
       sku: string;
@@ -258,11 +280,15 @@ export function AdminDashboardView({
         if (data?.ok && data.report) {
           setMihanSyncReport(data.report);
           if (force) {
+            const sum = data.report.directSyncSummary;
             showToast(
-              `همگام‌سازی با میهن‌استور انجام شد (${toPersianDigits(
-                data.report.matchedInReference
-              )} کالا بررسی شد) ✓`
+              sum
+                ? `همگام‌سازی زنده میهن‌استور انجام شد (${toPersianDigits(sum.checkedCount)} کالا بررسی، ${toPersianDigits(sum.updatedCount)} قیمت و ${toPersianDigits(sum.outOfStockCount)} ناموجودی) ✓`
+                : `همگام‌سازی با میهن‌استور انجام شد ✓`
             );
+            if (onRefreshOrdersNow) {
+              await onRefreshOrdersNow();
+            }
           }
         }
       }
@@ -303,6 +329,7 @@ export function AdminDashboardView({
   // Products Filter & Add Modal State
   const [productQuery, setProductQuery] = useState('');
   const [productCatFilter, setProductCatFilter] = useState<CategoryId>('all');
+  const [productStockFilter, setProductStockFilter] = useState<'all' | 'in_stock' | 'out_of_stock'>('all');
   const [onlyNeedsReviewFilter, setOnlyNeedsReviewFilter] = useState(false);
   const [adminProdVisibleCount, setAdminProdVisibleCount] = useState<number>(25);
   const [showAddProductModal, setShowAddProductModal] = useState(false);
@@ -470,14 +497,18 @@ export function AdminDashboardView({
   );
 
   const needsReviewProducts = useMemo(
-    () => products.filter((p) => Boolean(p.needsReview)),
+    () => products.filter((p) => Boolean(p.needsReview) && p.stock > 0 && p.inStock !== false),
     [products]
   );
 
   const filteredProducts = useMemo(() => {
     const q = productQuery.trim().toLowerCase();
     return products.filter((p) => {
-      if (onlyNeedsReviewFilter && !p.needsReview) return false;
+      if (onlyNeedsReviewFilter && !(Boolean(p.needsReview) && p.stock > 0 && p.inStock !== false)) {
+        return false;
+      }
+      if (productStockFilter === 'in_stock' && (p.stock <= 0 || p.inStock === false)) return false;
+      if (productStockFilter === 'out_of_stock' && p.stock > 0 && p.inStock !== false) return false;
       if (productCatFilter !== 'all' && p.category !== productCatFilter) return false;
       if (
         q &&
@@ -490,7 +521,7 @@ export function AdminDashboardView({
       }
       return true;
     });
-  }, [products, productQuery, productCatFilter, onlyNeedsReviewFilter]);
+  }, [products, productQuery, productCatFilter, productStockFilter, onlyNeedsReviewFilter]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearchQuery.trim().toLowerCase();
@@ -767,6 +798,116 @@ export function AdminDashboardView({
     showToast(
       `قیمت جدید «${prod.title}» (${formatToman(newFinalPrice)} تومان) تایید و در فروشگاه منتشر شد ✓`
     );
+  };
+
+  const handleDismissFlaggedProductPrice = async (prod: Product) => {
+    try {
+      await fetch('/api/store.php?action=dismiss_flagged_price', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ productId: prod.id }),
+      });
+    } catch {
+      // fallback to local state sync
+    }
+    onUpdateProducts(
+      products.map((p) =>
+        p.id === prod.id
+          ? { ...p, pendingSourcePrice: undefined, needsReview: false }
+          : p
+      )
+    );
+    showToast(`تغییر قیمت مشکوک «${prod.title}» رد شد و قیمت فعلی سایت حفظ گردید ✓`);
+  };
+
+  const handleExportProductsCsv = () => {
+    const headers = [
+      'کد SKU',
+      'عنوان محصول',
+      'دسته‌بندی',
+      'قیمت خرید مرجع (تومان)',
+      'حاشیه سود (٪)',
+      'قیمت فروش سایت (تومان)',
+      'موجودی',
+      'وضعیت',
+      'لینک مرجع میهن‌استور',
+    ];
+    const rows = filteredProducts.map((p) => [
+      p.sku,
+      p.title,
+      getCategoryLabel(p.category, categories),
+      p.sourcePrice ?? 0,
+      p.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40,
+      p.price,
+      p.stock,
+      p.stock > 0 && p.inStock !== false ? 'موجود' : 'ناموجود',
+      p.sourceUrl || '',
+    ]);
+    downloadPersianCsv(
+      `varvasayel-products-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+    showToast(`فایل اکسل ${toPersianDigits(rows.length)} محصول با موفقیت دانلود شد ✓`);
+  };
+
+  const handleExportOrdersCsv = () => {
+    const headers = [
+      'کد سفارش',
+      'تاریخ و ساعت ثبت',
+      'نام خریدار',
+      'شماره موبایل',
+      'شهر',
+      'آدرس کامل پستی',
+      'کد پستی',
+      'شیوه ارسال',
+      'وضعیت سفارش',
+      'کد رهگیری پستی',
+      'مبلغ کل (تومان)',
+      'اقلام سفارش',
+    ];
+    const rows = filteredOrders.map((o) => [
+      o.trackingCode,
+      o.createdAt,
+      o.customerName,
+      o.customerPhone,
+      o.city,
+      o.address,
+      o.postalCode || '',
+      o.shippingMethod === 'tipax' ? 'تیپاکس' : 'پست پیشتاز',
+      ORDER_STATUS_META[o.status]?.label || o.status,
+      o.postalTrackingCode || '',
+      o.total,
+      o.items.map((it) => `${it.title} (${it.quantity} عدد)`).join(' | '),
+    ]);
+    downloadPersianCsv(
+      `varvasayel-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+    showToast(`فایل اکسل ${toPersianDigits(rows.length)} سفارش با موفقیت دانلود شد ✓`);
+  };
+
+  const handleCopyOrderShippingInfo = async (ord: Order) => {
+    const text = [
+      `سفارش: ${ord.trackingCode}`,
+      `گیرنده: ${ord.customerName}`,
+      `موبایل: ${ord.customerPhone}`,
+      `شهر: ${ord.city}`,
+      `آدرس: ${ord.address}`,
+      `کد پستی: ${ord.postalCode || 'ثبت نشده'}`,
+      `اقلام: ${ord.items.map((i) => `${i.title} × ${i.quantity}`).join('، ')}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`مشخصات پستی سفارش ${ord.trackingCode} کپی شد ✓`);
+    } catch {
+      showToast('امکان کپی خودکار نبود؛ لطفاً از پنجره چاپ فاکتور استفاده کنید.');
+    }
   };
 
   const handleBulkRecalculateAllSmartPrices = () => {
@@ -3012,6 +3153,15 @@ jobs:
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportProductsCsv}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 px-3.5 py-2.5 text-xs font-extrabold transition-colors"
+                    >
+                      <Download className="w-4 h-4 text-[#6D28D9]" />
+                      <span>خروجی اکسل (CSV)</span>
+                    </button>
+
                     <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1]/80 border border-teal-200 text-[#0F766E] px-3.5 py-2.5 text-xs font-extrabold transition-colors">
                       <Upload className="w-4 h-4" />
                       <span>وارد کردن CSV ووکامرس</span>
@@ -3059,6 +3209,43 @@ jobs:
                       </option>
                     ))}
                   </select>
+
+                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-[#FAF9F6] p-1 gap-1">
+                    {(
+                      [
+                        ['all', `همه (${toPersianDigits(products.length)})`],
+                        [
+                          'in_stock',
+                          `موجود (${toPersianDigits(
+                            products.filter((p) => p.stock > 0 && p.inStock !== false).length
+                          )})`,
+                        ],
+                        [
+                          'out_of_stock',
+                          `ناموجود (${toPersianDigits(
+                            products.filter((p) => p.stock <= 0 || p.inStock === false).length
+                          )})`,
+                        ],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setProductStockFilter(key)}
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-colors ${
+                          productStockFilter === key
+                            ? key === 'out_of_stock'
+                              ? 'bg-rose-600 text-white'
+                              : key === 'in_stock'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#141229] text-white'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
 
                   <button
                     type="button"
@@ -3306,14 +3493,24 @@ jobs:
                                   : ''}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleApproveFlaggedProductPrice(prod)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 text-xs font-black shadow-2xs transition-colors cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>تایید قیمت جدید</span>
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleApproveFlaggedProductPrice(prod)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 text-xs font-black shadow-2xs transition-colors cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>تایید قیمت جدید</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDismissFlaggedProductPrice(prod)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>رد و حفظ فعلی</span>
+                              </button>
+                            </div>
                           </div>
                         )}
 
@@ -3671,6 +3868,15 @@ jobs:
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        onClick={handleExportOrdersCsv}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 px-3.5 py-2 text-xs font-extrabold text-slate-700 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#6D28D9]" />
+                        <span>خروجی اکسل سفارش‌ها</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleManualRefreshOrders}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-teal-200 px-3.5 py-2 text-xs font-extrabold text-[#0F766E] transition-colors"
                       >
@@ -3869,14 +4075,22 @@ jobs:
                                   روش پرداخت: پرداخت آنلاین درگاه بانکی شاپرک
                                 </span>
 
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedInvoiceOrder(ord)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  <span>چاپ فاکتور رسمی و برچسب پستی</span>
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyOrderShippingInfo(ord)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 px-3 py-2 text-xs font-extrabold transition-colors"
+                                  >
+                                    <Copy className="w-3.5 h-3.5 text-[#0D9488]" />
+                                    <span>کپی آدرس پستی</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedInvoiceOrder(ord)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3.5 py-2 text-xs font-extrabold transition-colors"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>چاپ فاکتور رسمی و برچسب پستی</span>
+                                  </button>
                               </div>
                             </div>
 
@@ -4308,12 +4522,14 @@ jobs:
                         آخرین زمان همگام‌سازی موفق
                       </span>
                       <p className="text-sm font-black text-[#141229]">
-                        {mihanSyncReport?.lastSyncAt
-                          ? new Date(mihanSyncReport.lastSyncAt).toLocaleString('fa-IR')
-                          : 'امروز (کرون‌جاب ۲۴ ساعته فعال)'}
+                        {mihanSyncReport?.lastSyncAtFa ||
+                          (mihanSyncReport?.lastSyncAt
+                            ? new Date(mihanSyncReport.lastSyncAt).toLocaleString('fa-IR')
+                            : 'فعال — ۳ نوبت در روز')}
                       </p>
                       <span className="text-[11px] text-emerald-700 font-bold block">
-                        اسکریپت: api/sync_mihanstore.php
+                        {mihanSyncReport?.scheduleDescription ||
+                          '۳ نوبت در روز: ۰۴:۰۰، ۱۲:۰۰ و ۲۰:۰۰ تهران'}
                       </span>
                     </div>
 
@@ -4428,20 +4644,89 @@ jobs:
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() => handleApproveFlaggedProductPrice(item)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-black shadow-xs transition-colors cursor-pointer"
-                              >
-                                <Check className="w-4 h-4" />
-                                <span>تایید قیمت جدید</span>
-                              </button>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveFlaggedProductPrice(item)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-black shadow-xs transition-colors cursor-pointer"
+                                >
+                                  <Check className="w-4 h-4" />
+                                  <span>تایید قیمت جدید</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDismissFlaggedProductPrice(item)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 px-3.5 py-2 text-xs font-extrabold transition-colors cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                  <span>رد و حفظ فعلی</span>
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
                       </div>
                     )}
                   </div>
+
+                  {/* Real MySQL sync_logs Execution History Table */}
+                  {mihanSyncReport?.recentLogs &&
+                    mihanSyncReport.recentLogs.length > 0 && (
+                      <div className="rounded-2xl border border-slate-200 overflow-x-auto">
+                        <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-black text-[#141229]">
+                            تاریخچه اجراهای همگام‌سازی خودکار و دستی (جدول sync_logs دیتابیس MySQL)
+                          </span>
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            زمان‌بندی ۳ نوبته: ۰۴:۰۰ · ۱۲:۰۰ · ۲۰:۰۰ تهران
+                          </span>
+                        </div>
+                        <table className="w-full min-w-[600px] text-right text-xs">
+                          <thead className="bg-white border-b border-slate-200 text-slate-500 font-extrabold">
+                            <tr>
+                              <th className="py-2.5 px-3">زمان اجرا (تهران)</th>
+                              <th className="py-2.5 px-3">منبع اجرا</th>
+                              <th className="py-2.5 px-3">بررسی‌شده</th>
+                              <th className="py-2.5 px-3">آپدیت قیمت</th>
+                              <th className="py-2.5 px-3">ناموجود</th>
+                              <th className="py-2.5 px-3">نوسان مشکوک</th>
+                              <th className="py-2.5 px-3">خطا</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {mihanSyncReport.recentLogs.map((lg) => (
+                              <tr key={lg.id} className="hover:bg-[#FAF9F6]">
+                                <td className="py-2.5 px-3 font-bold text-[#141229]">
+                                  {lg.ranAtFa}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className="rounded-full bg-[#F5F3FF] text-[#5B21B6] px-2.5 py-0.5 text-[10.5px] font-extrabold">
+                                    {lg.triggerMode === 'admin_panel_manual'
+                                      ? 'اجرای دستی مدیر'
+                                      : 'کرون خودکار گیت‌هاب'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 font-black tabular-nums">
+                                  {toPersianDigits(lg.checkedCount)}
+                                </td>
+                                <td className="py-2.5 px-3 font-black text-emerald-700 tabular-nums">
+                                  {toPersianDigits(lg.updatedCount)}
+                                </td>
+                                <td className="py-2.5 px-3 font-black text-rose-600 tabular-nums">
+                                  {toPersianDigits(lg.outOfStockCount)}
+                                </td>
+                                <td className="py-2.5 px-3 font-bold text-amber-700 tabular-nums">
+                                  {toPersianDigits(lg.flaggedCount)}
+                                </td>
+                                <td className="py-2.5 px-3 font-bold text-slate-500 tabular-nums">
+                                  {toPersianDigits(lg.errorCount)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
                   {/* Recent Synced Products Table */}
                   {mihanSyncReport?.sampleSyncedItems &&

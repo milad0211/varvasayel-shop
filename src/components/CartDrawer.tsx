@@ -32,6 +32,7 @@ import {
   ThemeConfig,
 } from '../types';
 import {
+  formatJalaliDateTime,
   formatToman,
   toPersianDigits,
 } from '../utils/format';
@@ -224,7 +225,7 @@ export function CartDrawer({
                 vData.orderCode ||
                 orderCodeToVerify ||
                 `VRV-${Math.floor(10500 + Math.random() * 89000)}`,
-              createdAt: 'هم‌اکنون',
+              createdAt: formatJalaliDateTime(new Date()),
               customerName: customerName || 'خریدار وروسایل',
               customerPhone: customerPhone || '',
               city: city || '',
@@ -538,7 +539,7 @@ export function CartDrawer({
 
         const pendingOrderDraft: Order = {
           trackingCode: draftTrackingCode,
-          createdAt: 'هم‌اکنون',
+          createdAt: formatJalaliDateTime(new Date()),
           customerName: cleanName,
           customerPhone: normalizedPhone,
           city: cleanCity,

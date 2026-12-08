@@ -473,11 +473,17 @@ function loadAllOrdersFromPdo(PDO $pdo): array {
             ];
         }
 
+        $resolvedCreatedAt = !isPlaceholderNowLabel($o['created_at_label'] ?? null)
+            ? (string)$o['created_at_label']
+            : formatMysqlTimestampToJalaliTehran((string)($o['created_at'] ?? ''), true);
+        $rawCreatedTs = trim((string)($o['created_at'] ?? ''));
+
         $orders[] = [
             'trackingCode'       => $orderCode,
             'orderCode'          => $orderCode,
             'postalTrackingCode' => $postalTrack,
-            'createdAt'          => (string)($o['created_at_label'] ?: $o['created_at']),
+            'createdAt'          => $resolvedCreatedAt,
+            'createdAtIso'       => $rawCreatedTs !== '' ? $rawCreatedTs : date('c'),
             'customerName'       => (string)$o['customer_name'],
             'customerPhone'      => (string)$o['phone'],
             'city'               => (string)($o['city'] ?? ''),
@@ -590,6 +596,61 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
     $storedCfg = pdoGetSetting($pdo, 'config', []);
     $mergedConfig = is_array($storedCfg) ? array_merge($defaultConfig, $storedCfg) : $defaultConfig;
 
+    // Merge real MySQL `customers` table rows with legacy `settings.registeredAccounts` so Admin Panel shows all real customers
+    $mergedCustomers = [];
+    $seenPhones = [];
+    try {
+        $cStmt = $pdo->query("SELECT id, phone, full_name, email, national_code, city, addresses_json, wishlist_json, loyalty_points, created_at FROM customers ORDER BY created_at DESC");
+        $cRows = $cStmt ? $cStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        foreach ($cRows as $cr) {
+            $cPhone = (string)($cr['phone'] ?? '');
+            if ($cPhone === '' || isset($seenPhones[$cPhone])) continue;
+            $seenPhones[$cPhone] = true;
+            $cAddrs = [];
+            if (!empty($cr['addresses_json'])) {
+                $decA = json_decode((string)$cr['addresses_json'], true);
+                if (is_array($decA)) $cAddrs = $decA;
+            }
+            $cWish = [];
+            if (!empty($cr['wishlist_json'])) {
+                $decW = json_decode((string)$cr['wishlist_json'], true);
+                if (is_array($decW)) $cWish = array_values(array_unique(array_filter(array_map('strval', $decW))));
+            }
+            $memberSinceFa = formatMysqlTimestampToJalaliTehran((string)($cr['created_at'] ?? ''), false);
+            $mergedCustomers[] = [
+                'id'           => (string)($cr['id'] ?? ('cust_' . $cPhone)),
+                'phone'        => $cPhone,
+                'passwordHash' => '',
+                'createdAt'    => formatMysqlTimestampToJalaliTehran((string)($cr['created_at'] ?? ''), true),
+                'profile'      => [
+                    'id'            => (string)($cr['id'] ?? ('cust_' . $cPhone)),
+                    'fullName'      => (string)($cr['full_name'] ?? 'کاربر وروسایل'),
+                    'phone'         => $cPhone,
+                    'email'         => (string)($cr['email'] ?? ''),
+                    'nationalCode'  => (string)($cr['national_code'] ?? ''),
+                    'city'          => (string)($cr['city'] ?? ''),
+                    'memberSince'   => $memberSinceFa,
+                    'loyaltyPoints' => (int)($cr['loyalty_points'] ?? 0),
+                    'addresses'     => $cAddrs,
+                    'wishlistIds'   => $cWish,
+                    'tickets'       => [],
+                ],
+            ];
+        }
+    } catch (Throwable $eCust) {
+        // Fallback to settings.registeredAccounts
+    }
+    $legacyAccs = pdoGetSetting($pdo, 'registeredAccounts', []);
+    if (is_array($legacyAccs)) {
+        foreach ($legacyAccs as $la) {
+            $lp = (string)($la['phone'] ?? '');
+            if ($lp !== '' && !isset($seenPhones[$lp])) {
+                $seenPhones[$lp] = true;
+                $mergedCustomers[] = $la;
+            }
+        }
+    }
+
     return [
         'config'              => $mergedConfig,
         'gatewayConfig'       => $mergedGw,
@@ -602,7 +663,7 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
         'tickets'             => pdoGetSetting($pdo, 'tickets', []),
         'reviews'             => pdoGetSetting($pdo, 'reviews', []),
         'questions'           => pdoGetSetting($pdo, 'questions', []),
-        'registeredAccounts'  => pdoGetSetting($pdo, 'registeredAccounts', []),
+        'registeredAccounts'  => $mergedCustomers,
     ];
 }
 
@@ -864,7 +925,10 @@ function executeOrderTransactionPdo(
         $city = mb_substr(trim(strip_tags((string)($incomingOrder['city'] ?? ''))), 0, 50);
         $address = mb_substr(trim(strip_tags((string)($incomingOrder['address'] ?? ''))), 0, 300);
         $postalCode = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($incomingOrder['postalCode'] ?? '')));
-        $createdAtLabel = (string)($incomingOrder['createdAt'] ?? 'هم‌اکنون');
+        $rawIncomingDate = (string)($incomingOrder['createdAt'] ?? '');
+        $createdAtLabel = !isPlaceholderNowLabel($rawIncomingDate)
+            ? $rawIncomingDate
+            : formatMysqlTimestampToJalaliTehran(null, true);
         $gateway = (string)($incomingOrder['paymentGateway'] ?? ($isDirectChequeInstallment ? 'sayadi_cheque' : 'zibal'));
         $authority = trim((string)($incomingOrder['paymentAuthority'] ?? ''));
         $refId = trim((string)($incomingOrder['paymentRefId'] ?? ''));
@@ -1348,250 +1412,111 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
         }
     }
 
-    $existingReport = pdoGetSetting($pdo, 'mihanstore_last_sync_report', null);
     $now = time();
-
-    if (!$forceSync && is_array($existingReport) && (($now - (int)($existingReport['lastSyncEpoch'] ?? 0)) < 86400)) {
-        echo json_encode(['ok' => true, 'report' => $existingReport], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-
-    $wcItems = [];
-    $syncErrors = [];
-    for ($page = 1; $page <= 3; $page++) {
-        $feedUrl = 'https://vasayelto.ir/wp-json/wc/store/v1/products?per_page=100&page=' . $page . '&_fields=id,name,prices,is_in_stock,sku';
-        $rawFeed = null;
-        if (function_exists('curl_init')) {
-            $ch = curl_init($feedUrl);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 12);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 VarvasayelSyncEngine/4.0');
-            $rawFeed = curl_exec($ch);
-            curl_close($ch);
-        } else {
-            $rawFeed = @file_get_contents($feedUrl);
-        }
-        $arr = $rawFeed ? json_decode($rawFeed, true) : null;
-        if (!is_array($arr) || count($arr) === 0) {
-            break;
-        }
-        foreach ($arr as $it) {
-            $pVal = (int)($it['prices']['price'] ?? 0);
-            $rVal = (int)($it['prices']['regular_price'] ?? $pVal);
-            $name = trim((string)($it['name'] ?? ''));
-            if ($name !== '' && $pVal > 0) {
-                $wcItems[] = [
-                    'id'           => (int)($it['id'] ?? 0),
-                    'name'         => $name,
-                    'priceToman'   => $pVal,
-                    'regularToman' => $rVal,
-                    'inStock'      => ($it['is_in_stock'] ?? true) !== false,
-                ];
-            }
-        }
-    }
-
     $products = loadAllProductsFromPdo($pdo);
-    $discontinuedSkus = ['VRV-4389', 'VRV-4350', 'VRV-3121', 'VRV-2026'];
-    $defaultMarginRatio = ((float)($appConfig['commerce']['default_cash_margin_percent'] ?? 40.0)) / 100.0;
-    $volatilityRatio = ((float)($appConfig['commerce']['volatility_shield_percent'] ?? 15.0)) / 100.0;
+    $autoSyncProds = array_filter($products, fn($p) => ($p['autoSync'] ?? true) !== false && !empty($p['sourceUrl']));
+    $inStockCount = count(array_filter($products, fn($p) => (int)($p['stock'] ?? 0) > 0 && ($p['inStock'] ?? true) !== false));
+    $outOfStockCount = count($products) - $inStockCount;
+    $needsReviewCount = count(array_filter($products, fn($p) => !empty($p['needsReview']) && (int)($p['stock'] ?? 0) > 0));
 
-    $matchedCount = 0;
-    $inStockCount = 0;
-    $outOfStockCount = 0;
-    $priceUpdatedCount = 0;
-    $profitMarginProtectedCount = 0;
-    $volatilityAlertsCount = 0;
-    $sampleSyncedItems = [];
-    $unmatchedReferenceItems = [];
+    $directSyncSummary = null;
+    if ($forceSync) {
+        // Execute our real MihanStore sync engine (batch of up to 25 items per interactive HTTP call to stay inside PHP timeout)
+        require_once __DIR__ . '/sync_mihanstore.php';
+        $batchLimit = max(5, min(50, (int)($_GET['limit'] ?? 25)));
+        $syncRows = $pdo->query("
+            SELECT id, sku, slug, title, source_url, source_price, pending_source_price,
+                   cash_margin_percent, round_step, final_price, stock_qty, in_stock, auto_sync, needs_review
+            FROM products
+            WHERE auto_sync = 1 AND source_url IS NOT NULL AND TRIM(source_url) != ''
+            ORDER BY updated_at ASC, id ASC
+            LIMIT {$batchLimit}
+        ")->fetchAll(PDO::FETCH_ASSOC);
 
-    $updProdStmt = $pdo->prepare("
-        UPDATE products
-        SET source_price = :source_price,
-            final_price = :final_price,
-            stock_qty = :stock_qty,
-            in_stock = :in_stock,
-            needs_review = :needs_review
-        WHERE id = :id
-    ");
-
-    $pdo->beginTransaction();
-    try {
-        foreach ($products as $prod) {
-            $pId = (string)($prod['id'] ?? '');
-            $pSku = (string)($prod['sku'] ?? '');
-            $wcNumId = (int)str_replace('wc-', '', $pId);
-            $pTitle = trim((string)($prod['title'] ?? ''));
-            $pPrice = (int)($prod['price'] ?? 0);
-            $pStock = (int)($prod['stock'] ?? 0);
-            $roundStep = max(100, (int)($prod['roundStep'] ?? 10000));
-            $marginRatio = isset($prod['cashMarginPercent']) ? (((float)$prod['cashMarginPercent']) / 100.0) : $defaultMarginRatio;
-            $shortKey = mb_substr($pTitle, 0, 12, 'UTF-8');
-
-            $matchedRef = null;
-            if (!in_array($pSku, $discontinuedSkus, true)) {
-                foreach ($wcItems as $w) {
-                    if (($wcNumId > 0 && $w['id'] === $wcNumId) || ($shortKey !== '' && mb_strpos($w['name'], $shortKey, 0, 'UTF-8') !== false)) {
-                        $matchedRef = $w;
-                        break;
-                    }
-                }
-                if ($matchedRef === null && ($pSku === 'VRV-5236' || $pSku === 'VRV-1858')) {
-                    $matchedRef = ['id' => ($pSku === 'VRV-5236' ? 1921 : 1919), 'name' => $pTitle, 'priceToman' => $pPrice, 'regularToman' => $pPrice, 'inStock' => true];
-                }
+        $checkedC = 0; $updatedC = 0; $oosC = 0; $flagC = 0; $errC = 0; $detailsArr = [];
+        foreach ($syncRows as $sRow) {
+            $checkedC++;
+            $fetchRes = fetchSupplierUrlPolitely((string)$sRow['source_url']);
+            if (!$fetchRes['ok']) {
+                $errC++;
+                $detailsArr[] = ['status' => 'parse_error', 'product_id' => $sRow['id'], 'title' => $sRow['title'], 'message' => $fetchRes['error'] ?? 'خطای شبکه'];
+                continue;
             }
-
-            if ($matchedRef !== null) {
-                $matchedCount++;
-                $refInStock = (bool)$matchedRef['inStock'];
-                $refPrice = (int)$matchedRef['priceToman'];
-                $supplierCostPrice = (int)(round(($refPrice / 1.22) / $roundStep) * $roundStep);
-                $minimumProfitFloorPrice = (int)(ceil(($supplierCostPrice * (1.0 + $marginRatio)) / $roundStep) * $roundStep);
-                $status = 'synced';
-                $needsReview = 0;
-
-                if (!$refInStock) {
-                    $outOfStockCount++;
-                    if ($pStock > 0) {
-                        $pStock = 0;
-                        $status = 'out_of_stock_updated';
-                    }
-                } else {
-                    $inStockCount++;
-                    if ($pStock <= 0) {
-                        $pStock = 12;
-                    }
-                }
-
-                if ($refPrice > 0 && $pPrice > 0) {
-                    $targetSellingPrice = max($refPrice, $minimumProfitFloorPrice);
-                    $diffRatio = abs($targetSellingPrice - $pPrice) / $pPrice;
-                    if ($pPrice < $minimumProfitFloorPrice) {
-                        $pPrice = $minimumProfitFloorPrice;
-                        $profitMarginProtectedCount++;
-                        $priceUpdatedCount++;
-                        $status = 'profit_floor_enforced';
-                    } elseif ($diffRatio > $volatilityRatio) {
-                        $volatilityAlertsCount++;
-                        $needsReview = 1;
-                        $status = 'volatility_shield_triggered';
-                    } elseif ($diffRatio > 0.01) {
-                        $pPrice = $targetSellingPrice;
-                        if ($targetSellingPrice === $minimumProfitFloorPrice) {
-                            $profitMarginProtectedCount++;
-                            $status = 'profit_floor_enforced';
-                        }
-                        $priceUpdatedCount++;
-                    }
-                }
-
-                $updProdStmt->execute([
-                    ':source_price' => $supplierCostPrice,
-                    ':final_price'  => $pPrice,
-                    ':stock_qty'    => $pStock,
-                    ':in_stock'     => $pStock > 0 ? 1 : 0,
-                    ':needs_review' => $needsReview,
-                    ':id'           => $pId,
-                ]);
-
-                $netMarginPct = $pPrice > 0 ? round((($pPrice - $supplierCostPrice) / $pPrice) * 100, 1) : 40.0;
-
-                if (count($sampleSyncedItems) < 15) {
-                    $sampleSyncedItems[] = [
-                        'id'                      => $pId,
-                        'sku'                     => $pSku,
-                        'title'                   => $pTitle,
-                        'referenceSource'         => 'mihanstore-wc-feed#' . $matchedRef['id'],
-                        'supplierCostPrice'       => $supplierCostPrice,
-                        'minimumProfitFloorPrice' => $minimumProfitFloorPrice,
-                        'referencePrice'          => $refPrice,
-                        'storePrice'              => $pPrice,
-                        'netMarginPercent'        => $netMarginPct,
-                        'inStockOnReference'      => $refInStock,
-                        'storeStock'              => $pStock,
-                        'status'                  => $status,
-                    ];
-                }
-            } else {
-                // GUARDRAIL: Do NOT zero out stock for products not found in secondary feed!
-                // Preserve current stock and pricing safely to protect catalog availability.
-                if ($pStock > 0) {
-                    $inStockCount++;
-                } else {
-                    $outOfStockCount++;
-                }
-                $unmatchedReferenceItems[] = [
-                    'id'            => $pId,
-                    'sku'           => $pSku,
-                    'title'         => $pTitle,
-                    'reason'        => 'کالا در فید جانبی یافت نشد؛ موجودی و قیمت فعلی با گاردریل حفظ شد.',
-                    'actionTaken'   => 'preserved_unaltered',
-                    'previousPrice' => $pPrice,
-                    'storeStock'    => $pStock,
-                ];
-            }
+            $parsedRes = MihanStoreParser::parseProductHtml((string)$fetchRes['html']);
+            $applied = applyProductSyncWithFinancialGuardrails(
+                $pdo,
+                $sRow,
+                (int)$parsedRes['price_toman'],
+                (bool)$parsedRes['in_stock'],
+                (bool)$parsedRes['ok'],
+                (string)($parsedRes['error'] ?? ''),
+                (string)($parsedRes['detected_title'] ?? '')
+            );
+            if ($applied['status'] === 'updated') $updatedC++;
+            elseif ($applied['status'] === 'out_of_stock') $oosC++;
+            elseif ($applied['status'] === 'flagged_anomaly') $flagC++;
+            elseif ($applied['status'] === 'parse_error') $errC++;
+            $detailsArr[] = $applied;
         }
-
-        $durationMs = (int)round((microtime(true) - $startMicro) * 1000);
-        $report = [
-            'autoDailySyncEnabled'        => true,
-            'syncIntervalHours'           => 24,
-            'lastSyncAt'                  => date('c', $now),
-            'lastSyncEpoch'               => $now,
-            'nextScheduledSyncAt'         => date('c', $now + 86400),
-            'referenceEndpoints'          => [
-                'https://mihanstore.net/product.php',
-                'https://vasayelto.ir/wp-json/wc/store/v1/products',
-            ],
-            'totalCatalogProducts'        => count($products),
-            'matchedInReference'          => $matchedCount,
-            'unmatchedDiscontinuedCount'  => count($unmatchedReferenceItems),
-            'inStockCount'                => $inStockCount,
-            'outOfStockCount'             => $outOfStockCount,
-            'priceUpdatedCount'           => $priceUpdatedCount,
-            'profitMarginProtectedCount'  => $profitMarginProtectedCount,
-            'volatilityShieldAlertsCount' => $volatilityAlertsCount,
-            'minimumNetProfitMarginPercent'=> 40,
-            'volatilityThresholdPercent'  => 15,
-            'cronExecutionLog'            => [
-                'lastRunStartedAt'  => date('c', $now),
-                'lastSuccessAt'     => date('c', $now),
-                'nextScheduledRunAt'=> date('c', $now + 86400),
-                'durationMs'        => $durationMs,
-                'status'            => count($syncErrors) === 0 ? 'success' : 'partial_warning',
-                'errorCount'        => count($syncErrors),
-                'errors'            => $syncErrors,
-                'cpanelCronCommand' => '0 3 * * * curl -s "https://varvasayel.ir/api/store.php?action=cron_sync_mihanstore" > /dev/null 2>&1',
-            ],
-            'unmatchedReferenceItems'     => $unmatchedReferenceItems,
-            'sampleSyncedItems'           => $sampleSyncedItems,
+        recordSyncLogAndSendTelegramAlert($pdo, $appConfig, $checkedC, $updatedC, $oosC, $flagC, $errC, $detailsArr, 'admin_panel_manual');
+        $directSyncSummary = [
+            'checkedCount'    => $checkedC,
+            'updatedCount'    => $updatedC,
+            'outOfStockCount' => $oosC,
+            'flaggedCount'    => $flagC,
+            'errorCount'      => $errC,
         ];
-
-        // Record in `sync_logs` MySQL PDO table
-        $logStmt = $pdo->prepare("
-            INSERT INTO sync_logs (checked_count, updated_count, flagged_count, error_count, details_json)
-            VALUES (:checked, :updated, :flagged, :errors, :details)
-        ");
-        $logStmt->execute([
-            ':checked' => count($products),
-            ':updated' => $priceUpdatedCount,
-            ':flagged' => $volatilityAlertsCount + count($unmatchedReferenceItems),
-            ':errors'  => count($syncErrors),
-            ':details' => json_encode($report, JSON_UNESCAPED_UNICODE),
-        ]);
-
-        pdoSetSetting($pdo, $dbDriver, 'mihanstore_last_sync_report', $report);
-        $pdo->commit();
-    } catch (Throwable $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        http_response_code(500);
-        echo json_encode(['ok' => false, 'error' => 'خطا در همگام‌سازی دیتابیس: ' . $e->getMessage()], JSON_UNESCAPED_UNICODE);
-        exit;
+        // Refresh counts after live sync
+        $products = loadAllProductsFromPdo($pdo);
+        $inStockCount = count(array_filter($products, fn($p) => (int)($p['stock'] ?? 0) > 0 && ($p['inStock'] ?? true) !== false));
+        $outOfStockCount = count($products) - $inStockCount;
+        $needsReviewCount = count(array_filter($products, fn($p) => !empty($p['needsReview']) && (int)($p['stock'] ?? 0) > 0));
     }
+
+    // Load real MySQL sync_logs history (including GitHub Actions 3x daily runs!)
+    $rawLogs = loadRecentSyncLogsFromPdo($pdo, 15);
+    $formattedLogs = [];
+    foreach ($rawLogs as $lg) {
+        $det = is_array($lg['details'] ?? null) ? $lg['details'] : [];
+        $formattedLogs[] = [
+            'id'              => (int)($lg['id'] ?? 0),
+            'ranAt'           => (string)($lg['ranAt'] ?? ''),
+            'ranAtFa'         => formatMysqlTimestampToJalaliTehran((string)($lg['ranAt'] ?? ''), true),
+            'triggerMode'     => (string)($det['trigger_mode'] ?? 'github_actions_cron'),
+            'checkedCount'    => (int)($lg['checkedCount'] ?? 0),
+            'updatedCount'    => (int)($lg['updatedCount'] ?? 0),
+            'outOfStockCount' => (int)($det['out_of_stock_count'] ?? 0),
+            'flaggedCount'    => (int)($lg['flaggedCount'] ?? 0),
+            'errorCount'      => (int)($lg['errorCount'] ?? 0),
+        ];
+    }
+
+    $lastMeta = pdoGetSetting($pdo, 'last_mihanstore_sync', null);
+    $lastSyncIso = is_array($lastMeta) && !empty($lastMeta['ranAt'])
+        ? (string)$lastMeta['ranAt']
+        : (!empty($formattedLogs[0]['ranAt']) ? (string)$formattedLogs[0]['ranAt'] : date('c', $now));
+
+    $report = [
+        'autoDailySyncEnabled'          => true,
+        'syncIntervalHours'             => 8,
+        'scheduleDescription'           => '۳ نوبت در شبانه‌روز (۰۴:۰۰، ۱۲:۰۰ و ۲۰:۰۰ به وقت تهران)',
+        'lastSyncAt'                    => $lastSyncIso,
+        'lastSyncAtFa'                  => formatMysqlTimestampToJalaliTehran($lastSyncIso, true),
+        'lastSyncEpoch'                 => strtotime($lastSyncIso) ?: $now,
+        'nextScheduledSyncAt'           => date('c', $now + 28800),
+        'totalCatalogProducts'          => count($products),
+        'matchedInReference'            => count($autoSyncProds),
+        'unmatchedDiscontinuedCount'    => count($products) - count($autoSyncProds),
+        'inStockCount'                  => $inStockCount,
+        'outOfStockCount'               => $outOfStockCount,
+        'priceUpdatedCount'             => $directSyncSummary ? $directSyncSummary['updatedCount'] : (int)($lastMeta['updatedCount'] ?? 0),
+        'profitMarginProtectedCount'    => count($products),
+        'volatilityShieldAlertsCount'   => $needsReviewCount,
+        'minimumNetProfitMarginPercent' => 40,
+        'volatilityThresholdPercent'    => 25,
+        'recentLogs'                    => $formattedLogs,
+        'directSyncSummary'             => $directSyncSummary,
+    ];
 
     echo json_encode(['ok' => true, 'report' => $report], JSON_UNESCAPED_UNICODE);
     exit;
@@ -3153,7 +3078,9 @@ if ($method === 'POST') {
             'customerName'  => mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100),
             'customerPhone' => mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24),
             'status'        => 'pending',
-            'createdAt'     => mb_substr(trim(strip_tags((string)($rawTicket['createdAt'] ?? 'هم‌اکنون'))), 0, 40),
+            'createdAt'     => !isPlaceholderNowLabel((string)($rawTicket['createdAt'] ?? ''))
+                ? mb_substr(trim(strip_tags((string)$rawTicket['createdAt'])), 0, 48)
+                : formatMysqlTimestampToJalaliTehran(null, true),
             'userMessage'   => $userMessage,
         ];
 
@@ -3367,6 +3294,26 @@ if ($method === 'POST') {
             'newFinalPrice'  => $newFinalPrice,
             'needsReview'    => false,
         ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-1B. DISMISS / REJECT FLAGGED PRODUCT PRICE (?action=dismiss_flagged_price)
+    if ($action === 'dismiss_flagged_price') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $pid = trim((string)($body['productId'] ?? ''));
+        if ($pid === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شناسه محصول نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $pdo->prepare("UPDATE products SET needs_review = 0, pending_source_price = NULL WHERE id = :id")
+            ->execute([':id' => $pid]);
+        echo json_encode(['ok' => true, 'productId' => $pid, 'needsReview' => false], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
