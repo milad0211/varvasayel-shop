@@ -371,6 +371,18 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
         $chk = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'margin_40_exact_v1' LIMIT 1");
         $chk->execute();
         if ($chk->fetchColumn() !== false) {
+            // Also run one-time canonical MihanStore URL normalization (strips broken www. subdomain)
+            $chkUrl = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'mihan_url_norm_v1' LIMIT 1");
+            $chkUrl->execute();
+            if ($chkUrl->fetchColumn() === false) {
+                $pdo->exec("UPDATE products SET source_url = REPLACE(REPLACE(source_url, 'https://www.mihanstore.net', 'https://mihanstore.net'), 'http://www.mihanstore.net', 'https://mihanstore.net') WHERE source_url LIKE '%www.mihanstore.net%'");
+                $pdo->exec("UPDATE products SET source_url = REPLACE(source_url, 'http://mihanstore.net', 'https://mihanstore.net') WHERE source_url LIKE 'http://mihanstore.net%'");
+                $uSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('mihan_url_norm_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('mihan_url_norm_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $uStmt = $pdo->prepare($uSql);
+                $uStmt->execute([':v' => json_encode(['normalizedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
             return;
         }
 

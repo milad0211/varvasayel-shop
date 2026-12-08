@@ -38,12 +38,15 @@ export const MIHANSTORE_PARSER_CONFIG = {
     /([0-9.,۰-۹٠-٩]{5,12})\s*(?:<span[^>]*>)?\s*تومان/iu,
   ],
   outOfStockMarkers: [
+    'pic/unavailable.gif',
     'class="out-of-stock"',
     "class='out-of-stock'",
     'stock out-of-stock',
     'outofstock',
     'schema.org/OutOfStock',
     'ناموجود',
+    'نا موجود',
+    'نا‌موجود',
     'اتمام موجودی',
     'در حال حاضر موجود نیست',
     'توقف تولید',
@@ -90,9 +93,54 @@ export function normalizeCurrencyToToman(amount, currencyHint = 'IRT') {
   return amount;
 }
 
+export function normalizeSupplierUrl(rawUrl) {
+  return String(rawUrl || '')
+    .trim()
+    .replace(/^https?:\/\/www\.mihanstore\.net/i, 'https://mihanstore.net')
+    .replace(/^http:\/\/mihanstore\.net/i, 'https://mihanstore.net');
+}
+
+function detectStrictOutOfStock(trimmed) {
+  const availMeta =
+    trimmed.match(/<meta[^>]+name=["']availability["'][^>]+content=["']([^"']+)["']/i) ||
+    trimmed.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']availability["']/i);
+  if (availMeta && availMeta[1]) {
+    const val = availMeta[1].trim().toLowerCase();
+    if (val === 'outofstock' || val === 'out_of_stock' || val === 'unavailable' || val === '0' || val === 'false') {
+      return { definitive: true, inStock: false, signal: `meta:${val}` };
+    }
+    if (val === 'instock' || val === 'in_stock') {
+      if (/pic\/unavailable\.gif/i.test(trimmed)) {
+        return { definitive: true, inStock: false, signal: 'meta:instock+gif:unavailable' };
+      }
+      return { definitive: true, inStock: true, signal: `meta:${val}` };
+    }
+  }
+  if (/pic\/unavailable\.gif/i.test(trimmed)) {
+    return { definitive: true, inStock: false, signal: 'gif:unavailable' };
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('stock out-of-stock') ||
+    lower.includes('class="out-of-stock"') ||
+    lower.includes("class='out-of-stock'") ||
+    lower.includes('schema.org/outofstock')
+  ) {
+    return { definitive: true, inStock: false, signal: 'html:out-of-stock' };
+  }
+  if (/وضعیت\s+محصول[^<]{0,40}نا[\s\u200c]*موجود|اتمام\s+موجودی|در\s+حال\s+حاضر\s+موجود\s+نیست/iu.test(trimmed)) {
+    return { definitive: true, inStock: false, signal: 'text:out-of-stock' };
+  }
+  if (/pic\/available\.gif/i.test(trimmed)) {
+    return { definitive: true, inStock: true, signal: 'gif:available' };
+  }
+  return { definitive: false, inStock: true, signal: 'default' };
+}
+
 /**
  * Modular MihanStore / WooCommerce HTML & JSON-LD Parser (Node.js implementation).
- * Checks JSON-LD structured data first, then falls back to HTML price & stock selectors.
+ * Checks authoritative stock markers (meta availability / pic/unavailable.gif) first,
+ * then extracts price from JSON-LD or HTML selectors.
  * @param {string} html
  * @returns {{ ok: boolean, price_toman: number, in_stock: boolean, method: string, error?: string }}
  */
@@ -116,7 +164,8 @@ export function parseMihanStoreProductHtml(html) {
   if (
     trimmed.includes('متنوع ترین فروشگاه ایرانیان') &&
     !trimmed.includes('خرید پستی') &&
-    !trimmed.includes('product-price')
+    !trimmed.includes('product-price') &&
+    !trimmed.includes('<meta name="availability"')
   ) {
     return {
       ok: false,
@@ -127,6 +176,9 @@ export function parseMihanStoreProductHtml(html) {
       error: 'شناسه محصول در میهن‌استور معتبر نیست (ریدایرکت به صفحه اصلی).',
     };
   }
+
+  // 0. Always check authoritative out-of-stock / availability signals BEFORE trusting JSON-LD or add-to-cart buttons
+  const stockCheck = detectStrictOutOfStock(trimmed);
 
   // 1. Check JSON-LD blocks first
   const jsonLdRegex =
@@ -160,10 +212,12 @@ export function parseMihanStoreProductHtml(html) {
           const availability = String(offer.availability || '');
           const priceInt = normalizePersianDigitsToInt(String(rawPrice));
           const toman = normalizeCurrencyToToman(priceInt, currency);
-          const inStock = availability
+          const jsonLdInStock = availability
             ? availability.toLowerCase().includes('instock') &&
               !availability.toLowerCase().includes('outofstock')
             : true;
+          const finalInStock =
+            stockCheck.definitive && !stockCheck.inStock ? false : jsonLdInStock;
 
           if (
             toman >= MIHANSTORE_PARSER_CONFIG.minValidToman &&
@@ -172,7 +226,7 @@ export function parseMihanStoreProductHtml(html) {
             return {
               ok: true,
               price_toman: toman,
-              in_stock: inStock,
+              in_stock: finalInStock,
               detected_title: detectedTitle,
               method: 'json_ld_schema',
             };
@@ -184,30 +238,17 @@ export function parseMihanStoreProductHtml(html) {
     }
   }
 
-  // 2. Fallback to HTML selectors (prioritize <meta name="availability"> for MihanStore)
+  // 2. Fallback to HTML selectors using strict stock check
   const lowerHtml = trimmed.toLowerCase();
-  const availMetaMatch = trimmed.match(
-    /<meta[^>]+name=["']availability["'][^>]+content=["']([^"']+)["']/i
-  );
-  let inStock = true;
-  if (availMetaMatch && availMetaMatch[1]) {
-    const availVal = availMetaMatch[1].trim().toLowerCase();
-    inStock = availVal === 'instock' || availVal === 'in_stock';
-  } else if (
-    lowerHtml.includes('stock out-of-stock') ||
-    lowerHtml.includes('class="out-of-stock"') ||
-    lowerHtml.includes('schema.org/outofstock')
-  ) {
-    inStock = false;
-  } else if (
-    !MIHANSTORE_PARSER_CONFIG.inStockMarkers.some((m) =>
-      lowerHtml.includes(m.toLowerCase())
-    ) &&
-    MIHANSTORE_PARSER_CONFIG.outOfStockMarkers.some((m) =>
-      lowerHtml.includes(m.toLowerCase())
-    )
-  ) {
-    inStock = false;
+  let inStock = stockCheck.inStock;
+  if (!stockCheck.definitive) {
+    if (
+      MIHANSTORE_PARSER_CONFIG.outOfStockMarkers.some((m) =>
+        lowerHtml.includes(m.toLowerCase())
+      )
+    ) {
+      inStock = false;
+    }
   }
 
   const priceScanHtml = trimmed
@@ -278,23 +319,35 @@ function sleepRandom(minMs = 2000, maxMs = 3000) {
  * Fetches a supplier product URL with realistic browser headers and 15s timeout.
  * @param {string} url
  */
-async function fetchSupplierPage(url) {
+async function fetchSupplierPage(rawUrl) {
+  const url = normalizeSupplierUrl(rawUrl);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  let timer;
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept:
-          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-        'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
-        'Cache-Control': 'no-cache',
-      },
+    const fetchWork = (async () => {
+      const res = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+          'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+          'Cache-Control': 'no-cache',
+        },
+      });
+      const html = await res.text();
+      return { res, html };
+    })();
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Request timeout after 15s'));
+      }, 15000);
     });
-    const html = await res.text();
+    const { res, html } = await Promise.race([fetchWork, timeoutPromise]);
     if (!res.ok) {
       return {
         ok: false,
@@ -370,7 +423,7 @@ async function runExternalSync() {
 
   for (let i = 0; i < products.length; i++) {
     const prod = products[i];
-    const sourceUrl = String(prod.source_url || '').trim();
+    const sourceUrl = normalizeSupplierUrl(prod.source_url);
     if (!sourceUrl.startsWith('http')) continue;
 
     if (i > 0) {
@@ -438,6 +491,15 @@ async function runExternalSync() {
     '[Varvasayel External Sync] Completed successfully:',
     JSON.stringify(pushJson.summary, null, 2)
   );
+  if (Array.isArray(pushJson.details)) {
+    const notable = pushJson.details.filter((d) => d && d.status !== 'unchanged');
+    if (notable.length > 0) {
+      console.log(
+        `[Varvasayel External Sync] Notable changes (${notable.length}):`,
+        JSON.stringify(notable.slice(0, 40), null, 2)
+      );
+    }
+  }
 }
 
 // Run only if invoked directly via CLI (`node scripts/external-sync.mjs`)

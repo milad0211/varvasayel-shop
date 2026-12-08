@@ -491,12 +491,14 @@ export function ProductDetailView({
                   </div>
                 </div>
 
-                {/* Top-Right Discount Badge + Click-to-Zoom Pill */}
-                <div className="absolute top-3.5 right-3.5 flex flex-col items-end gap-2 pointer-events-none">
-                  <span className="rounded-xl bg-gradient-to-r from-[#E11D48] to-[#F43F5E] text-white px-3 py-1 text-xs font-black tabular-nums shadow-md">
-                    {toPersianDigits(discountPct)}٪
-                  </span>
-                </div>
+                {/* Top-Right Discount Badge (only when a real discount exists) */}
+                {discountPct !== null && discountPct > 0 && (
+                  <div className="absolute top-3.5 right-3.5 flex flex-col items-end gap-2 pointer-events-none">
+                    <span className="rounded-xl bg-gradient-to-r from-[#E11D48] to-[#F43F5E] text-white px-3 py-1 text-xs font-black tabular-nums shadow-md">
+                      {toPersianDigits(discountPct)}٪
+                    </span>
+                  </div>
+                )}
 
                 {/* Top-Left Vertical Action Stack (Wishlist, Share, Compare, Zoom Magnifier) */}
                 <div className="absolute top-3.5 left-3.5 flex flex-col gap-2 z-10">

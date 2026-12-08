@@ -56,6 +56,7 @@ class MihanStoreParser
 
         // 3. Explicit Out-of-Stock markers in HTML / CSS classes / Persian text
         'out_of_stock_markers' => [
+            'pic/unavailable.gif',
             'class="out-of-stock"',
             'class=\'out-of-stock\'',
             'stock out-of-stock',
@@ -63,6 +64,8 @@ class MihanStoreParser
             'availability" href="http://schema.org/OutOfStock"',
             'availability" href="https://schema.org/OutOfStock"',
             'ناموجود',
+            'نا موجود',
+            'نا‌موجود',
             'اتمام موجودی',
             'در حال حاضر موجود نیست',
             'توقف تولید',
@@ -117,6 +120,69 @@ class MihanStoreParser
             return (int)round($amount / 10);
         }
         return $amount;
+    }
+
+    /**
+     * Normalizes supplier URLs (strips broken `www.` on mihanstore.net and enforces HTTPS).
+     */
+    public static function normalizeSupplierUrl(string $rawUrl): string
+    {
+        $u = trim($rawUrl);
+        $u = preg_replace('/^https?:\/\/www\.mihanstore\.net/i', 'https://mihanstore.net', $u) ?? $u;
+        $u = preg_replace('/^http:\/\/mihanstore\.net/i', 'https://mihanstore.net', $u) ?? $u;
+        return $u;
+    }
+
+    /**
+     * Authoritative stock status check (prioritizes <meta name="availability"> and MihanStore's pic/unavailable.gif).
+     *
+     * @return array{definitive: bool, in_stock: bool, signal: string}
+     */
+    public static function detectStrictStock(string $html): array
+    {
+        $hasUnavailableGif = (bool)preg_match('/pic\/unavailable\.gif/i', $html);
+
+        $availVal = '';
+        if (preg_match('/<meta[^>]+name=["\']availability["\'][^>]+content=["\']([^"\']+)["\']/i', $html, $m)) {
+            $availVal = strtolower(trim((string)$m[1]));
+        } elseif (preg_match('/<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']availability["\']/i', $html, $m)) {
+            $availVal = strtolower(trim((string)$m[1]));
+        }
+
+        if ($availVal !== '') {
+            if (in_array($availVal, ['outofstock', 'out_of_stock', 'unavailable', '0', 'false'], true)) {
+                return ['definitive' => true, 'in_stock' => false, 'signal' => 'meta:' . $availVal];
+            }
+            if (in_array($availVal, ['instock', 'in_stock'], true)) {
+                if ($hasUnavailableGif) {
+                    return ['definitive' => true, 'in_stock' => false, 'signal' => 'meta:instock+gif:unavailable'];
+                }
+                return ['definitive' => true, 'in_stock' => true, 'signal' => 'meta:' . $availVal];
+            }
+        }
+
+        if ($hasUnavailableGif) {
+            return ['definitive' => true, 'in_stock' => false, 'signal' => 'gif:unavailable'];
+        }
+
+        if (
+            stripos($html, 'stock out-of-stock') !== false ||
+            stripos($html, 'class="out-of-stock"') !== false ||
+            stripos($html, "class='out-of-stock'") !== false ||
+            stripos($html, 'schema.org/OutOfStock') !== false
+        ) {
+            return ['definitive' => true, 'in_stock' => false, 'signal' => 'html:out-of-stock'];
+        }
+
+        if (preg_match('/وضعیت\s+محصول[^<]{0,40}نا[\s\x{200C}]*موجود|اتمام\s+موجودی|در\s+حال\s+حاضر\s+موجود\s+نیست/iu', $html)) {
+            return ['definitive' => true, 'in_stock' => false, 'signal' => 'text:out-of-stock'];
+        }
+
+        if (preg_match('/pic\/available\.gif/i', $html)) {
+            return ['definitive' => true, 'in_stock' => true, 'signal' => 'gif:available'];
+        }
+
+        return ['definitive' => false, 'in_stock' => true, 'signal' => 'default'];
     }
 
     /**
@@ -177,9 +243,15 @@ class MihanStoreParser
             ];
         }
 
+        // STEP 0: Authoritative availability detection (never overridden by addcart.php or stale JSON-LD)
+        $strictStock = self::detectStrictStock($trimmed);
+
         // STEP 1: Check JSON-LD (<script type="application/ld+json">) Schema first
         $jsonLdResult = self::extractFromJsonLd($trimmed);
         if ($jsonLdResult['ok'] && $jsonLdResult['price_toman'] >= self::PARSER_CONFIG['min_valid_toman']) {
+            if ($strictStock['definitive'] && !$strictStock['in_stock']) {
+                $jsonLdResult['in_stock'] = false;
+            }
             $jsonLdResult['detected_title'] = $detectedTitle;
             return $jsonLdResult;
         }
@@ -190,15 +262,12 @@ class MihanStoreParser
             || (stripos($trimmed, 'addcart.php') !== false)
             || (stripos($trimmed, 'class="product-price"') !== false);
 
-        if ($isMihanProduct) {
-            if (preg_match('/<meta[^>]+name=["\']availability["\'][^>]+content=["\']([^"\']+)["\']/i', $trimmed, $availMeta)) {
-                $availVal = strtolower(trim((string)$availMeta[1]));
-                $detectedStock = ($availVal === 'instock' || $availVal === 'in_stock');
-            } else {
-                $hasExplicitOut = self::hasExplicitOutOfStockMarker($trimmed);
-                $hasMihanBuyButton = preg_match('/(?:addcart\.php\?action=add&id=\d+|buy2\.gif)/i', $trimmed);
-                $detectedStock = $hasExplicitOut ? false : (bool)$hasMihanBuyButton;
-            }
+        if ($strictStock['definitive']) {
+            $detectedStock = $strictStock['in_stock'];
+        } elseif ($isMihanProduct) {
+            $hasExplicitOut = self::hasExplicitOutOfStockMarker($trimmed);
+            $hasMihanBuyButton = preg_match('/(?:addcart\.php\?action=add&id=\d+|buy2\.gif)/i', $trimmed);
+            $detectedStock = $hasExplicitOut ? false : (bool)$hasMihanBuyButton;
         } else {
             $detectedStock = self::detectHtmlStockStatus($trimmed);
         }
@@ -390,6 +459,7 @@ function calculateVarvasayelFinalPrice(
  */
 function fetchSupplierUrlPolitely(string $url): array
 {
+    $url = MihanStoreParser::normalizeSupplierUrl($url);
     if (!function_exists('curl_init')) {
         $ctx = stream_context_create([
             'http' => [
@@ -553,11 +623,16 @@ function applyProductSyncWithFinancialGuardrails(
         ];
     }
 
-    // GUARDRAIL 3: Anomaly Protection (> ±25% deviation from previous source_price)
+    // GUARDRAIL 3: Asymmetric Anomaly Protection (drop > 25% OR jump > 45% from previous source_price)
+    // Allows normal supplier price increases up to +45% to apply automatically so 40% profit margin is never eroded,
+    // while strictly blocking sudden drops > 25% (typo protection) or absurd > 45% spikes for 1-click admin review.
     if ($oldSourcePrice > 0) {
-        $changeRatio = abs($detectedPriceToman - $oldSourcePrice) / (float)$oldSourcePrice;
-        if ($changeRatio > 0.25) {
-            $pctStr = round($changeRatio * 100, 1);
+        $signedRatio = ($detectedPriceToman - $oldSourcePrice) / (float)$oldSourcePrice;
+        $isAbnormalDrop = ($signedRatio < -0.25);
+        $isAbnormalJump = ($signedRatio > 0.45);
+        if ($isAbnormalDrop || $isAbnormalJump) {
+            $pctStr = round(abs($signedRatio) * 100, 1);
+            $dirLabel = $isAbnormalDrop ? 'کاهش > ۲۵٪' : 'افزایش > ۴۵٪';
             $stmt = $pdo->prepare("
                 UPDATE products
                 SET needs_review = 1,
@@ -575,7 +650,7 @@ function applyProductSyncWithFinancialGuardrails(
                 'product_id' => $productId,
                 'title' => $title,
                 'change_percent' => $pctStr,
-                'message' => "نوسان غیرمتعارف ({$pctStr}٪ > ۲۵٪): قیمت مرجع جدید ({$detectedPriceToman}) در انتظار بررسی مدیر ثبت شد و قیمت فروش تغییر نکرد.",
+                'message' => "نوسان غیرمتعارف ({$pctStr}٪ — {$dirLabel}): قیمت مرجع جدید ({$detectedPriceToman}) در انتظار بررسی مدیر ثبت شد و قیمت فروش تغییر نکرد.",
                 'old_source_price' => $oldSourcePrice,
                 'new_source_price' => $detectedPriceToman,
                 'old_final_price' => $oldFinalPrice,
