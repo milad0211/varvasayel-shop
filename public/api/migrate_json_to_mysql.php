@@ -125,6 +125,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             $stC = $pdo->query("SHOW TABLES LIKE 'customers'");
             $stO = $pdo->query("SHOW TABLES LIKE 'otp_challenges'");
             if ($stC && $stC->fetch() && $stO && $stO->fetch()) {
+                ensureMargin40MigrationOnce($pdo, $driver);
                 return;
             }
         } catch (Throwable $eCheck) {
