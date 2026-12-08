@@ -156,6 +156,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
                 `city` VARCHAR(80) NOT NULL DEFAULT '',
                 `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
                 `addresses_json` LONGTEXT NULL,
+                `wishlist_json` LONGTEXT NULL,
                 `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0,
                 `session_version` INT UNSIGNED NOT NULL DEFAULT 1,
                 `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -327,6 +328,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             city TEXT NOT NULL DEFAULT '',
             password_hash TEXT NOT NULL DEFAULT '',
             addresses_json TEXT NULL,
+            wishlist_json TEXT NULL,
             loyalty_points INTEGER NOT NULL DEFAULT 0,
             session_version INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -371,7 +373,7 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
         $chk = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'margin_40_exact_v1' LIMIT 1");
         $chk->execute();
         if ($chk->fetchColumn() !== false) {
-            // Also run one-time canonical MihanStore URL normalization (strips broken www. subdomain)
+            // Also run one-time canonical MihanStore URL normalization & customers.wishlist_json column migration
             $chkUrl = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'mihan_url_norm_v1' LIMIT 1");
             $chkUrl->execute();
             if ($chkUrl->fetchColumn() === false) {
@@ -382,6 +384,27 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                     : "INSERT INTO settings (setting_key, setting_value) VALUES ('mihan_url_norm_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
                 $uStmt = $pdo->prepare($uSql);
                 $uStmt->execute([':v' => json_encode(['normalizedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
+            $chkWish = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'customer_wishlist_col_v1' LIMIT 1");
+            $chkWish->execute();
+            if ($chkWish->fetchColumn() === false) {
+                try {
+                    if ($driver === 'mysql') {
+                        $wCol = $pdo->query("SHOW COLUMNS FROM `customers` LIKE 'wishlist_json'");
+                        if (!$wCol || !$wCol->fetch()) {
+                            $pdo->exec("ALTER TABLE `customers` ADD COLUMN `wishlist_json` LONGTEXT NULL AFTER `addresses_json`");
+                        }
+                    } else {
+                        $pdo->exec("ALTER TABLE customers ADD COLUMN wishlist_json TEXT NULL");
+                    }
+                } catch (Throwable $eWish) {
+                    // Ignore if column already exists
+                }
+                $wSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('customer_wishlist_col_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('customer_wishlist_col_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $wStmt = $pdo->prepare($wSql);
+                $wStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
             return;
         }

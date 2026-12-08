@@ -202,6 +202,7 @@ export interface CustomerProfile {
   loyaltyPoints: number;
   memberSince: string;
   addresses: CustomerAddress[];
+  wishlistIds?: string[];
   tickets: SupportTicket[];
 }
 

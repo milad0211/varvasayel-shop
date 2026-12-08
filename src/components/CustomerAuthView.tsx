@@ -180,6 +180,11 @@ function hydrateServerProfile(
     memberSince: rawProfile?.memberSince || getCurrentPersianMonthYear(),
     loyaltyPoints: Number(rawProfile?.loyaltyPoints || 0),
     addresses: Array.isArray(rawProfile?.addresses) ? rawProfile.addresses : [],
+    wishlistIds: Array.isArray(rawProfile?.wishlistIds)
+      ? rawProfile.wishlistIds.filter(
+          (id: unknown): id is string => typeof id === 'string' && id.trim() !== ''
+        )
+      : [],
     tickets: Array.isArray(rawProfile?.tickets) ? rawProfile.tickets : [],
   };
 }
@@ -203,26 +208,99 @@ export function syncUpdatedProfileToAccount(updatedProfile: CustomerProfile): vo
     saveRegisteredAccounts(accounts);
   }
 
-  // Persist profile edits to MySQL on the server if authenticated
+  // Persist profile edits (including wishlistIds) to MySQL on the server using Bearer token or HttpOnly session cookie
   const token = getCustomerSessionToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
-    fetch('/api/store.php?action=customer_update_profile', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fullName: updatedProfile.fullName,
-        email: updatedProfile.email,
-        nationalCode: updatedProfile.nationalCode,
-        city: updatedProfile.city,
-        addresses: updatedProfile.addresses,
-      }),
-    }).catch(() => {
-      // Non-blocking sync
-    });
+    headers.Authorization = `Bearer ${token}`;
   }
+  fetch('/api/store.php?action=customer_update_profile', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({
+      fullName: updatedProfile.fullName,
+      email: updatedProfile.email,
+      nationalCode: updatedProfile.nationalCode,
+      city: updatedProfile.city,
+      addresses: updatedProfile.addresses,
+      ...(Array.isArray(updatedProfile.wishlistIds)
+        ? { wishlistIds: updatedProfile.wishlistIds }
+        : {}),
+    }),
+  }).catch(() => {
+    // Non-blocking sync
+  });
+}
+
+export async function syncCustomerWishlistToServer(
+  wishlistIds: string[],
+  mode: 'replace' | 'merge' = 'replace'
+): Promise<string[] | null> {
+  try {
+    const token = getCustomerSessionToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch('/api/store.php?action=customer_wishlist_sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ wishlistIds, mode }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.ok && Array.isArray(data.wishlistIds)) {
+      return data.wishlistIds.filter(
+        (id: unknown): id is string => typeof id === 'string' && id.trim() !== ''
+      );
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAuthenticatedCustomerData(): Promise<{
+  profile?: CustomerProfile;
+  wishlistIds?: string[];
+} | null> {
+  try {
+    const token = getCustomerSessionToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch(`/api/store.php?action=customer_data&_t=${Date.now()}`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers,
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return null;
+    const profile = data.profile ? buildProfileFromServerDto(data.profile) : undefined;
+    const wishlistIds = Array.isArray(data.wishlistIds)
+      ? data.wishlistIds.filter(
+          (id: unknown): id is string => typeof id === 'string' && id.trim() !== ''
+        )
+      : profile?.wishlistIds;
+    return { profile, wishlistIds };
+  } catch {
+    return null;
+  }
+}
+
+export function logoutCustomerSessionOnServer(): void {
+  clearCustomerSessionToken();
+  fetch('/api/store.php?action=customer_logout', {
+    method: 'POST',
+    credentials: 'include',
+  }).catch(() => {
+    // Non-blocking logout cookie cleanup
+  });
 }
 
 export async function updateCustomerAccountPassword(

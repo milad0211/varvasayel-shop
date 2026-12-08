@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS `customers` (
   `city` VARCHAR(80) NOT NULL DEFAULT '',
   `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
   `addresses_json` LONGTEXT NULL,
+  `wishlist_json` LONGTEXT NULL,
   `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0,
   `session_version` INT UNSIGNED NOT NULL DEFAULT 1,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

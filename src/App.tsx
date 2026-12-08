@@ -10,8 +10,12 @@ import {
 } from './components/AdminSecurityGate';
 import {
   CustomerAuthView,
+  fetchAuthenticatedCustomerData,
   loadRegisteredAccounts,
+  logoutCustomerSessionOnServer,
+  normalizeIranPhone,
   saveRegisteredAccounts,
+  syncCustomerWishlistToServer,
   syncUpdatedProfileToAccount,
 } from './components/CustomerAuthView';
 import type { CustomerTab } from './components/CustomerDashboardView';
@@ -201,17 +205,35 @@ function sanitizeCouponsList(list: Coupon[]): Coupon[] {
   );
 }
 
-function sanitizeWishlistIds(list: string[]): string[] {
+function sanitizeWishlistIds(list: string[], allowAllValidStrings = false): string[] {
   if (!Array.isArray(list)) return [];
   if (
+    !allowAllValidStrings &&
     list.length === 2 &&
     list[0] === 'src-shower-08' &&
     list[1] === 'sup-watch-11'
   ) {
     return [];
   }
+  const clean = list.filter((id): id is string => typeof id === 'string' && id.trim() !== '');
+  if (allowAllValidStrings) {
+    return Array.from(new Set(clean));
+  }
   const validIds = new Set(INITIAL_PRODUCTS.map((p) => p.id));
-  return list.filter((id) => typeof id === 'string' && validIds.has(id));
+  return Array.from(new Set(clean.filter((id) => validIds.has(id))));
+}
+
+function getCustomerWishlistStorageKey(profile: CustomerProfile): string | null {
+  if (!profile || typeof profile !== 'object') return null;
+  const normPhone = normalizeIranPhone(String(profile.phone || ''));
+  if (/^09\d{9}$/.test(normPhone)) {
+    return `varvasayel_user_wishlist_v1_${normPhone}`;
+  }
+  const cleanId = String(profile.id || '').trim();
+  if (cleanId && cleanId !== 'guest') {
+    return `varvasayel_user_wishlist_v1_${cleanId}`;
+  }
+  return null;
 }
 
 function ensureCatalogProductImages(list: Product[]): Product[] {
@@ -309,18 +331,6 @@ export default function App() {
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile>(() =>
     sanitizeCustomerProfileState(loadStored(STORAGE_KEYS.customer, EMPTY_GUEST_PROFILE))
   );
-  const [wishlistIds, setWishlistIds] = useState<string[]>(() =>
-    sanitizeWishlistIds(loadStored(STORAGE_KEYS.wishlist, []))
-  );
-  const [compareIds, setCompareIds] = useState<string[]>(() =>
-    loadStored(STORAGE_KEYS.compare, [])
-  );
-  const [moderationReviews, setModerationReviews] = useState<ProductReview[]>(() =>
-    loadStored(STORAGE_KEYS.reviews, buildInitialPendingReviews(INITIAL_PRODUCTS))
-  );
-  const [moderationQuestions, setModerationQuestions] = useState<ProductQuestion[]>(() =>
-    loadStored(STORAGE_KEYS.questions, buildInitialPendingQuestions(INITIAL_PRODUCTS))
-  );
   const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState<boolean>(() => {
     const storedAuth = loadStored(STORAGE_KEYS.customerAuth, false);
     const storedCust = sanitizeCustomerProfileState(
@@ -332,6 +342,36 @@ export default function App() {
         (storedCust.phone || storedCust.email || storedCust.id !== 'guest')
     );
   });
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
+    const storedAuth = loadStored(STORAGE_KEYS.customerAuth, false);
+    const storedCust = sanitizeCustomerProfileState(
+      loadStored(STORAGE_KEYS.customer, EMPTY_GUEST_PROFILE)
+    );
+    const loggedInInit = Boolean(
+      storedAuth &&
+        storedCust.fullName &&
+        (storedCust.phone || storedCust.email || storedCust.id !== 'guest')
+    );
+    if (loggedInInit) {
+      const userKey = getCustomerWishlistStorageKey(storedCust);
+      const fromUserStorage = userKey ? loadStored<string[]>(userKey, []) : [];
+      const fromProfile = Array.isArray(storedCust.wishlistIds) ? storedCust.wishlistIds : [];
+      return sanitizeWishlistIds(
+        fromProfile.length > 0 ? fromProfile : fromUserStorage,
+        true
+      );
+    }
+    return sanitizeWishlistIds(loadStored(STORAGE_KEYS.wishlist, []));
+  });
+  const [compareIds, setCompareIds] = useState<string[]>(() =>
+    loadStored(STORAGE_KEYS.compare, [])
+  );
+  const [moderationReviews, setModerationReviews] = useState<ProductReview[]>(() =>
+    loadStored(STORAGE_KEYS.reviews, buildInitialPendingReviews(INITIAL_PRODUCTS))
+  );
+  const [moderationQuestions, setModerationQuestions] = useState<ProductQuestion[]>(() =>
+    loadStored(STORAGE_KEYS.questions, buildInitialPendingQuestions(INITIAL_PRODUCTS))
+  );
   const [adminVerified, setAdminVerified] = useState<boolean>(() =>
     isAdminSessionActive()
   );
@@ -755,13 +795,55 @@ export default function App() {
     }
   }, [customerProfile]);
 
+  // Persist wishlist cleanly: per-account storage when logged in, guest storage only when logged out
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(wishlistIds));
+      if (isCustomerLoggedIn) {
+        const userKey = getCustomerWishlistStorageKey(customerProfile);
+        if (userKey) {
+          window.localStorage.setItem(userKey, JSON.stringify(wishlistIds));
+        }
+      } else {
+        window.localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(wishlistIds));
+      }
     } catch {
       // Ignore quota errors
     }
-  }, [wishlistIds]);
+  }, [wishlistIds, isCustomerLoggedIn, customerProfile]);
+
+  // Hydrate authoritative customer wishlist & profile from MySQL once on page load/refresh when already logged in
+  useEffect(() => {
+    if (!isCustomerLoggedIn) return;
+    let cancelled = false;
+    fetchAuthenticatedCustomerData().then((serverData) => {
+      if (cancelled || !serverData) return;
+      if (Array.isArray(serverData.wishlistIds)) {
+        const cleanServerIds = sanitizeWishlistIds(serverData.wishlistIds, true);
+        setWishlistIds(cleanServerIds);
+        setCustomerProfile((prev) => ({
+          ...prev,
+          ...(serverData.profile
+            ? {
+                fullName: serverData.profile.fullName || prev.fullName,
+                email: serverData.profile.email || prev.email,
+                city: serverData.profile.city || prev.city,
+                nationalCode: serverData.profile.nationalCode || prev.nationalCode,
+                loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
+                addresses:
+                  serverData.profile.addresses && serverData.profile.addresses.length > 0
+                    ? serverData.profile.addresses
+                    : prev.addresses,
+              }
+            : {}),
+          wishlistIds: cleanServerIds,
+        }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     try {
@@ -900,8 +982,17 @@ export default function App() {
   };
 
   const handleCustomerLogout = () => {
+    logoutCustomerSessionOnServer();
     setIsCustomerLoggedIn(false);
     setCustomerProfile(EMPTY_GUEST_PROFILE);
+    // Clear active header wishlist so the logged-out user's private favorites never remain visible to guests;
+    // the user's real favorites remain safely stored in MySQL & their per-account storage for next login.
+    setWishlistIds([]);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify([]));
+    } catch {
+      // Ignore quota errors
+    }
     setAuthTab('login');
     setCustomerTab('overview');
     setActiveView('store');
@@ -1010,11 +1101,27 @@ export default function App() {
   };
 
   const handleToggleWishlist = (productId: string) => {
-    setWishlistIds((prev) =>
-      prev.includes(productId)
-        ? prev.filter((id) => id !== productId)
-        : [...prev, productId]
-    );
+    const nextIds = wishlistIds.includes(productId)
+      ? wishlistIds.filter((id) => id !== productId)
+      : [...wishlistIds, productId];
+    setWishlistIds(nextIds);
+
+    if (isCustomerLoggedIn) {
+      const updatedCust: CustomerProfile = {
+        ...customerProfile,
+        wishlistIds: nextIds,
+      };
+      setCustomerProfile(updatedCust);
+      const userKey = getCustomerWishlistStorageKey(updatedCust);
+      if (userKey) {
+        try {
+          window.localStorage.setItem(userKey, JSON.stringify(nextIds));
+        } catch {
+          // Ignore quota errors
+        }
+      }
+      syncCustomerWishlistToServer(nextIds, 'replace');
+    }
   };
 
   const handleToggleCompare = (productId: string) => {
@@ -1418,8 +1525,62 @@ export default function App() {
                       onTabChange={(nextAuthTab) => setAuthTab(nextAuthTab)}
                       existingCustomer={customerProfile}
                       onSuccessLogin={(updatedProfile) => {
-                        setCustomerProfile(updatedProfile);
+                        const guestWishlist = !isCustomerLoggedIn ? wishlistIds : [];
+                        const serverWishlist = Array.isArray(updatedProfile.wishlistIds)
+                          ? updatedProfile.wishlistIds
+                          : [];
+                        const userKey = getCustomerWishlistStorageKey(updatedProfile);
+                        const localUserWishlist = userKey
+                          ? loadStored<string[]>(userKey, [])
+                          : [];
+                        const baseAccountWishlist =
+                          serverWishlist.length > 0 ? serverWishlist : localUserWishlist;
+                        const mergedWishlist = sanitizeWishlistIds(
+                          [...baseAccountWishlist, ...guestWishlist],
+                          true
+                        );
+
+                        const hydratedProfile: CustomerProfile = {
+                          ...updatedProfile,
+                          wishlistIds: mergedWishlist,
+                        };
+                        setCustomerProfile(hydratedProfile);
                         setIsCustomerLoggedIn(true);
+                        setWishlistIds(mergedWishlist);
+                        try {
+                          if (userKey) {
+                            window.localStorage.setItem(
+                              userKey,
+                              JSON.stringify(mergedWishlist)
+                            );
+                          }
+                          window.localStorage.setItem(
+                            STORAGE_KEYS.wishlist,
+                            JSON.stringify([])
+                          );
+                        } catch {
+                          // Ignore quota errors
+                        }
+                        if (
+                          guestWishlist.length > 0 ||
+                          (serverWishlist.length === 0 && mergedWishlist.length > 0)
+                        ) {
+                          syncCustomerWishlistToServer(mergedWishlist, 'merge').then(
+                            (confirmedIds) => {
+                              if (confirmedIds) {
+                                const cleanConfirmed = sanitizeWishlistIds(
+                                  confirmedIds,
+                                  true
+                                );
+                                setWishlistIds(cleanConfirmed);
+                                setCustomerProfile((prev) => ({
+                                  ...prev,
+                                  wishlistIds: cleanConfirmed,
+                                }));
+                              }
+                            }
+                          );
+                        }
                         setCustomerTab(
                           activeView === 'tracking' ? 'orders' : 'overview'
                         );

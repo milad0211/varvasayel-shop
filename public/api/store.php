@@ -1699,11 +1699,52 @@ if ($action === 'customer_data') {
         ? array_values(array_filter($allTickets, fn($t) => $myPhone !== '' && ($t['customerPhone'] ?? '') === $myPhone))
         : [];
 
+    $profileOut = null;
+    if ($myPhone !== '') {
+        try {
+            $stMe = $pdo->prepare("SELECT * FROM customers WHERE phone = :p LIMIT 1");
+            $stMe->execute([':p' => $myPhone]);
+            $meRow = $stMe->fetch(PDO::FETCH_ASSOC);
+            if (is_array($meRow)) {
+                $meAddresses = [];
+                if (!empty($meRow['addresses_json'])) {
+                    $decA = json_decode((string)$meRow['addresses_json'], true);
+                    if (is_array($decA)) $meAddresses = $decA;
+                }
+                $meWishlist = [];
+                if (!empty($meRow['wishlist_json'])) {
+                    $decW = json_decode((string)$meRow['wishlist_json'], true);
+                    if (is_array($decW)) {
+                        $meWishlist = array_values(array_unique(array_filter(array_map('strval', $decW), fn($v) => trim($v) !== '')));
+                    }
+                }
+                $meCreated = (string)($meRow['created_at'] ?? '');
+                $profileOut = [
+                    'id'            => (string)($meRow['id'] ?? ''),
+                    'fullName'      => (string)($meRow['full_name'] ?? 'کاربر وروسایل'),
+                    'phone'         => (string)($meRow['phone'] ?? ''),
+                    'email'         => (string)($meRow['email'] ?? ''),
+                    'nationalCode'  => (string)($meRow['national_code'] ?? ''),
+                    'city'          => (string)($meRow['city'] ?? ''),
+                    'memberSince'   => $meCreated !== '' ? substr($meCreated, 0, 10) : '۱۴۰۵',
+                    'loyaltyPoints' => (int)($meRow['loyalty_points'] ?? 0),
+                    'addresses'     => $meAddresses,
+                    'wishlistIds'   => $meWishlist,
+                    'tickets'       => $myTickets,
+                ];
+            }
+        } catch (Throwable $eMe) {
+            // Ignore profile lookup errors
+        }
+    }
+
     echo json_encode([
         'ok'             => true,
         'customerId'     => $dec['sub'] ?? '',
         'customerPhone'  => $myPhone,
         'sessionVersion' => (int)($dec['ver'] ?? 1),
+        'profile'        => $profileOut,
+        'wishlistIds'    => $profileOut ? $profileOut['wishlistIds'] : [],
         'orders'         => $myOrders,
         'tickets'        => $myTickets,
     ], JSON_UNESCAPED_UNICODE);
@@ -2023,6 +2064,13 @@ if ($method === 'POST') {
                 $addresses = $decodedAddr;
             }
         }
+        $wishlistIds = [];
+        if (!empty($row['wishlist_json'])) {
+            $decodedWish = json_decode((string)$row['wishlist_json'], true);
+            if (is_array($decodedWish)) {
+                $wishlistIds = array_values(array_unique(array_filter(array_map('strval', $decodedWish), fn($v) => trim($v) !== '')));
+            }
+        }
         $createdRaw = (string)($row['created_at'] ?? '');
         return [
             'id'            => (string)($row['id'] ?? ''),
@@ -2034,6 +2082,7 @@ if ($method === 'POST') {
             'memberSince'   => $createdRaw !== '' ? substr($createdRaw, 0, 10) : '۱۴۰۵',
             'loyaltyPoints' => (int)($row['loyalty_points'] ?? 0),
             'addresses'     => $addresses,
+            'wishlistIds'   => $wishlistIds,
             'tickets'       => [],
         ];
     };
@@ -2842,6 +2891,9 @@ if ($method === 'POST') {
         $nationalCode = mb_substr(preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['nationalCode'] ?? ''))) ?? '', 0, 20);
         $city = mb_substr(trim((string)($body['city'] ?? '')), 0, 80);
         $addresses = isset($body['addresses']) && is_array($body['addresses']) ? $body['addresses'] : null;
+        $wishlistIdsInput = isset($body['wishlistIds']) && is_array($body['wishlistIds'])
+            ? array_slice(array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim((string)$x), 0, 80), $body['wishlistIds']), fn($v) => $v !== ''))), 0, 200)
+            : null;
 
         $existingCust = $findCustomerByPhone($pdo, $phone);
         if ($existingCust) {
@@ -2852,6 +2904,7 @@ if ($method === 'POST') {
                     national_code = :nc,
                     city = :ct,
                     addresses_json = :addrs,
+                    wishlist_json = :wl,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE phone = :p
             ")->execute([
@@ -2860,6 +2913,7 @@ if ($method === 'POST') {
                 ':nc'    => $nationalCode,
                 ':ct'    => $city,
                 ':addrs' => $addresses !== null ? json_encode($addresses, JSON_UNESCAPED_UNICODE) : (string)($existingCust['addresses_json'] ?? '[]'),
+                ':wl'    => $wishlistIdsInput !== null ? json_encode($wishlistIdsInput, JSON_UNESCAPED_UNICODE) : (string)($existingCust['wishlist_json'] ?? '[]'),
                 ':p'     => $phone,
             ]);
             $updatedRow = $findCustomerByPhone($pdo, $phone);
@@ -2872,6 +2926,72 @@ if ($method === 'POST') {
 
         http_response_code(404);
         echo json_encode(['ok' => false, 'error' => 'حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-9) AUTHENTICATED CUSTOMER WISHLIST SYNC (?action=customer_wishlist_sync)
+    if ($action === 'customer_wishlist_sync') {
+        $authClaims = $verifyCustomerTokenLocal($pdo, $customerSecret);
+        if (!$authClaims || $authClaims['phone'] === '') {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'نشست کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $phone = $authClaims['phone'];
+        $mode = strtolower(trim((string)($body['mode'] ?? 'replace')));
+        $incoming = isset($body['wishlistIds']) && is_array($body['wishlistIds'])
+            ? array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim((string)$x), 0, 80), $body['wishlistIds']), fn($v) => $v !== '')))
+            : [];
+
+        $existingCust = $findCustomerByPhone($pdo, $phone);
+        if (!$existingCust) {
+            http_response_code(404);
+            echo json_encode(['ok' => false, 'error' => 'حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $finalWishlist = $incoming;
+        if ($mode === 'merge') {
+            $storedWish = [];
+            if (!empty($existingCust['wishlist_json'])) {
+                $decW = json_decode((string)$existingCust['wishlist_json'], true);
+                if (is_array($decW)) {
+                    $storedWish = array_values(array_filter(array_map('strval', $decW), fn($v) => trim($v) !== ''));
+                }
+            }
+            $finalWishlist = array_values(array_unique(array_merge($storedWish, $incoming)));
+        }
+        $finalWishlist = array_slice($finalWishlist, 0, 200);
+
+        $pdo->prepare("
+            UPDATE customers
+            SET wishlist_json = :wl,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE phone = :p
+        ")->execute([
+            ':wl' => json_encode($finalWishlist, JSON_UNESCAPED_UNICODE),
+            ':p'  => $phone,
+        ]);
+
+        echo json_encode([
+            'ok'          => true,
+            'wishlistIds' => $finalWishlist,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7C-10) CUSTOMER LOGOUT — CLEAR HTTPONLY SESSION COOKIE (?action=customer_logout)
+    if ($action === 'customer_logout') {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ((int)($_SERVER['SERVER_PORT'] ?? 80) === 443);
+        @setcookie('vrv_customer_session', '', [
+            'expires'  => time() - 3600,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+        echo json_encode(['ok' => true], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
