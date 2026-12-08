@@ -300,6 +300,8 @@ export function logoutCustomerSessionOnServer(): void {
   fetch('/api/store.php?action=customer_logout', {
     method: 'POST',
     credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
   }).catch(() => {
     // Non-blocking logout cookie cleanup
   });
