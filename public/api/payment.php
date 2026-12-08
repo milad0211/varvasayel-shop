@@ -282,13 +282,13 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         }
 
         // 2. Recalculate coupon discount from MySQL `settings`
-        $couponCode = strtoupper(trim((string)($body['couponCode'] ?? '')));
+        $couponCode = normalizeCouponCodePhp((string)($body['couponCode'] ?? ''));
         $couponDiscountAmount = 0;
         if ($couponCode !== '') {
             $coupons = paymentGetSettingPdo($pdo, 'coupons', []);
             if (is_array($coupons)) {
                 foreach ($coupons as $c) {
-                    if (is_array($c) && strtoupper(trim((string)($c['code'] ?? ''))) === $couponCode) {
+                    if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $couponCode) {
                         $pct = max(0, min(90, (int)($c['percent'] ?? 0)));
                         $couponDiscountAmount = (int)round(($subtotal * $pct) / 100);
                         break;
@@ -340,10 +340,21 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $existingOrder = $chkOrd->fetch();
 
         $customerName = mb_substr(trim(strip_tags((string)($body['customerName'] ?? 'خریدار وروسایل'))), 0, 120);
-        $mobile = preg_replace('/[^0-9]/', '', (string)($body['mobile'] ?? $body['phone'] ?? ''));
+        $mobile = normalizeIranPhonePhp((string)($body['mobile'] ?? $body['phone'] ?? ''));
+        // If checkout mobile was empty, recover verified phone from logged-in customer session cookie
+        if ($mobile === '' && !empty($_COOKIE['vrv_customer_session']) && strpos((string)$_COOKIE['vrv_customer_session'], '.') !== false) {
+            [$pB64, $sig] = explode('.', (string)$_COOKIE['vrv_customer_session'], 2);
+            $custSecret = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? $appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
+            if ($custSecret !== '' && hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
+                $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+                if (is_array($decSess) && !empty($decSess['phone']) && (int)($decSess['exp'] ?? 0) >= time()) {
+                    $mobile = normalizeIranPhonePhp((string)$decSess['phone']);
+                }
+            }
+        }
         $city = mb_substr(trim(strip_tags((string)($body['city'] ?? ''))), 0, 80);
         $address = mb_substr(trim(strip_tags((string)($body['address'] ?? ''))), 0, 300);
-        $postalCode = preg_replace('/[^0-9]/', '', (string)($body['postalCode'] ?? ''));
+        $postalCode = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($body['postalCode'] ?? '')));
         $rawPayMethod = (string)($body['paymentMethod'] ?? 'online');
         $paymentType = $rawPayMethod === 'snapppay'
             ? 'bnpl'
@@ -550,7 +561,7 @@ if ($action === 'request') {
     $amountToman = (int)$computed['totalAmountToman'];
     $amountRials = (int)$computed['amountRials'];
     $paymentMethod = (string)($body['paymentMethod'] ?? 'online');
-    $mobile = (string)($body['mobile'] ?? '');
+    $mobile = normalizeIranPhonePhp((string)($body['mobile'] ?? $body['phone'] ?? ''));
     $description = 'سفارش ' . $orderId . ' از فروشگاه اینترنتی وروسایل (varvasayel.ir)';
     $canonicalOrigin = 'https://varvasayel.ir';
     $rawCb = trim((string)($body['callbackUrl'] ?? ''));

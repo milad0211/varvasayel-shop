@@ -1380,9 +1380,14 @@ export function AdminDashboardView({
   // ============================================================================
   const handleAddCoupon = (e: FormEvent) => {
     e.preventDefault();
-    const cleanCode = newCouponCode.trim().toUpperCase();
+    const toEnDigits = (s: string) =>
+      s
+        .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+        .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+    const cleanCode = toEnDigits(newCouponCode).trim().toUpperCase();
     if (!cleanCode) return;
-    const pct = Math.min(90, Math.max(5, Number(newCouponPercent) || 10));
+    const parsedPct = Number(toEnDigits(newCouponPercent));
+    const pct = Math.min(90, Math.max(1, Number.isFinite(parsedPct) && parsedPct > 0 ? Math.round(parsedPct) : 10));
     const created: Coupon = {
       code: cleanCode,
       percent: pct,
@@ -1390,11 +1395,11 @@ export function AdminDashboardView({
     };
     onUpdateCoupons([
       created,
-      ...coupons.filter((c) => c.code.toUpperCase() !== cleanCode),
+      ...coupons.filter((c) => toEnDigits(c.code).trim().toUpperCase() !== cleanCode),
     ]);
     setNewCouponCode('');
     setNewCouponLabel('');
-    showToast(`کد تخفیف ${cleanCode} فعال شد.`);
+    showToast(`کد تخفیف ${cleanCode} (${toPersianDigits(pct)}٪) در سرور ذخیره و فعال شد ✓`);
   };
 
   const handleDeleteCoupon = (code: string) => {

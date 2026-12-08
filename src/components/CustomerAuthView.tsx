@@ -17,7 +17,7 @@ import {
 import { motion } from 'motion/react';
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import { CustomerProfile } from '../types';
+import { CustomerProfile, Order, SupportTicket } from '../types';
 import { toPersianDigits } from '../utils/format';
 import { sanitizeUserText } from '../utils/productSocialProof';
 
@@ -265,6 +265,8 @@ export async function syncCustomerWishlistToServer(
 export async function fetchAuthenticatedCustomerData(): Promise<{
   profile?: CustomerProfile;
   wishlistIds?: string[];
+  orders?: Order[];
+  tickets?: SupportTicket[];
 } | null> {
   try {
     const token = getCustomerSessionToken();
@@ -289,7 +291,11 @@ export async function fetchAuthenticatedCustomerData(): Promise<{
           (id: unknown): id is string => typeof id === 'string' && id.trim() !== ''
         )
       : profile?.wishlistIds;
-    return { profile, wishlistIds };
+    const orders: Order[] | undefined = Array.isArray(data.orders) ? data.orders : undefined;
+    const tickets: SupportTicket[] | undefined = Array.isArray(data.tickets)
+      ? data.tickets
+      : undefined;
+    return { profile, wishlistIds, orders, tickets };
   } catch {
     return null;
   }

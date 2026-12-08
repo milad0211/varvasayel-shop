@@ -569,6 +569,31 @@ function isPlaceholderNowLabel(?string $label): bool {
     return $t === '' || $t === 'هم‌اکنون' || $t === 'هم اکنون' || $t === 'لحظاتی پیش';
 }
 
+function toEnglishDigitsPhp(string $str): string {
+    $persian = ['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹'];
+    $arabic  = ['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
+    $english = ['0','1','2','3','4','5','6','7','8','9'];
+    return str_replace($arabic, $english, str_replace($persian, $english, $str));
+}
+
+function normalizeIranPhonePhp(?string $raw): string {
+    $digits = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($raw ?? '')));
+    if ($digits === '') return '';
+    if (strpos($digits, '0098') === 0 && strlen($digits) >= 14) {
+        $digits = '0' . substr($digits, 4);
+    } elseif (strpos($digits, '98') === 0 && strlen($digits) === 12) {
+        $digits = '0' . substr($digits, 2);
+    } elseif (strlen($digits) === 10 && strpos($digits, '9') === 0) {
+        $digits = '0' . $digits;
+    }
+    return $digits;
+}
+
+function normalizeCouponCodePhp(?string $raw): string {
+    $clean = trim(toEnglishDigitsPhp((string)($raw ?? '')));
+    return function_exists('mb_strtoupper') ? mb_strtoupper($clean, 'UTF-8') : strtoupper($clean);
+}
+
 /**
  * Generates a URL-safe unique slug for a product.
  */
@@ -828,7 +853,7 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
             $insertOrderStmt->execute([
                 ':order_code'         => $orderCode,
                 ':customer_name'      => (string)($ord['customerName'] ?? ''),
-                ':phone'              => (string)($ord['customerPhone'] ?? $ord['phone'] ?? ''),
+                ':phone'              => normalizeIranPhonePhp((string)($ord['customerPhone'] ?? $ord['phone'] ?? '')),
                 ':city'               => (string)($ord['city'] ?? ''),
                 ':address'            => (string)($ord['address'] ?? ''),
                 ':postal_code'        => (string)($ord['postalCode'] ?? ''),

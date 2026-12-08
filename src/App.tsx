@@ -811,39 +811,67 @@ export default function App() {
     }
   }, [wishlistIds, isCustomerLoggedIn, customerProfile]);
 
-  // Hydrate authoritative customer wishlist & profile from MySQL once on page load/refresh when already logged in
+  // Hydrate authoritative customer orders, tickets, wishlist & profile from MySQL
+  // Runs on initial mount when logged in, immediately after login, and whenever opening Account/Tracking
   useEffect(() => {
     if (!isCustomerLoggedIn) return;
     let cancelled = false;
     fetchAuthenticatedCustomerData().then((serverData) => {
       if (cancelled || !serverData) return;
+
+      if (Array.isArray(serverData.orders)) {
+        setOrders((prev) => {
+          const next = isAdminSessionActive()
+            ? mergeOrdersByTrackingCode(serverData.orders!, prev)
+            : mergeOrdersByTrackingCode(serverData.orders!, []);
+          try {
+            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
+          } catch {
+            // Ignore quota errors
+          }
+          return next;
+        });
+      }
+
+      if (Array.isArray(serverData.tickets)) {
+        setAllTickets((prev) => mergeTicketsById(serverData.tickets!, prev));
+      }
+
       if (Array.isArray(serverData.wishlistIds)) {
         const cleanServerIds = sanitizeWishlistIds(serverData.wishlistIds, true);
         setWishlistIds(cleanServerIds);
-        setCustomerProfile((prev) => ({
-          ...prev,
-          ...(serverData.profile
-            ? {
-                fullName: serverData.profile.fullName || prev.fullName,
-                email: serverData.profile.email || prev.email,
-                city: serverData.profile.city || prev.city,
-                nationalCode: serverData.profile.nationalCode || prev.nationalCode,
-                loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
-                addresses:
-                  serverData.profile.addresses && serverData.profile.addresses.length > 0
-                    ? serverData.profile.addresses
-                    : prev.addresses,
-              }
-            : {}),
-          wishlistIds: cleanServerIds,
-        }));
       }
+
+      setCustomerProfile((prev) => ({
+        ...prev,
+        ...(serverData.profile
+          ? {
+              id: serverData.profile.id || prev.id,
+              fullName: serverData.profile.fullName || prev.fullName,
+              phone: serverData.profile.phone || prev.phone,
+              email: serverData.profile.email || prev.email,
+              city: serverData.profile.city || prev.city,
+              nationalCode: serverData.profile.nationalCode || prev.nationalCode,
+              memberSince: serverData.profile.memberSince || prev.memberSince,
+              loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
+              addresses:
+                serverData.profile.addresses && serverData.profile.addresses.length > 0
+                  ? serverData.profile.addresses
+                  : prev.addresses,
+            }
+          : {}),
+        ...(Array.isArray(serverData.tickets)
+          ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
+          : {}),
+        ...(Array.isArray(serverData.wishlistIds)
+          ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
+          : {}),
+      }));
     });
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isCustomerLoggedIn, activeView]);
 
   useEffect(() => {
     try {
@@ -988,6 +1016,14 @@ export default function App() {
     // Clear active header wishlist so the logged-out user's private favorites never remain visible to guests;
     // the user's real favorites remain safely stored in MySQL & their per-account storage for next login.
     setWishlistIds([]);
+    if (!isAdminSessionActive()) {
+      setOrders([]);
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify([]));
+      } catch {
+        // Ignore quota errors
+      }
+    }
     try {
       window.localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify([]));
     } catch {
@@ -1241,7 +1277,17 @@ export default function App() {
     } catch {
       // Ignore
     }
-    pushStateToServerNow({ categories: updatedCategories, forceOverwrite: true });
+    fetch('/api/store.php?action=admin_save_categories', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      credentials: 'include',
+      body: JSON.stringify({ categories: updatedCategories }),
+    }).catch(() => {
+      pushStateToServerNow({ categories: updatedCategories, forceOverwrite: true });
+    });
   };
 
   const handleAdminUpdateCoupons = (updatedCoupons: Coupon[]) => {
@@ -1252,7 +1298,17 @@ export default function App() {
     } catch {
       // Ignore
     }
-    pushStateToServerNow({ coupons: updatedCoupons, forceOverwrite: true });
+    fetch('/api/store.php?action=admin_save_coupons', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      credentials: 'include',
+      body: JSON.stringify({ coupons: updatedCoupons }),
+    }).catch(() => {
+      pushStateToServerNow({ coupons: updatedCoupons, forceOverwrite: true });
+    });
   };
 
   const handleAdminUpdateReviews = (updatedReviews: ProductReview[]) => {

@@ -808,13 +808,13 @@ function executeOrderTransactionPdo(
         }
 
         // Coupon validation from settings
-        $couponCode = strtoupper(trim((string)($incomingOrder['couponCode'] ?? '')));
+        $couponCode = normalizeCouponCodePhp((string)($incomingOrder['couponCode'] ?? ''));
         $discountAmount = 0;
         if ($couponCode !== '') {
             $coupons = pdoGetSetting($pdo, 'coupons', []);
             if (is_array($coupons)) {
                 foreach ($coupons as $c) {
-                    if (is_array($c) && strtoupper(trim((string)($c['code'] ?? ''))) === $couponCode) {
+                    if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $couponCode) {
                         $pct = max(0, min(90, (int)($c['percent'] ?? 0)));
                         $discountAmount = (int)round(($computedSubtotal * $pct) / 100);
                         break;
@@ -1604,9 +1604,10 @@ if ($action === 'customer_data') {
     }
 
     $reqCustomerId = trim((string)($_GET['customerId'] ?? ''));
-    $reqPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($_GET['customerPhone'] ?? '')));
+    $reqPhone = normalizeIranPhonePhp((string)($_GET['customerPhone'] ?? ''));
+    $tokenNormPhone = normalizeIranPhonePhp((string)($dec['phone'] ?? ''));
     if (($reqCustomerId !== '' && !empty($dec['sub']) && $reqCustomerId !== $dec['sub']) ||
-        ($reqPhone !== '' && !empty($dec['phone']) && $reqPhone !== $dec['phone'])) {
+        ($reqPhone !== '' && $tokenNormPhone !== '' && $reqPhone !== $tokenNormPhone)) {
         http_response_code(403);
         echo json_encode([
             'ok'    => false,
@@ -1616,12 +1617,20 @@ if ($action === 'customer_data') {
         exit;
     }
 
-    $myPhone = (string)($dec['phone'] ?? '');
+    $myPhone = $tokenNormPhone !== '' ? $tokenNormPhone : (string)($dec['phone'] ?? '');
     $allOrders = loadAllOrdersFromPdo($pdo);
-    $myOrders = array_values(array_filter($allOrders, fn($o) => $myPhone !== '' && $o['customerPhone'] === $myPhone));
+    $myOrders = array_values(array_filter($allOrders, function ($o) use ($myPhone) {
+        if ($myPhone === '') return false;
+        $ordNorm = normalizeIranPhonePhp((string)($o['customerPhone'] ?? ''));
+        return $ordNorm !== '' && $ordNorm === $myPhone;
+    }));
     $allTickets = pdoGetSetting($pdo, 'tickets', []);
     $myTickets = is_array($allTickets)
-        ? array_values(array_filter($allTickets, fn($t) => $myPhone !== '' && ($t['customerPhone'] ?? '') === $myPhone))
+        ? array_values(array_filter($allTickets, function ($t) use ($myPhone) {
+            if ($myPhone === '') return false;
+            $tNorm = normalizeIranPhonePhp((string)($t['customerPhone'] ?? ''));
+            return $tNorm !== '' && $tNorm === $myPhone;
+        }))
         : [];
 
     $profileOut = null;
@@ -1712,6 +1721,36 @@ if ($method === 'GET') {
         'engine'      => $dbDriver,
         'data'        => $publicData,
     ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// 6E. LIVE PUBLIC COUPON VALIDATION (GET ?action=validate_coupon&code=...)
+if ($method === 'GET' && $action === 'validate_coupon') {
+    $code = normalizeCouponCodePhp((string)($_GET['code'] ?? ''));
+    if ($code === '') {
+        echo json_encode(['ok' => true, 'valid' => false, 'error' => 'لطفاً کد تخفیف را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $coupons = pdoGetSetting($pdo, 'coupons', []);
+    $found = null;
+    if (is_array($coupons)) {
+        foreach ($coupons as $c) {
+            if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $code) {
+                $pct = max(1, min(90, (int)($c['percent'] ?? 0)));
+                $found = [
+                    'code'    => $code,
+                    'percent' => $pct,
+                    'label'   => trim((string)($c['label'] ?? ('کد تخفیف ' . $pct . ' درصدی'))),
+                ];
+                break;
+            }
+        }
+    }
+    if ($found) {
+        echo json_encode(['ok' => true, 'valid' => true, 'coupon' => $found], JSON_UNESCAPED_UNICODE);
+    } else {
+        echo json_encode(['ok' => true, 'valid' => false, 'error' => 'کد تخفیف واردشده معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+    }
     exit;
 }
 
@@ -3462,6 +3501,109 @@ if ($method === 'POST') {
         $pdo->prepare("UPDATE products SET needs_review = 0, pending_source_price = NULL WHERE id = :id")
             ->execute([':id' => $pid]);
         echo json_encode(['ok' => true, 'productId' => $pid, 'needsReview' => false], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-1C. PUBLIC LIVE COUPON VALIDATION (POST ?action=validate_coupon)
+    if ($action === 'validate_coupon') {
+        $code = normalizeCouponCodePhp((string)($body['code'] ?? ''));
+        if ($code === '') {
+            echo json_encode(['ok' => true, 'valid' => false, 'error' => 'لطفاً کد تخفیف را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $coupons = pdoGetSetting($pdo, 'coupons', []);
+        $found = null;
+        if (is_array($coupons)) {
+            foreach ($coupons as $c) {
+                if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $code) {
+                    $pct = max(1, min(90, (int)($c['percent'] ?? 0)));
+                    $found = [
+                        'code'    => $code,
+                        'percent' => $pct,
+                        'label'   => trim((string)($c['label'] ?? ('کد تخفیف ' . $pct . ' درصدی'))),
+                    ];
+                    break;
+                }
+            }
+        }
+        if ($found) {
+            echo json_encode(['ok' => true, 'valid' => true, 'coupon' => $found], JSON_UNESCAPED_UNICODE);
+        } else {
+            echo json_encode(['ok' => true, 'valid' => false, 'error' => 'کد تخفیف واردشده معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+        }
+        exit;
+    }
+
+    // 7H-1D. DEDICATED ATOMIC ADMIN COUPONS SAVE (?action=admin_save_coupons)
+    if ($action === 'admin_save_coupons') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $rawList = isset($body['coupons']) && is_array($body['coupons']) ? $body['coupons'] : [];
+        $cleanList = [];
+        $seenCodes = [];
+        foreach ($rawList as $c) {
+            if (!is_array($c)) continue;
+            $normCode = normalizeCouponCodePhp((string)($c['code'] ?? ''));
+            if ($normCode === '' || isset($seenCodes[$normCode])) continue;
+            $seenCodes[$normCode] = true;
+            $pct = max(1, min(90, (int)($c['percent'] ?? 10)));
+            $lbl = mb_substr(trim((string)($c['label'] ?? '')), 0, 120);
+            if ($lbl === '') {
+                $lbl = 'کد تخفیف ' . toPersianDigitsPhp((string)$pct) . ' درصدی ویژه';
+            }
+            $cleanList[] = [
+                'code'    => $normCode,
+                'percent' => $pct,
+                'label'   => $lbl,
+            ];
+        }
+        pdoSetSetting($pdo, $dbDriver, 'coupons', $cleanList);
+        echo json_encode(['ok' => true, 'coupons' => $cleanList, 'count' => count($cleanList)], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-1E. DEDICATED ATOMIC ADMIN CATEGORIES SAVE (?action=admin_save_categories)
+    if ($action === 'admin_save_categories') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $rawCats = isset($body['categories']) && is_array($body['categories']) ? $body['categories'] : [];
+        if (empty($rawCats)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'حداقل یک دسته‌بندی اصلی لازم است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $cleanCats = [];
+        foreach ($rawCats as $cat) {
+            if (!is_array($cat)) continue;
+            $cid = trim((string)($cat['id'] ?? ''));
+            $ctitle = mb_substr(trim((string)($cat['title'] ?? '')), 0, 120);
+            if ($cid === '' || $ctitle === '') continue;
+            $subs = isset($cat['subcategories']) && is_array($cat['subcategories'])
+                ? array_values(array_filter(array_map(fn($s) => mb_substr(trim((string)$s), 0, 80), $cat['subcategories'])))
+                : [];
+            $cleanCats[] = [
+                'id'            => $cid,
+                'title'         => $ctitle,
+                'description'   => mb_substr(trim((string)($cat['description'] ?? '')), 0, 260),
+                'visualKey'     => trim((string)($cat['visualKey'] ?? 'cat-home')) ?: 'cat-home',
+                'subcategories' => !empty($subs) ? $subs : ['کالاهای منتخب'],
+            ];
+        }
+        if (empty($cleanCats)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'دسته‌بندی معتبری ارسال نشده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        pdoSetSetting($pdo, $dbDriver, 'categories', $cleanCats);
+        echo json_encode(['ok' => true, 'categories' => $cleanCats, 'count' => count($cleanCats)], JSON_UNESCAPED_UNICODE);
         exit;
     }
 

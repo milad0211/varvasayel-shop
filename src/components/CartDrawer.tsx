@@ -87,6 +87,7 @@ export function CartDrawer({
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState('');
+  const [isCheckingCoupon, setIsCheckingCoupon] = useState(false);
 
   // Step 2: Customer & Shipping State
   const [selectedAddressId, setSelectedAddressId] = useState<string>(
@@ -342,9 +343,54 @@ export function CartDrawer({
     Math.round((afterDiscount / Math.max(1, threshold)) * 100)
   );
 
-  const handleApplyCoupon = () => {
-    const code = couponInput.trim().toUpperCase();
-    const match = coupons.find((c) => c.code.toUpperCase() === code);
+  const normalizeCouponInput = (raw: string) =>
+    raw
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .trim()
+      .toUpperCase();
+
+  const handleApplyCoupon = async () => {
+    const code = normalizeCouponInput(couponInput);
+    if (!code) {
+      setCouponError('لطفاً کد تخفیف را وارد نمایید.');
+      setAppliedCoupon(null);
+      return;
+    }
+
+    setIsCheckingCoupon(true);
+    setCouponError('');
+    try {
+      const res = await fetch('/api/store.php?action=validate_coupon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ code }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok) {
+          if (data.valid && data.coupon) {
+            setAppliedCoupon({
+              code: String(data.coupon.code || code),
+              percent: Number(data.coupon.percent || 0),
+              label: String(data.coupon.label || `تخفیف ${toPersianDigits(data.coupon.percent || 0)}٪`),
+            });
+            setCouponError('');
+            return;
+          }
+          setCouponError(data.error || 'کد تخفیف واردشده معتبر نیست.');
+          setAppliedCoupon(null);
+          return;
+        }
+      }
+    } catch {
+      // Network/offline fallback to in-memory coupons list
+    } finally {
+      setIsCheckingCoupon(false);
+    }
+
+    const match = coupons.find((c) => normalizeCouponInput(c.code) === code);
     if (!match) {
       setCouponError('کد تخفیف واردشده معتبر نیست.');
       setAppliedCoupon(null);
@@ -504,6 +550,7 @@ export function CartDrawer({
 
       const res = await fetch('/api/payment.php?action=request', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amountToman: total,
@@ -912,16 +959,23 @@ export function CartDrawer({
                           type="text"
                           value={couponInput}
                           onChange={(e) => setCouponInput(e.target.value)}
-                          placeholder="مثلاً: VARVASAYEL10"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleApplyCoupon();
+                            }
+                          }}
+                          placeholder="مثلاً: YALDA"
                           className="ds-input w-full pr-9 pl-3 py-2 text-xs font-latin uppercase font-bold"
                         />
                       </div>
                       <button
                         type="button"
                         onClick={handleApplyCoupon}
-                        className="ds-btn-secondary px-4 py-2 text-xs font-extrabold"
+                        disabled={isCheckingCoupon}
+                        className="ds-btn-secondary px-4 py-2 text-xs font-extrabold disabled:opacity-60"
                       >
-                        اعمال کد
+                        {isCheckingCoupon ? 'در حال بررسی...' : 'اعمال کد'}
                       </button>
                     </div>
                     {couponError && (
