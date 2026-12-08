@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_GATEWAY_CONFIG } from '../data/initialStoreData';
 import {
   CartItem,
@@ -123,9 +123,11 @@ export function CartDrawer({
     setAddress(defAddr?.fullAddress ?? '');
   }, [customer]);
 
+  const callbackProcessedRef = useRef(false);
+
   // Automatic Callback Verification when buyer returns from ZarinPal / Zibal / IDPay
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || callbackProcessedRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const hasCallbackFlag = params.get('payment_callback') === '1';
     const zpAuthority = params.get('Authority') || '';
@@ -138,6 +140,7 @@ export function CartDrawer({
       params.get('order_code') || params.get('orderId') || '';
 
     if (!hasCallbackFlag && !zpAuthority && !zbTrackId && !idpId) return;
+    callbackProcessedRef.current = true;
 
     const rawDraft = window.localStorage.getItem(
       'varvasayel_pending_gateway_order_v1'
@@ -224,7 +227,7 @@ export function CartDrawer({
               createdAt: 'هم‌اکنون',
               customerName: customerName || 'خریدار وروسایل',
               customerPhone: customerPhone || '',
-              city: city || 'تهران',
+              city: city || '',
               address: address || '',
               postalCode: postalCode || '',
               shippingMethod,
@@ -245,9 +248,7 @@ export function CartDrawer({
           const finalOrder: Order = {
             ...baseOrder,
             paymentAuthority: authToVerify,
-            paymentRefId:
-              vData.refId ||
-              `482910${Math.floor(100000 + Math.random() * 899999)}`,
+            paymentRefId: vData.refId || authToVerify,
             paymentStatus: 'paid',
           };
           setConfirmedOrder(finalOrder);
@@ -314,23 +315,8 @@ export function CartDrawer({
     ? Math.round((subtotal * (appliedCoupon.percent || 0)) / 100)
     : 0;
 
-  // 7% Cash discount for Zibal Online Shaparak (strictly compliant with BNPL rules)
-  // Each item enforces at least 35% margin over source price
-  const cashDiscount =
-    paymentMethod === 'online'
-      ? resolvedItems.reduce((acc, item) => {
-          const unitPrice = item.product?.price || 0;
-          const srcPrice = item.product?.sourcePrice || 0;
-          const minSafePrice =
-            srcPrice > 0 ? Math.ceil((srcPrice * 1.35) / 10000) * 10000 : 0;
-          const discountedPrice = Math.round(unitPrice * 0.93);
-          const finalPrice = Math.max(discountedPrice, minSafePrice);
-          const itemSave = Math.max(0, unitPrice - finalPrice);
-          return acc + itemSave * (item.quantity || 1);
-        }, 0)
-      : 0;
-
-  const discountAmount = Math.max(0, (couponDiscount || 0) + (cashDiscount || 0));
+  // Pricing strictly preserves the exact 40% profit margin; only valid discount coupons apply
+  const discountAmount = Math.max(0, couponDiscount || 0);
   const afterDiscount = Math.max(0, subtotal - discountAmount);
   const threshold = Number(config?.freeShippingThreshold) || 3500000;
   const baseCost = Number(config?.baseShippingCost) || 65000;
@@ -381,7 +367,7 @@ export function CartDrawer({
     e.preventDefault();
     const cleanName = sanitizeUserText(customerName, 80).trim();
     const normalizedPhone = normalizeIranPhone(customerPhone);
-    const cleanCity = sanitizeUserText(city, 50).trim() || 'تهران';
+    const cleanCity = sanitizeUserText(city, 50).trim();
     const cleanAddress = sanitizeUserText(address, 300).trim();
     const cleanPostal = normalizeIranPhone(postalCode);
 
@@ -417,9 +403,9 @@ export function CartDrawer({
   const ensureCustomerAccountAndAddress = (): CustomerProfile => {
     const cleanName = sanitizeUserText(customerName, 80).trim();
     const normalizedPhone = normalizeIranPhone(customerPhone);
-    const cleanCity = sanitizeUserText(city, 50).trim() || 'تهران';
+    const cleanCity = sanitizeUserText(city, 50).trim();
     const cleanAddress = sanitizeUserText(address, 300).trim();
-    const cleanPostal = normalizeIranPhone(postalCode) || '1415563111';
+    const cleanPostal = normalizeIranPhone(postalCode);
 
     const newAddrObj: CustomerAddress = {
       id:
@@ -480,10 +466,10 @@ export function CartDrawer({
       fullName: cleanName,
       phone: normalizedPhone,
       email: '',
-      nationalCode: '—',
+      nationalCode: '',
       city: cleanCity,
       memberSince: '۱۴۰۵',
-      loyaltyPoints: 50,
+      loyaltyPoints: 0,
       addresses: [newAddrObj],
       tickets: [],
     };
@@ -1231,11 +1217,11 @@ export function CartDrawer({
                             {providerTitle}
                           </span>
                           <span className="rounded-full bg-purple-100 text-[#6D28D9] border border-purple-200 px-2 py-0.5 text-[10px] font-black">
-                            شامل ۷٪ تخفیف نقدی
+                            درگاه رسمی شاپرک
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 leading-relaxed">
-                          پرداخت امن آنلاین با کلیه کارت‌های بانکی عضو شبکه شتاب (رمز دوم پویا و صدور آنی کد رهگیری شاپرک با تخفیف پرداخت یکجا)
+                          پرداخت امن آنلاین با کلیه کارت‌های بانکی عضو شبکه شتاب (رمز دوم پویا و صدور آنی کد رهگیری شاپرک)
                         </p>
                       </div>
                     </label>
@@ -1267,17 +1253,6 @@ export function CartDrawer({
                       <span>سود شما از تخفیف کالاها</span>
                       <span className="tabular-nums">
                         {formatToman(catalogSavings)} تومان
-                      </span>
-                    </div>
-                  )}
-                  {cashDiscount > 0 && (
-                    <div className="flex justify-between text-[#6D28D9] font-bold">
-                      <span className="flex items-center gap-1.5">
-                        <span className="rounded bg-[#6D28D9] text-white px-1.5 py-0.5 text-[9.5px]">۷٪</span>
-                        <span>تخفیف ویژه پرداخت نقدی زیبال</span>
-                      </span>
-                      <span className="tabular-nums">
-                        - {formatToman(cashDiscount)} تومان
                       </span>
                     </div>
                   )}

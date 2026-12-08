@@ -23,9 +23,51 @@ class VarvasayelSmsService
 
     private array $config;
 
-    public function __construct(array $appConfig)
+    public function __construct(array $appConfig, ?PDO $pdo = null)
     {
-        $this->config = is_array($appConfig['sms'] ?? null) ? $appConfig['sms'] : [];
+        $baseCfg = is_array($appConfig['sms'] ?? null) ? $appConfig['sms'] : [];
+        $merged = $baseCfg;
+
+        // Layer 2: Dedicated gitignored runtime secrets file generated safely by CI/CD (api/sms_secrets.php)
+        $secretsFile = __DIR__ . '/sms_secrets.php';
+        if (is_file($secretsFile)) {
+            $loaded = @include $secretsFile;
+            if (is_array($loaded) && !empty($loaded['api_key'])) {
+                $baseKey = trim((string)($merged['api_key'] ?? ''));
+                if ($baseKey === '' || empty($merged['enabled'])) {
+                    $merged = array_merge($merged, $loaded);
+                }
+            }
+        }
+
+        // Layer 3: Environment variables (VRV_SMS_API_KEY or SMS_IR_API_KEY)
+        if (trim((string)($merged['api_key'] ?? '')) === '' || (array_key_exists('enabled', $merged) && !$merged['enabled'])) {
+            $envKey = trim((string)(getenv('VRV_SMS_API_KEY') ?: getenv('SMS_IR_API_KEY') ?: ''));
+            if ($envKey !== '') {
+                $merged['enabled'] = true;
+                $merged['provider'] = trim((string)($merged['provider'] ?? '')) ?: 'smsir';
+                $merged['api_key'] = $envKey;
+            }
+        }
+
+        // Layer 4: MySQL `settings` table (`sms_config`) managed by authenticated admin
+        if ($pdo instanceof PDO && (trim((string)($merged['api_key'] ?? '')) === '' || (array_key_exists('enabled', $merged) && !$merged['enabled']))) {
+            try {
+                $st = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'sms_config' LIMIT 1");
+                $st->execute();
+                $row = $st->fetch(PDO::FETCH_ASSOC);
+                if ($row && !empty($row['setting_value'])) {
+                    $dbCfg = json_decode((string)$row['setting_value'], true);
+                    if (is_array($dbCfg) && !empty($dbCfg['api_key'])) {
+                        $merged = array_merge($merged, $dbCfg);
+                    }
+                }
+            } catch (Throwable $e) {
+                // Ignore if settings table is unavailable
+            }
+        }
+
+        $this->config = $merged;
     }
 
     public function isEnabled(): bool
@@ -306,7 +348,21 @@ class VarvasayelSmsService
     }
 
     /**
-     * Shared SMS.ir v1/send/verify dispatcher with automatic fallback across parameter casing attempts.
+     * Compatibility alias for order status / tracking notifications via template 316905.
+     */
+    public function sendOrderStatusUpdate(
+        string $receptorMobile,
+        string $orderCode,
+        string $statusLabel,
+        string $postalTrackingCode = ''
+    ): array {
+        $trackingValue = trim($postalTrackingCode) !== '' ? trim($postalTrackingCode) : $orderCode;
+        return $this->sendShippingNotification($receptorMobile, $orderCode, $trackingValue);
+    }
+
+    /**
+     * Shared SMS.ir v1/send/verify dispatcher
+ with automatic fallback across parameter casing attempts.
      */
     private function sendSmsIrVerify(string $apiKey, string $receptor, int $templateId, array $parameterAttempts): array
     {

@@ -1,9 +1,14 @@
-name: Varvasayel Daily MihanStore Price & Stock Sync
+name: Varvasayel Automated MihanStore Price & Stock Sync
 
 on:
   schedule:
-    # اجرا هر روز ساعت 03:30 بامداد به وقت تهران (00:00 UTC)
-    - cron: '0 0 * * *'
+    # اجرا ۳ نوبت در روز به وقت رسمی ایران (Tehran UTC+03:30):
+    # ۱) ساعت ۰۴:۰۰ بامداد تهران  (00:30 UTC)
+    - cron: '30 0 * * *'
+    # ۲) ساعت ۱۲:۰۰ ظهر تهران     (08:30 UTC)
+    - cron: '30 8 * * *'
+    # ۳) ساعت ۲۰:۰۰ شب تهران      (16:30 UTC)
+    - cron: '30 16 * * *'
   workflow_dispatch:
     inputs:
       batch_limit:
@@ -14,22 +19,35 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: varvasayel-mihanstore-sync
+  cancel-in-progress: false
+
 jobs:
   sync-mihanstore-catalog:
-    name: Sync MihanStore Prices & Stock to Varvasayel
+    name: Sync MihanStore Prices & Stock to Varvasayel (40% Margin)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout Repository
+      - name: 1. Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: 2. Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
-      - name: Execute External Sync Runner & Post Signed Webhook
+      - name: 3. Verify CRON_SECRET_KEY Repository Secret
+        env:
+          CRON_SECRET_KEY: ${{ secrets.CRON_SECRET_KEY }}
+        run: |
+          if [ -z "$CRON_SECRET_KEY" ]; then
+            echo "::error::Missing GitHub Repository Secret CRON_SECRET_KEY! Add CRON_SECRET_KEY under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: 4. Execute External MihanStore Sync Runner & Push Signed Webhook
         env:
           VARVASAYEL_SITE_URL: ${{ secrets.VARVASAYEL_SITE_URL || 'https://varvasayel.ir' }}
           CRON_SECRET_KEY: ${{ secrets.CRON_SECRET_KEY }}

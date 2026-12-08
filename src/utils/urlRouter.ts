@@ -240,6 +240,15 @@ export function parseUrlToRouteState(
   }
 
   if (segments.length === 0) {
+    const rootQuery = (params.get('q') || '').trim();
+    if (rootQuery) {
+      return {
+        activeView: 'shop',
+        shopCategory: 'all',
+        shopSubcategory: '',
+        searchQuery: rootQuery,
+      };
+    }
     return { activeView: 'store' };
   }
 
@@ -328,7 +337,7 @@ export function parseUrlToRouteState(
 
   // 6. Order Tracking Route: Strictly inside Customer's Own Account Panel (/account/orders)
   if (first === 'tracking' || first === 'track' || first === 'orders') {
-    const code = segments[1] || params.get('code') || 'VRV-10482';
+    const code = segments[1] || params.get('code') || '';
     return {
       activeView: 'account',
       customerTab: 'orders',

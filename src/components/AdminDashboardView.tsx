@@ -315,14 +315,14 @@ export function AdminDashboardView({
   const [newProdSourceUrl, setNewProdSourceUrl] = useState('https://mihanstore.net/');
   const [newProdSourcePrice, setNewProdSourcePrice] = useState('1150000');
   const [newProdCashMarginPct, setNewProdCashMarginPct] = useState(
-    String(config.defaultCashMarginPercent ?? 20)
+    String(config.defaultCashMarginPercent ?? 40)
   );
   const [newProdRoundStep, setNewProdRoundStep] = useState<'10000' | '50000'>(
     String(config.defaultRoundStep ?? 10000) === '50000' ? '50000' : '10000'
   );
   const [newProdAutoSync, setNewProdAutoSync] = useState(true);
-  const [newProdPrice, setNewProdPrice] = useState('1380000');
-  const [newProdComparePrice, setNewProdComparePrice] = useState('1750000');
+  const [newProdPrice, setNewProdPrice] = useState('1610000');
+  const [newProdComparePrice, setNewProdComparePrice] = useState('');
   const [newProdStock, setNewProdStock] = useState('15');
   const [newProdImage, setNewProdImage] = useState(
     products[0]?.image ?? '/assets/products/prod-01.jpg'
@@ -661,7 +661,7 @@ export function AdminDashboardView({
         const curMargin =
           field === 'cashMarginPercent'
             ? Math.max(0, Math.min(300, Number(value) || 0))
-            : p.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+            : p.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40;
         const curRoundStep: 10000 | 50000 =
           field === 'roundStep'
             ? Number(value) === 50000
@@ -721,10 +721,13 @@ export function AdminDashboardView({
         : prod.sourcePrice && prod.sourcePrice > 0
         ? prod.sourcePrice
         : Math.round((prod.price * 0.8) / 5000) * 5000;
-    const margin = prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+    const margin = prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40;
     const step: 10000 | 50000 = prod.roundStep === 50000 ? 50000 : 10000;
     const newFinalPrice = calculateSmartFinalPrice(newSource, margin, step);
-    const newCompareAt = Math.ceil((newFinalPrice * 1.18) / step) * step;
+    const newCompareAt =
+      prod.compareAtPrice && prod.compareAtPrice > newFinalPrice
+        ? prod.compareAtPrice
+        : undefined;
 
     try {
       await fetch('/api/store.php?action=approve_flagged_price', {
@@ -767,7 +770,7 @@ export function AdminDashboardView({
   };
 
   const handleBulkRecalculateAllSmartPrices = () => {
-    const defaultMargin = config.defaultCashMarginPercent ?? 20;
+    const defaultMargin = config.defaultCashMarginPercent ?? 40;
     const defaultStep: 10000 | 50000 = config.defaultRoundStep === 50000 ? 50000 : 10000;
     const updated = products.map((p) => {
       const src =
@@ -802,7 +805,7 @@ export function AdminDashboardView({
     const srcPriceNum = Math.max(0, Number(newProdSourcePrice) || 0);
     const marginNum = Math.max(
       0,
-      Number(newProdCashMarginPct) || (config.defaultCashMarginPercent ?? 20)
+      Number(newProdCashMarginPct) || (config.defaultCashMarginPercent ?? 40)
     );
     const stepNum: 10000 | 50000 = Number(newProdRoundStep) === 50000 ? 50000 : 10000;
     const calculatedFinal =
@@ -971,8 +974,9 @@ export function AdminDashboardView({
     const targetOrder = orders.find((o) => o.trackingCode === trackingCode);
     const postalCodeVal =
       postalTrackingDrafts[trackingCode] ?? targetOrder?.postalTrackingCode ?? '';
+    let smsSent = false;
     try {
-      await fetch('/api/store.php?action=update_order_tracking', {
+      const res = await fetch('/api/store.php?action=update_order_tracking', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -985,6 +989,8 @@ export function AdminDashboardView({
           postalTrackingCode: postalCodeVal,
         }),
       });
+      const data = await res.json().catch(() => null);
+      smsSent = Boolean(data?.smsNotified);
     } catch {
       // fallback to local update
     }
@@ -1001,15 +1007,18 @@ export function AdminDashboardView({
       );
     }
     showToast(
-      `وضعیت سفارش ${trackingCode} به «${ORDER_STATUS_META[nextStatus].label}» تغییر یافت.`
+      `وضعیت سفارش ${trackingCode} به «${ORDER_STATUS_META[nextStatus].label}» تغییر یافت${
+        smsSent ? ' و پیامک اطلاع‌رسانی برای مشتری ارسال شد ✓' : '.'
+      }`
     );
   };
 
   const handleSavePostalTrackingCode = async (ord: Order) => {
     const code = (postalTrackingDrafts[ord.trackingCode] ?? ord.postalTrackingCode ?? '').trim();
     const nextStatus = code && ord.status === 'pending' ? 'shipped' : ord.status;
+    let smsSent = false;
     try {
-      await fetch('/api/store.php?action=update_order_tracking', {
+      const res = await fetch('/api/store.php?action=update_order_tracking', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1022,6 +1031,8 @@ export function AdminDashboardView({
           postalTrackingCode: code,
         }),
       });
+      const data = await res.json().catch(() => null);
+      smsSent = Boolean(data?.smsNotified);
     } catch {
       // fallback to local state
     }
@@ -1032,7 +1043,11 @@ export function AdminDashboardView({
           : o
       )
     );
-    showToast(`کد رهگیری پستی مرسوله برای سفارش ${ord.trackingCode} ذخیره شد ✓`);
+    showToast(
+      `کد رهگیری پستی مرسوله برای سفارش ${ord.trackingCode} ذخیره شد${
+        smsSent ? ' و پیامک اطلاع‌رسانی برای مشتری ارسال گردید ✓' : ' ✓'
+      }`
+    );
   };
 
 
@@ -3264,7 +3279,7 @@ jobs:
                         ? prod.sourcePrice
                         : Math.round((prod.price * 0.8) / 5000) * 5000;
                     const effectiveMargin =
-                      prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20;
+                      prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40;
                     const effectiveRoundStep: 10000 | 50000 =
                       prod.roundStep === 50000 ? 50000 : 10000;
                     const isAutoSyncOn = prod.autoSync !== false;
@@ -3727,7 +3742,7 @@ jobs:
                                 </div>
                                 <div className="flex items-center justify-between text-slate-600">
                                   <span>موبایل: {toPersianDigits(acc.phone)}</span>
-                                  <span>شهر: {acc.profile.city || 'تهران'}</span>
+                                  <span>شهر: {acc.profile.city || 'ثبت نشده'}</span>
                                 </div>
                                 <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100">
                                   <span>عضویت: {acc.profile.memberSince}</span>
@@ -4174,7 +4189,7 @@ jobs:
                           min={0}
                           max={200}
                           dir="ltr"
-                          value={config.defaultCashMarginPercent ?? 35}
+                          value={config.defaultCashMarginPercent ?? 40}
                           onChange={(e) =>
                             onUpdateConfig({
                               ...config,
@@ -4187,14 +4202,14 @@ jobs:
 
                       <div>
                         <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                          حاشیه سود گجت‌های رقابتی (مثلاً ۳۵٪)
+                          حاشیه سود گجت‌های رقابتی (پیش‌فرض ۴۰٪)
                         </label>
                         <input
                           type="number"
                           min={0}
                           max={200}
                           dir="ltr"
-                          value={config.competitiveGadgetMarginPercent ?? 35}
+                          value={config.competitiveGadgetMarginPercent ?? 40}
                           onChange={(e) =>
                             onUpdateConfig({
                               ...config,
@@ -4210,7 +4225,7 @@ jobs:
 
                       <div>
                         <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                          حاشیه سود اکسسوری و جانبی (۳۵ تا ۴۵٪)
+                          حاشیه سود اکسسوری و جانبی (پیش‌فرض ۴۰٪)
                         </label>
                         <input
                           type="number"
@@ -4359,47 +4374,22 @@ jobs:
                     </div>
 
                     {needsReviewProducts.length === 0 ? (
-                      <div className="rounded-2xl bg-white border border-amber-200/80 p-4 text-xs font-bold text-emerald-800 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span>
-                            هم‌اکنون هیچ کالایی دارای نوسان غیرعادی قیمت (بیش از ۲۵٪) نیست و تمام قیمت‌ها به‌روز هستند.
-                          </span>
-                        </div>
-                        {products[0] && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateProducts(
-                                products.map((p, idx) =>
-                                  idx === 0
-                                    ? {
-                                        ...p,
-                                        needsReview: true,
-                                        pendingSourcePrice: Math.round(
-                                          ((p.sourcePrice ?? p.price * 0.8) * 1.32) / 10000
-                                        ) * 10000,
-                                      }
-                                    : p
-                                )
-                              )
-                            }
-                            className="rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 text-[11px] font-extrabold shrink-0 transition-colors"
-                          >
-                            شبیه‌سازی نوسان &gt; ۲۵٪ برای تست دکمه تایید
-                          </button>
-                        )}
+                      <div className="rounded-2xl bg-white border border-amber-200/80 p-4 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          هم‌اکنون هیچ کالایی دارای نوسان غیرعادی قیمت (بیش از ۲۵٪) نیست و تمام قیمت‌ها به‌روز هستند.
+                        </span>
                       </div>
                     ) : (
                       <div className="space-y-2.5">
                         {needsReviewProducts.map((item) => {
                           const oldSrc =
-                            item.sourcePrice ?? Math.round((item.price * 0.8) / 5000) * 5000;
+                            item.sourcePrice ?? Math.round((item.price / 1.4) / 5000) * 5000;
                           const pendingSrc =
                             item.pendingSourcePrice ?? Math.round(oldSrc * 1.3);
                           const previewFinal = calculateSmartFinalPrice(
                             pendingSrc,
-                            item.cashMarginPercent ?? config.defaultCashMarginPercent ?? 20,
+                            item.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40,
                             item.roundStep === 50000 ? 50000 : 10000
                           );
                           return (
@@ -4997,9 +4987,9 @@ jobs:
                               <span>
                                 فرستنده:{' '}
                                 <strong className="text-[#141229]">
-                                  {tck.customerName || 'امیرحسین رضایی'}
+                                  {tck.customerName || 'مشتری مهمان'}
                                 </strong>{' '}
-                                ({tck.customerPhone || '09123456789'})
+                                ({tck.customerPhone || 'ثبت نشده'})
                               </span>
                               <span>زمان ثبت: {tck.createdAt}</span>
                             </div>
@@ -5028,7 +5018,7 @@ jobs:
                                 پاسخ آماده سریع:
                               </span>
                               {[
-                                'مرسوله شما تحویل پست پیشتاز شده و کد رهگیری २४ رقمی در بخش پیگیری سفارش درج گردیده است.',
+                                'مرسوله شما تحویل پست پیشتاز شده و کد رهگیری ۲۴ رقمی در بخش پیگیری سفارش درج گردیده است.',
                                 'درخواست تعویض/مرجوعی ۷ روزه شما تایید شد. هماهنگی پیک رایگان توسط پشتیبانی انجام می‌شود.',
                                 'تراکنش بانکی شما تایید شده و فاکتور رسمی خرید در پنل کاربری شما قابل چاپ می‌باشد.',
                               ].map((tpl, i) => (
@@ -5643,11 +5633,12 @@ jobs:
                   <div className="flex justify-end pt-2">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        onUpdateGatewayConfig({ ...gatewayConfig });
                         showToast(
-                          'تنظیمات درگاه واسط شاپرک در دیتابیس رابطه‌ای ذخیره شد ✓'
-                        )
-                      }
+                          'تنظیمات درگاه واسط شاپرک با موفقیت در سرور ذخیره شد ✓'
+                        );
+                      }}
                       className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
                     >
                       ذخیره تنظیمات درگاه پرداخت شاپرک
@@ -6007,15 +5998,12 @@ jobs:
                       const val = e.target.value;
                       setNewProdSourcePrice(val);
                       const srcNum = Math.max(0, Number(val) || 0);
-                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 20);
+                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 40);
                       const stNum: 10000 | 50000 =
                         Number(newProdRoundStep) === 50000 ? 50000 : 10000;
                       if (srcNum > 0) {
                         const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
                         setNewProdPrice(String(autoFinal));
-                        setNewProdComparePrice(
-                          String(Math.ceil((autoFinal * 1.18) / stNum) * stNum)
-                        );
                       }
                     }}
                     className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold"
@@ -6040,9 +6028,6 @@ jobs:
                       if (srcNum > 0) {
                         const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
                         setNewProdPrice(String(autoFinal));
-                        setNewProdComparePrice(
-                          String(Math.ceil((autoFinal * 1.18) / stNum) * stNum)
-                        );
                       }
                     }}
                     className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-emerald-700"
@@ -6059,7 +6044,7 @@ jobs:
                       const val = e.target.value === '50000' ? '50000' : '10000';
                       setNewProdRoundStep(val);
                       const srcNum = Math.max(0, Number(newProdSourcePrice) || 0);
-                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 20);
+                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 40);
                       const stNum: 10000 | 50000 = val === '50000' ? 50000 : 10000;
                       if (srcNum > 0) {
                         const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
@@ -6274,8 +6259,8 @@ jobs:
               </div>
 
               {/* Invoice Table */}
-              <div className="rounded-2xl border border-slate-200 overflow-hidden">
-                <table className="w-full text-right text-xs">
+              <div className="rounded-2xl border border-slate-200 overflow-x-auto">
+                <table className="w-full min-w-[520px] text-right text-xs">
                   <thead className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
                     <tr>
                       <th className="py-3 px-3">ردیف</th>

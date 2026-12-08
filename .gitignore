@@ -8,6 +8,8 @@ coverage/
 !.env.example
 *.zip
 public/api/config.php
+public/api/sms_secrets.php
+public/api/cron_secrets.php
 public/api/storage/
 public/cpanel-files-manifest.json
 cpanel-files-manifest.json

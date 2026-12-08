@@ -173,11 +173,10 @@ export function StorefrontView({
   }, [heroPaused, heroProducts.length]);
 
   const featuredOfferProduct = heroProducts[heroSlide] ?? heroProducts[0];
-  const featuredDiscount =
-    calculateDiscountPercent(
-      featuredOfferProduct?.price ?? 0,
-      featuredOfferProduct?.compareAtPrice
-    ) ?? 34;
+  const featuredDiscount = calculateDiscountPercent(
+    featuredOfferProduct?.price ?? 0,
+    featuredOfferProduct?.compareAtPrice
+  );
 
   const activeSpotlight = spotlightProducts[spotlightIndex] ?? spotlightProducts[0];
 
@@ -298,13 +297,15 @@ export function StorefrontView({
                           {featuredOfferProduct.title}
                         </a>
 
-                        {/* Royal Amethyst-Rose Scalloped Discount Badge */}
-                        <div className="relative shrink-0 flex flex-col items-center justify-center w-14 h-14 sm:w-15 sm:h-15 rounded-2xl rotate-6 bg-gradient-to-br from-[#E11D48] via-[#DB2777] to-[#6D28D9] text-white shadow-[0_10px_22px_-4px_rgba(225,29,72,0.45)]">
-                          <span className="text-xs sm:text-sm font-black tabular-nums leading-none">
-                            ٪{toPersianDigits(featuredDiscount)}
-                          </span>
-                          <span className="text-[10px] font-bold mt-0.5">تخفیف</span>
-                        </div>
+                        {/* Royal Amethyst-Rose Scalloped Discount Badge (only when real discount exists) */}
+                        {featuredDiscount !== null && (
+                          <div className="relative shrink-0 flex flex-col items-center justify-center w-14 h-14 sm:w-15 sm:h-15 rounded-2xl rotate-6 bg-gradient-to-br from-[#E11D48] via-[#DB2777] to-[#6D28D9] text-white shadow-[0_10px_22px_-4px_rgba(225,29,72,0.45)]">
+                            <span className="text-xs sm:text-sm font-black tabular-nums leading-none">
+                              ٪{toPersianDigits(featuredDiscount)}
+                            </span>
+                            <span className="text-[10px] font-bold mt-0.5">تخفیف</span>
+                          </div>
+                        )}
                       </div>
 
                       <p className="mt-1.5 text-xs font-medium text-slate-500">

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-and-deploy-cpanel:
-    name: Build Vite SPA & Safe Deploy to cPanel
+    name: Validate (TS + PHP 8.2), Build Vite SPA & Safe Deploy to cPanel
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -19,10 +19,16 @@ jobs:
       - name: 1. Checkout Repository
         uses: actions/checkout@v4
 
-      - name: 2. Setup Node.js 22
+      - name: 2. Setup Node.js 22 & PHP 8.2
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: 2b. Setup PHP 8.2 for Syntax Verification
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          tools: none
 
       - name: 3. Install Dependencies
         run: |
@@ -31,6 +37,15 @@ jobs:
           else
             npm install --no-audit --no-fund
           fi
+
+      - name: 3b. Run TypeScript Type Check & PHP 8.2 Syntax Check
+        run: |
+          npm run lint
+          for f in public/index.php public/api/*.php; do
+            if [ -f "$f" ] && [ "$(basename "$f")" != "config.php" ]; then
+              php -l "$f"
+            fi
+          done
 
       - name: 4. Build Production Frontend + PHP API Bundle
         run: |
@@ -41,8 +56,61 @@ jobs:
           # Remove internal manifest, private chat screenshots, & seed storage from dist/ before uploading to cPanel
           rm -f dist/cpanel-files-manifest.json
           rm -f dist/api/config.php
+          rm -f dist/api/sms_secrets.php
+          rm -f dist/api/cron_secrets.php
           rm -rf dist/api/storage
           rm -rf dist/assets/aistudio
+
+      - name: 4b. Inject SMS.ir & Cron Runtime Secrets from GitHub Secrets (If Configured)
+        env:
+          SMS_IR_API_KEY: ${{ secrets.SMS_IR_API_KEY }}
+          SMS_IR_OTP_TEMPLATE_ID: ${{ secrets.SMS_IR_OTP_TEMPLATE_ID }}
+          SMS_IR_ORDER_TEMPLATE_ID: ${{ secrets.SMS_IR_ORDER_TEMPLATE_ID }}
+          SMS_IR_SHIPPING_TEMPLATE_ID: ${{ secrets.SMS_IR_SHIPPING_TEMPLATE_ID }}
+          SMS_IR_LINE_NUMBER: ${{ secrets.SMS_IR_LINE_NUMBER }}
+          CRON_SECRET_KEY: ${{ secrets.CRON_SECRET_KEY }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const esc = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\x27/g, "\\\x27");
+            if (process.env.SMS_IR_API_KEY) {
+              const otpTpl = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 368274) || 368274;
+              const ordTpl = Number(process.env.SMS_IR_ORDER_TEMPLATE_ID || 169959) || 169959;
+              const shpTpl = Number(process.env.SMS_IR_SHIPPING_TEMPLATE_ID || 316905) || 316905;
+              const line = esc(process.env.SMS_IR_LINE_NUMBER || "500033243106671");
+              const apiKey = esc(process.env.SMS_IR_API_KEY);
+              const php = [
+                "<?php",
+                "// Auto-generated securely during GitHub Actions deploy from Repository Secrets",
+                "return [",
+                "    \x27enabled\x27              => true,",
+                "    \x27provider\x27             => \x27smsir\x27,",
+                "    \x27api_key\x27              => \x27" + apiKey + "\x27,",
+                "    \x27template_id\x27          => " + otpTpl + ",",
+                "    \x27order_template_id\x27    => " + ordTpl + ",",
+                "    \x27shipping_template_id\x27 => " + shpTpl + ",",
+                "    \x27otp_param_name\x27       => \x27CODE\x27,",
+                "    \x27sender\x27               => \x27" + line + "\x27,",
+                "];",
+                ""
+              ].join("\n");
+              fs.writeFileSync("dist/api/sms_secrets.php", php, "utf8");
+              console.log("Generated dist/api/sms_secrets.php from GitHub Secret SMS_IR_API_KEY.");
+            }
+            if (process.env.CRON_SECRET_KEY) {
+              const cronKey = esc(process.env.CRON_SECRET_KEY);
+              const phpCron = [
+                "<?php",
+                "// Auto-generated securely during GitHub Actions deploy from Repository Secrets",
+                "return [",
+                "    \x27CRON_SECRET_KEY\x27 => \x27" + cronKey + "\x27,",
+                "];",
+                ""
+              ].join("\n");
+              fs.writeFileSync("dist/api/cron_secrets.php", phpCron, "utf8");
+              console.log("Generated dist/api/cron_secrets.php from GitHub Secret CRON_SECRET_KEY.");
+            }
+          '
 
       - name: 5. Verify cPanel FTP Secrets
         env:

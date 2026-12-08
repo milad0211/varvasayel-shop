@@ -6,7 +6,7 @@ Options -Indexes
 DirectoryIndex index.php index.html
 
 # 1. Block direct web access to secrets, configs, SQL, JSON, logs, scripts & docs
-<FilesMatch "(?i)(^config(\.example)?\.php$|\.(sql|json|sqlite|sqlite3|lock|env|bak|log|sh|yml|yaml|md|py)$)">
+<FilesMatch "(?i)(^(config(\.example)?|sms_secrets|cron_secrets)\.php$|\.(sql|json|sqlite|sqlite3|lock|env|bak|log|sh|yml|yaml|md|py)$)">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -21,7 +21,7 @@ DirectoryIndex index.php index.html
   RewriteBase /
 
   # 2. Block sensitive directories & hidden files
-  RewriteRule ^(?:api/storage/|api/config(?:\.example)?\.php$|\.git|\.env|\.cpanel\.yml|scripts/|.*\.(?:sql|json|sqlite|lock)$) - [F,L,NC]
+  RewriteRule ^(?:api/storage/|api/(?:config(?:\.example)?|sms_secrets|cron_secrets)\.php$|\.git|\.env|\.cpanel\.yml|scripts/|.*\.(?:sql|json|sqlite|lock)$) - [F,L,NC]
 
   # 3. Canonical Domain Enforcement: HTTPS + non-www (prevents duplicate indexing)
   RewriteCond %{HTTP_HOST} !^localhost [NC]

@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Edit3,
   FileText,
   Gift,
   Heart,
@@ -224,8 +225,9 @@ export function CustomerDashboardView({
     setQuickCityInput(customer.city || '');
   }, [customer]);
 
-  // New Address Form State
+  // New / Edit Address Form State
   const [showAddressForm, setShowAddressForm] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
   const [addrTitle, setAddrTitle] = useState('');
   const [addrRecipient, setAddrRecipient] = useState(customer.fullName);
   const [addrPhone, setAddrPhone] = useState(
@@ -384,6 +386,17 @@ export function CustomerDashboardView({
     }
   };
 
+  const handleStartEditAddress = (addr: CustomerAddress) => {
+    setEditingAddressId(addr.id);
+    setAddrTitle(addr.title);
+    setAddrRecipient(addr.recipientName);
+    setAddrPhone(addr.phone);
+    setAddrCity(addr.city);
+    setAddrPostalCode(addr.postalCode);
+    setAddrFull(addr.fullAddress);
+    setShowAddressForm(true);
+  };
+
   const handleAddAddress = (e: FormEvent) => {
     e.preventDefault();
     if (!addrTitle.trim() || !addrFull.trim() || !addrCity.trim()) return;
@@ -393,22 +406,43 @@ export function CustomerDashboardView({
       : myNormPhone
       ? toPersianDigits(myNormPhone)
       : '';
-    const newAddr: CustomerAddress = {
-      id: `addr-${Date.now()}`,
-      title: addrTitle.trim(),
-      recipientName: addrRecipient.trim() || customer.fullName,
-      phone: cleanAddrPhone,
-      city: addrCity.trim(),
-      postalCode: addrPostalCode.trim(),
-      fullAddress: addrFull.trim(),
-      isDefault: customerAddresses.length === 0,
-    };
+
+    let nextAddresses: CustomerAddress[];
+    if (editingAddressId) {
+      nextAddresses = customerAddresses.map((a) =>
+        a.id === editingAddressId
+          ? {
+              ...a,
+              title: addrTitle.trim(),
+              recipientName: addrRecipient.trim() || customer.fullName,
+              phone: cleanAddrPhone,
+              city: addrCity.trim(),
+              postalCode: addrPostalCode.trim(),
+              fullAddress: addrFull.trim(),
+            }
+          : a
+      );
+    } else {
+      const newAddr: CustomerAddress = {
+        id: `addr-${Date.now()}`,
+        title: addrTitle.trim(),
+        recipientName: addrRecipient.trim() || customer.fullName,
+        phone: cleanAddrPhone,
+        city: addrCity.trim(),
+        postalCode: addrPostalCode.trim(),
+        fullAddress: addrFull.trim(),
+        isDefault: customerAddresses.length === 0,
+      };
+      nextAddresses = [newAddr, ...customerAddresses];
+    }
+
     onUpdateCustomer({
       ...customer,
       city: customer.city || addrCity.trim(),
-      addresses: [newAddr, ...customerAddresses],
+      addresses: nextAddresses,
       tickets: customerTickets,
     });
+    setEditingAddressId(null);
     setAddrTitle('');
     setAddrPostalCode('');
     setAddrFull('');
@@ -489,7 +523,7 @@ export function CustomerDashboardView({
     <div className="bg-[#FAF9F6] min-h-screen py-7 sm:py-10 pb-24 md:pb-16">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 space-y-6">
         {/* =====================================================================
-            TOP CUSTOMER HERO & LOYALTY PROFILE BANNER
+            TOP CUSTOMER HERO & SNAPP-PAY WALLET BANNER
            ===================================================================== */}
         <section className="rounded-[32px] bg-gradient-to-br from-[#1E1B4B] via-[#2E1065] to-[#141229] text-white p-5 sm:p-8 shadow-lg relative overflow-hidden">
           <div className="absolute -top-24 -left-24 w-72 h-72 rounded-full bg-[#6D28D9]/35 blur-3xl pointer-events-none" />
@@ -1319,7 +1353,17 @@ export function CustomerDashboardView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setShowAddressForm((prev) => !prev)}
+                    onClick={() => {
+                      if (showAddressForm && editingAddressId) {
+                        setEditingAddressId(null);
+                        setAddrTitle('');
+                        setAddrPostalCode('');
+                        setAddrFull('');
+                      } else {
+                        setEditingAddressId(null);
+                        setShowAddressForm((prev) => !prev);
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
                   >
                     <Plus className="w-4 h-4" />
@@ -1392,7 +1436,10 @@ export function CustomerDashboardView({
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => setShowAddressForm(false)}
+                          onClick={() => {
+                            setEditingAddressId(null);
+                            setShowAddressForm(false);
+                          }}
                           className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600"
                         >
                           انصراف
@@ -1401,7 +1448,7 @@ export function CustomerDashboardView({
                           type="submit"
                           className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2 text-xs font-extrabold"
                         >
-                          ثبت آدرس در دفترچه
+                          {editingAddressId ? 'ذخیره تغییرات آدرس' : 'ثبت آدرس در دفترچه'}
                         </button>
                       </div>
                     </motion.form>
@@ -1471,14 +1518,26 @@ export function CustomerDashboardView({
                           </span>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAddress(addr.id)}
-                          className="text-slate-400 hover:text-rose-600 p-1"
-                          aria-label="حذف آدرس"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditAddress(addr)}
+                            className="text-slate-400 hover:text-[#6D28D9] p-1"
+                            aria-label="ویرایش آدرس"
+                            title="ویرایش آدرس"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAddress(addr.id)}
+                            className="text-slate-400 hover:text-rose-600 p-1"
+                            aria-label="حذف آدرس"
+                            title="حذف آدرس"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -1855,8 +1914,8 @@ export function CustomerDashboardView({
                 </div>
 
                 {/* Items Table */}
-                <div className="rounded-2xl border border-slate-200 overflow-hidden">
-                  <table className="w-full text-right border-collapse">
+                <div className="rounded-2xl border border-slate-200 overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-right border-collapse">
                     <thead>
                       <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
                         <th className="p-3 font-extrabold">ردیف</th>

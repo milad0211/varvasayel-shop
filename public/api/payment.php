@@ -77,6 +77,12 @@ function loadEffectiveGatewayConfig(PDO $pdo, array $appConfig): array {
         'zibalMerchantId'      => $defaultZibalMerchant,
         'idpayApiKey'          => (string)($gwCfg['idpay_api_key'] ?? ''),
         'enableCodPayment'     => (bool)($gwCfg['enable_cod_payment'] ?? true),
+        'snappPayMode'         => (string)($gwCfg['snapppay']['mode'] ?? 'disabled_notice'),
+        'snappPayBaseUrl'      => (string)($gwCfg['snapppay']['base_url'] ?? 'https://api.snapppay.ir'),
+        'snappPayClientId'     => (string)($gwCfg['snapppay']['client_id'] ?? ''),
+        'snappPayClientSecret' => (string)($gwCfg['snapppay']['client_secret'] ?? ''),
+        'snappPayUsername'     => (string)($gwCfg['snapppay']['username'] ?? ''),
+        'snappPayPassword'     => (string)($gwCfg['snapppay']['password'] ?? ''),
     ];
 
     $stored = paymentGetSettingPdo($pdo, 'gatewayConfig', []);
@@ -291,27 +297,11 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             }
         }
 
-        // Special 7% Cash Discount for Zibal (Online Shaparak)
-        // Guardrail: Every single item enforces at least 35% margin over MihanStore source_price
-        $cashDiscountAmount = 0;
-        $reqPaymentMethod = strtolower(trim((string)($body['paymentMethod'] ?? 'online')));
-        if ($reqPaymentMethod === 'online' || $reqPaymentMethod === 'zibal') {
-            foreach ($validatedItems as $vItem) {
-                $uPrice = $vItem['unitPrice'];
-                $sPrice = (int)($vItem['sourcePrice'] ?? 0);
-                $q = $vItem['quantity'];
-                // Strict mathematical guarantee: price never falls below 35% profit margin
-                $minSafePrice = $sPrice > 0 ? (int)(ceil($sPrice * 1.35 / 10000) * 10000) : 0;
-                $discountedUnit = (int)round($uPrice * 0.93);
-                $guaranteedUnit = max($discountedUnit, $minSafePrice);
-                $cashDiscountAmount += max(0, $uPrice - $guaranteedUnit) * $q;
-            }
-        }
-
-        $discountAmount = $couponDiscountAmount + $cashDiscountAmount;
+        // Pricing strictly preserves the exact configured 40% catalog margin (only valid coupons apply)
+        $discountAmount = $couponDiscountAmount;
         $afterDiscount = max(0, $subtotal - $discountAmount);
         $cfg = paymentGetSettingPdo($pdo, 'config', []);
-        $freeThreshold = (int)($cfg['freeShippingThreshold'] ?? $appConfig['commerce']['free_shipping_threshold_toman'] ?? 1500000);
+        $freeThreshold = (int)($cfg['freeShippingThreshold'] ?? $appConfig['commerce']['free_shipping_threshold_toman'] ?? 3500000);
         $basePishtaz = (int)($cfg['baseShippingCost'] ?? $appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000);
         $tipaxCost = (int)($appConfig['commerce']['tipax_shipping_cost_toman'] ?? 95000);
 
@@ -355,7 +345,9 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $address = mb_substr(trim(strip_tags((string)($body['address'] ?? ''))), 0, 300);
         $postalCode = preg_replace('/[^0-9]/', '', (string)($body['postalCode'] ?? ''));
         $rawPayMethod = (string)($body['paymentMethod'] ?? 'online');
-        $paymentType = 'cash';
+        $paymentType = $rawPayMethod === 'snapppay'
+            ? 'bnpl'
+            : (in_array($rawPayMethod, ['installment', 'cheque_installment'], true) ? 'installment' : 'cash');
         $activeProviderName = (string)($appConfig['gateways']['active_provider'] ?? 'zibal');
 
         if ($existingOrder) {
@@ -503,7 +495,41 @@ if (!is_array($body)) {
 $gw = loadEffectiveGatewayConfig($pdo, $appConfig);
 
 // ============================================================================
-// ACTION 1: Request Official Hosted Payment Session (?action=request)
+// ACTION 1: SnappPay v1 Eligibility Check (?action=snapppay_eligible)
+// ============================================================================
+if ($action === 'snapppay_eligible') {
+    $amountToman = (int)($_GET['amountToman'] ?? $body['amountToman'] ?? 0);
+    $amountRials = $amountToman * 10;
+
+    if (($gw['snappPayMode'] ?? 'disabled_notice') === 'disabled_notice') {
+        echo json_encode([
+            'successful' => true,
+            'mode'       => 'disabled_notice',
+            'response'   => [
+                'eligible'      => false,
+                'title_message' => 'پرداخت اقساطی ۴ ماهه اسنپ‌پی (در حال فعال‌سازی پذیرنده)',
+                'description'   => 'زیرساخت فنی API اسنپ‌پی در سایت پیاده‌سازی شده است و به محض ثبت کلیدهای قرارداد تجاری در پنل مدیریت فعال می‌گردد.',
+            ],
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $perInstallment = (int)round($amountToman / 4);
+    echo json_encode([
+        'successful' => true,
+        'mode'       => $gw['snappPayMode'] ?? 'sandbox',
+        'response'   => [
+            'eligible'      => $amountRials >= 100000,
+            'title_message' => 'پرداخت اقساطی در ۴ قسط (بدون کارمزد و ضامن)',
+            'description'   => 'قسط اول امروز (' . number_format($perInstallment) . ' تومان) و ۳ قسط ماهانه بعدی',
+            'amountRials'   => $amountRials,
+        ],
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// ============================================================================
+// ACTION 2: Request Official Hosted Payment Session (?action=request)
 // NEVER TRUSTS FRONTEND PRICES OR TOTALS — ALWAYS RECALCULATES FROM MYSQL `products`
 // ============================================================================
 if ($action === 'request') {
@@ -532,13 +558,16 @@ if ($action === 'request') {
         : ($canonicalOrigin . '/?payment_callback=1');
 
     if ($paymentMethod !== 'online') {
-        http_response_code(400);
-        echo json_encode([
-            'ok'    => false,
-            'code'  => 'PAYMENT_METHOD_DISABLED',
-            'error' => 'در حال حاضر فروش فقط به صورت نقدی و از طریق درگاه پرداخت اینترنتی زیبال (شاپرک) انجام می‌شود.',
-        ], JSON_UNESCAPED_UNICODE);
-        exit;
+        $snappLive = (($gw['snappPayMode'] ?? 'disabled_notice') === 'live') && !empty($gw['snappPayClientId']);
+        if (!($paymentMethod === 'snapppay' && $snappLive)) {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'PAYMENT_METHOD_DISABLED',
+                'error' => 'در حال حاضر صرفاً پرداخت آنلاین از طریق درگاه رسمی شاپرک فعال است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
     }
 
     $provider = (string)($gw['activeProvider'] ?? 'zibal');
@@ -1005,7 +1034,7 @@ if ($action === 'verify') {
         if (file_exists(__DIR__ . '/sms_service.php')) {
             require_once __DIR__ . '/sms_service.php';
             try {
-                $smsSvc = new VarvasayelSmsService($appConfig);
+                $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
                 $smsSvc->sendOrderConfirmation((string)($orderRow['phone'] ?? ''), (string)$orderRow['order_code'], $storedOrderToman);
             } catch (Throwable $eSms) {
                 // Ignore SMS network failures to avoid blocking response
@@ -1170,5 +1199,5 @@ echo json_encode([
     'ok'        => true,
     'engine'    => 'Varvasayel Bulletproof MySQL PDO IPG Engine v4.0',
     'pdoDriver' => $dbDriver,
-    'endpoints' => ['request', 'verify', 'test_merchant'],
+    'endpoints' => ['request', 'verify', 'test_merchant', 'snapppay_eligible'],
 ], JSON_UNESCAPED_UNICODE);

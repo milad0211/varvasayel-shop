@@ -24,5 +24,11 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist",
+    "server.ts",
+    "src/db",
+    "src/lib/firebase-admin.ts",
+    "src/middleware"
+  ]
 }

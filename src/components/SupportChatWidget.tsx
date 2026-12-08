@@ -47,7 +47,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({ config }) 
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="mb-3.5 w-[335px] sm:w-[365px] rounded-[28px] bg-white/98 backdrop-blur-xl shadow-[0_26px_65px_-15px_rgba(30,27,75,0.24)] border border-[#E6E4F0] overflow-hidden"
+            className="mb-3.5 w-[min(365px,calc(100vw-2rem))] rounded-[28px] bg-white/98 backdrop-blur-xl shadow-[0_26px_65px_-15px_rgba(30,27,75,0.24)] border border-[#E6E4F0] overflow-hidden"
           >
             {/* Header */}
             <div className="bg-gradient-to-l from-[#312E81] via-[#5B21B6] to-[#7C3AED] px-5 py-4.5 text-white relative overflow-hidden">

@@ -92,7 +92,7 @@ const PAYMENT_LABEL: Record<string, string> = {
 
 export function OrderTrackingView({
   orders,
-  initialTrackingCode = 'VRV-10482',
+  initialTrackingCode = '',
 }: OrderTrackingViewProps) {
   const [query, setQuery] = useState(initialTrackingCode);
   const [searchedQuery, setSearchedQuery] = useState(initialTrackingCode);
@@ -120,10 +120,8 @@ export function OrderTrackingView({
   const currentStepInfo =
     activeStepIndex >= 0 ? STATUS_STEPS[activeStepIndex] : STATUS_STEPS[0];
 
-  // Simulated 24-digit Iran Post / Tipax barcode derived from order code
-  const postalBarcode = matchedOrder
-    ? `498120004591${matchedOrder.trackingCode.replace(/[^0-9]/g, '')}0084`
-    : '';
+  // Real postal tracking code entered by admin upon dispatch
+  const postalBarcode = matchedOrder?.postalTrackingCode?.trim() || '';
 
   const handleCopyBarcode = async () => {
     if (!postalBarcode) return;
@@ -441,26 +439,34 @@ export function OrderTrackingView({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-mono-num font-bold text-[#141229] tracking-wider">
-                    {postalBarcode}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyBarcode}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3 py-1.5 text-xs font-bold transition-colors"
-                  >
-                    {copiedBarcode ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>کپی شد</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>کپی بارکد</span>
-                      </>
-                    )}
-                  </button>
+                  {postalBarcode ? (
+                    <>
+                      <span className="rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-mono-num font-bold text-[#141229] tracking-wider">
+                        {postalBarcode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyBarcode}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3 py-1.5 text-xs font-bold transition-colors"
+                      >
+                        {copiedBarcode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>کپی شد</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>کپی بارکد</span>
+                          </>
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs font-bold text-amber-800">
+                      در انتظار تحویل به پست و ثبت کد رهگیری توسط انبار
+                    </span>
+                  )}
                 </div>
               </div>
 

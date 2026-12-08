@@ -9,7 +9,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { FormEvent, useState } from 'react';
 import { FAQ_ITEMS } from '../data/initialStoreData';
 import { StaticPageId, ThemeConfig } from '../types';
-import { toPersianDigits } from '../utils/format';
+import { formatToman, toPersianDigits } from '../utils/format';
 
 interface StaticPagesViewProps {
   config: ThemeConfig;
@@ -35,17 +35,65 @@ export function StaticPagesView({
 }: StaticPagesViewProps) {
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [contactSent, setContactSent] = useState(false);
+  const [contactSubmitting, setContactSubmitting] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
   const [senderName, setSenderName] = useState('');
   const [senderPhone, setSenderPhone] = useState('');
   const [senderMsg, setSenderMsg] = useState('');
 
-  const handleContactSubmit = (e: FormEvent) => {
+  const handleContactSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!senderName.trim() || !senderPhone.trim() || !senderMsg.trim()) return;
-    setContactSent(true);
-    setSenderName('');
-    setSenderPhone('');
-    setSenderMsg('');
+    setContactError(null);
+    const cleanName = senderName.trim();
+    const asciiPhone = senderPhone
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[^0-9]/g, '');
+    const cleanMsg = senderMsg.trim();
+
+    if (cleanName.length < 3) {
+      setContactError('لطفاً نام و نام خانوادگی خود را کامل وارد نمایید.');
+      return;
+    }
+    if (!/^09\d{9}$/.test(asciiPhone)) {
+      setContactError('لطفاً یک شماره موبایل ۱۱ رقمی معتبر (شروع با ۰۹) وارد نمایید.');
+      return;
+    }
+    if (cleanMsg.length < 6) {
+      setContactError('لطفاً متن پیام خود را با جزئیات بیشتری وارد نمایید.');
+      return;
+    }
+
+    setContactSubmitting(true);
+    try {
+      const res = await fetch('/api/store.php?action=submit_ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticket: {
+            subject: `پیام تماس با ما — ${cleanName}`,
+            department: 'general',
+            customerName: cleanName,
+            customerPhone: asciiPhone,
+            userMessage: cleanMsg,
+            createdAt: new Date().toLocaleDateString('fa-IR'),
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setContactError(data?.error || 'خطا در ثبت پیام پشتیبانی. لطفاً مجدداً تلاش نمایید.');
+        return;
+      }
+      setContactSent(true);
+      setSenderName('');
+      setSenderPhone('');
+      setSenderMsg('');
+    } catch {
+      setContactError('عدم امکان ارتباط با سرور پشتیبانی. لطفاً اتصال اینترنت خود را بررسی نمایید.');
+    } finally {
+      setContactSubmitting(false);
+    }
   };
 
   return (
@@ -179,40 +227,58 @@ export function StaticPagesView({
                       </button>
                     </motion.div>
                   ) : (
-                    <form onSubmit={handleContactSubmit} className="space-y-3.5">
+                    <form noValidate onSubmit={handleContactSubmit} className="space-y-3.5">
+                      {contactError && (
+                        <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                          • {contactError}
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <input
                           type="text"
                           required
                           value={senderName}
-                          onChange={(e) => setSenderName(e.target.value)}
+                          onChange={(e) => {
+                            setSenderName(e.target.value);
+                            setContactError(null);
+                          }}
                           placeholder="نام و نام خانوادگی شما *"
                           className="ds-input px-3.5 py-2.5 text-sm"
                         />
                         <input
                           type="tel"
                           required
+                          dir="ltr"
                           value={senderPhone}
-                          onChange={(e) => setSenderPhone(e.target.value)}
-                          placeholder="شماره تماس *"
-                          className="ds-input px-3.5 py-2.5 text-sm font-mono-num"
+                          onChange={(e) => {
+                            setSenderPhone(e.target.value);
+                            setContactError(null);
+                          }}
+                          placeholder="09123456789 *"
+                          className="ds-input px-3.5 py-2.5 text-sm font-mono-num text-left"
                         />
                       </div>
                       <textarea
                         rows={4}
                         required
                         value={senderMsg}
-                        onChange={(e) => setSenderMsg(e.target.value)}
+                        onChange={(e) => {
+                          setSenderMsg(e.target.value);
+                          setContactError(null);
+                        }}
                         placeholder="متن پیام یا کد پیگیری سفارش..."
                         className="ds-input w-full px-3.5 py-2.5 text-sm"
                       />
                       <motion.button
                         whileTap={{ scale: 0.98 }}
                         type="submit"
-                        className="ds-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+                        disabled={contactSubmitting}
+                        className="ds-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm disabled:opacity-60"
                       >
                         <Send className="w-4 h-4" />
-                        <span>ارسال پیام به پشتیبانی</span>
+                        <span>
+                          {contactSubmitting ? 'در حال ارسال پیام...' : 'ارسال پیام به پشتیبانی'}
+                        </span>
                       </motion.button>
                     </form>
                   )}
@@ -271,7 +337,9 @@ export function StaticPagesView({
                   حمل‌ونقل در بخش «پیگیری سفارش» قابل مشاهده است.
                 </p>
                 <ul className="list-disc pr-5 space-y-2 text-sm text-slate-700">
-                  <li>ارسال رایگان برای سبدهای خرید بالای ۳,۵۰۰,۰۰۰ تومان</li>
+                  <li>
+                    ارسال رایگان برای سبدهای خرید بالای {formatToman(config.freeShippingThreshold)} تومان
+                  </li>
                   <li>بسته‌بندی ایمن و ضدضربه برای کالاهای شکستنی و دیجیتال</li>
                   <li>تحویل سفارش به پست پیشتاز و تیپاکس در کمتر از ۲۴ ساعت کاری</li>
                 </ul>

@@ -44,11 +44,19 @@ return [
         'zibal_merchant_id'    => getenv('VRV_ZIBAL_MERCHANT_ID') ?: '', // کد مرچنت زیبال را فقط در api/config.php وارد نمایید
         'idpay_api_key'        => getenv('VRV_IDPAY_API_KEY') ?: '',
         'enable_cod_payment'   => false,
+        'snapppay' => [
+            'mode'          => getenv('VRV_SNAPPAY_MODE') ?: 'disabled_notice', // 'live' | 'sandbox' | 'disabled_notice'
+            'base_url'      => getenv('VRV_SNAPPAY_BASE_URL') ?: 'https://api.snapppay.ir',
+            'client_id'     => getenv('VRV_SNAPPAY_CLIENT_ID') ?: '',
+            'client_secret' => getenv('VRV_SNAPPAY_CLIENT_SECRET') ?: '',
+            'username'      => getenv('VRV_SNAPPAY_USERNAME') ?: '',
+            'password'      => getenv('VRV_SNAPPAY_PASSWORD') ?: '',
+        ],
     ],
 
     // ۴. وب‌سرویس پیامک خدماتی (SMS.ir v2 / کاوه‌نگار / ملی‌پیامک)
     'sms' => [
-        'enabled'           => (bool)(getenv('VRV_SMS_ENABLED') ?: false),
+        'enabled'              => (bool)(getenv('VRV_SMS_ENABLED') ?: false),
         'provider'             => getenv('VRV_SMS_PROVIDER') ?: 'smsir', // smsir, kavenegar, melipayamak
         'api_key'              => getenv('VRV_SMS_API_KEY') ?: '',
         'template_id'          => (int)(getenv('VRV_SMS_TEMPLATE_ID') ?: 368274),
@@ -56,8 +64,8 @@ return [
         'shipping_template_id' => (int)(getenv('VRV_SMS_SHIPPING_TEMPLATE_ID') ?: 316905),
         'otp_param_name'       => getenv('VRV_SMS_OTP_PARAM') ?: 'CODE',
         'sender'               => getenv('VRV_SMS_SENDER') ?: '500033243106671',
-        'otp_template'      => getenv('VRV_SMS_OTP_TEMPLATE') ?: 'varvasayel-verify',
-        'order_template'    => getenv('VRV_SMS_ORDER_TEMPLATE') ?: 'varvasayel-order',
+        'otp_template'         => getenv('VRV_SMS_OTP_TEMPLATE') ?: 'varvasayel-verify',
+        'order_template'       => getenv('VRV_SMS_ORDER_TEMPLATE') ?: 'varvasayel-order',
     ],
 
     // ۵. اطلاع‌رسانی آنی سفارش‌های جدید در تلگرام مدیر
@@ -70,15 +78,15 @@ return [
     // ۵. تنظیمات پایه ارسال و موتور قیمت‌گذاری هوشمند
     'commerce' => [
         'free_shipping_threshold_toman'     => 3500000,
-        'pishtaz_shipping_cost_toman'       => 75000,
-        'tipax_shipping_cost_toman'         => 110000,
+        'pishtaz_shipping_cost_toman'       => 65000,
+        'tipax_shipping_cost_toman'         => 95000,
         // 'markup' = source * (1 + pct/100) | 'target_net_margin' = source / (1 - (pct + opCost)/100)
         'pricing_mode'                      => 'markup',
         'operating_cost_ratio_percent'      => 5.0,
         'default_cash_margin_percent'       => 40.0,
-        'competitive_margin_percent'        => 35.0,
-        'accessory_margin_percent'          => 45.0,
-        'min_profit_toman'                  => 150000,
+        'competitive_margin_percent'        => 40.0,
+        'accessory_margin_percent'          => 40.0,
+        'min_profit_toman'                  => 0,
         'default_round_step_toman'          => 10000,
         'volatility_shield_percent'         => 25.0,
         'direct_cheque_installment_enabled' => false,

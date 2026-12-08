@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "lint": "tsc --noEmit",
+    "optimize:images": "node scripts/optimize-images.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

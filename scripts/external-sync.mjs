@@ -20,7 +20,7 @@ const SITE_BASE_URL = (
 const CRON_SECRET_KEY =
   process.env.CRON_SECRET_KEY ||
   process.env.VARVASAYEL_CRON_SECRET ||
-  'vrv_cron_sync_secret_key_1405_varvasayel';
+  '';
 
 const BATCH_LIMIT = Number(process.env.SYNC_BATCH_LIMIT || 200);
 
@@ -108,6 +108,26 @@ export function parseMihanStoreProductHtml(html) {
     };
   }
 
+  const titleMatch = trimmed.match(/<title>([\s\S]*?)<\/title>/iu);
+  const detectedTitle = titleMatch
+    ? titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+    : '';
+
+  if (
+    trimmed.includes('متنوع ترین فروشگاه ایرانیان') &&
+    !trimmed.includes('خرید پستی') &&
+    !trimmed.includes('product-price')
+  ) {
+    return {
+      ok: false,
+      price_toman: 0,
+      in_stock: true,
+      detected_title: detectedTitle,
+      method: 'mihan_homepage_redirect',
+      error: 'شناسه محصول در میهن‌استور معتبر نیست (ریدایرکت به صفحه اصلی).',
+    };
+  }
+
   // 1. Check JSON-LD blocks first
   const jsonLdRegex =
     /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/giu;
@@ -153,6 +173,7 @@ export function parseMihanStoreProductHtml(html) {
               ok: true,
               price_toman: toman,
               in_stock: inStock,
+              detected_title: detectedTitle,
               method: 'json_ld_schema',
             };
           }
@@ -163,10 +184,16 @@ export function parseMihanStoreProductHtml(html) {
     }
   }
 
-  // 2. Fallback to HTML selectors
+  // 2. Fallback to HTML selectors (prioritize <meta name="availability"> for MihanStore)
   const lowerHtml = trimmed.toLowerCase();
+  const availMetaMatch = trimmed.match(
+    /<meta[^>]+name=["']availability["'][^>]+content=["']([^"']+)["']/i
+  );
   let inStock = true;
-  if (
+  if (availMetaMatch && availMetaMatch[1]) {
+    const availVal = availMetaMatch[1].trim().toLowerCase();
+    inStock = availVal === 'instock' || availVal === 'in_stock';
+  } else if (
     lowerHtml.includes('stock out-of-stock') ||
     lowerHtml.includes('class="out-of-stock"') ||
     lowerHtml.includes('schema.org/outofstock')
@@ -174,14 +201,18 @@ export function parseMihanStoreProductHtml(html) {
     inStock = false;
   } else if (
     !MIHANSTORE_PARSER_CONFIG.inStockMarkers.some((m) =>
-      trimmed.toLowerCase().includes(m.toLowerCase())
+      lowerHtml.includes(m.toLowerCase())
     ) &&
     MIHANSTORE_PARSER_CONFIG.outOfStockMarkers.some((m) =>
-      trimmed.toLowerCase().includes(m.toLowerCase())
+      lowerHtml.includes(m.toLowerCase())
     )
   ) {
     inStock = false;
   }
+
+  const priceScanHtml = trimmed
+    .replace(/<(?:strike|del)\b[^>]*>[\s\S]*?<\/(?:strike|del)>/giu, ' ')
+    .replace(/<br\s*\/?>/giu, ' ');
 
   const isRial =
     trimmed.includes('woocommerce-Price-currencySymbol">ریال') ||
@@ -189,7 +220,7 @@ export function parseMihanStoreProductHtml(html) {
 
   for (let i = 0; i < MIHANSTORE_PARSER_CONFIG.priceRegexPatterns.length; i++) {
     const pattern = MIHANSTORE_PARSER_CONFIG.priceRegexPatterns[i];
-    const m = trimmed.match(pattern);
+    const m = priceScanHtml.match(pattern);
     if (m && m[1]) {
       const rawInt = normalizePersianDigitsToInt(m[1]);
       const toman = normalizeCurrencyToToman(rawInt, isRial ? 'IRR' : 'IRT');
@@ -201,6 +232,7 @@ export function parseMihanStoreProductHtml(html) {
           ok: true,
           price_toman: toman,
           in_stock: inStock,
+          detected_title: detectedTitle,
           method: `html_selector_${i + 1}`,
         };
       }
@@ -210,13 +242,14 @@ export function parseMihanStoreProductHtml(html) {
   if (
     !inStock &&
     MIHANSTORE_PARSER_CONFIG.outOfStockMarkers.some((m) =>
-      trimmed.toLowerCase().includes(m.toLowerCase())
+      lowerHtml.includes(m.toLowerCase())
     )
   ) {
     return {
       ok: true,
       price_toman: 0,
       in_stock: false,
+      detected_title: detectedTitle,
       method: 'html_out_of_stock_no_price',
     };
   }
@@ -225,6 +258,7 @@ export function parseMihanStoreProductHtml(html) {
     ok: false,
     price_toman: 0,
     in_stock: inStock,
+    detected_title: detectedTitle,
     method: 'failed',
     error: 'قیمت معتبر در ساختار JSON-LD یا سلکتورهای HTML صفحه یافت نشد.',
   };
@@ -282,7 +316,27 @@ async function fetchSupplierPage(url) {
   }
 }
 
+async function fetchSupplierPageWithRetry(url, maxRetries = 2) {
+  let lastResult = { ok: false, status: 0, html: '', error: 'Unknown error' };
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (attempt > 0) {
+      await sleepRandom(2500 * attempt, 4000 * attempt);
+    }
+    const res = await fetchSupplierPage(url);
+    lastResult = res;
+    if (res.ok) return res;
+    const isRetryable = res.status === 0 || res.status === 429 || res.status >= 500;
+    if (!isRetryable) break;
+  }
+  return lastResult;
+}
+
 async function runExternalSync() {
+  if (!CRON_SECRET_KEY) {
+    throw new Error(
+      'Missing CRON_SECRET_KEY (or VARVASAYEL_CRON_SECRET) environment variable.'
+    );
+  }
   console.log(
     `[Varvasayel External Sync] Starting daily price & stock sync against ${SITE_BASE_URL}...`
   );
@@ -323,7 +377,7 @@ async function runExternalSync() {
       await sleepRandom(2000, 3000);
     }
 
-    const fetchResult = await fetchSupplierPage(sourceUrl);
+    const fetchResult = await fetchSupplierPageWithRetry(sourceUrl, 2);
     if (!fetchResult.ok) {
       updates.push({
         id: prod.id,
@@ -343,6 +397,7 @@ async function runExternalSync() {
       ok: parsed.ok,
       price_toman: parsed.price_toman,
       in_stock: parsed.in_stock,
+      detected_title: parsed.detected_title || '',
       method: parsed.method,
       error: parsed.error || '',
     });

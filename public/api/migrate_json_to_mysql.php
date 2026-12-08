@@ -192,6 +192,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
         } catch (Throwable $e) {
             // Ignore if already exists
         }
+        ensureMargin40MigrationOnce($pdo, $driver);
         return;
     }
 
@@ -213,8 +214,8 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             source_url TEXT NULL,
             source_price INTEGER NOT NULL DEFAULT 0,
             pending_source_price INTEGER NULL DEFAULT NULL,
-            cash_margin_percent REAL NOT NULL DEFAULT 18.00,
-            round_step INTEGER NOT NULL DEFAULT 1000,
+            cash_margin_percent REAL NOT NULL DEFAULT 40.00,
+            round_step INTEGER NOT NULL DEFAULT 10000,
             final_price INTEGER NOT NULL DEFAULT 0,
             compare_at_price INTEGER NULL DEFAULT NULL,
             stock_qty INTEGER NOT NULL DEFAULT 0,
@@ -350,6 +351,114 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
     } catch (Throwable $e) {
         // Ignore if column already exists in SQLite
     }
+    ensureMargin40MigrationOnce($pdo, $driver);
+}
+
+/**
+ * One-time idempotent migration that brings all existing live DB products & store config
+ * onto the exact 40% profit margin formula (ceil((source_price * 1.40) / 10000) * 10000)
+ * without requiring manual phpMyAdmin or api/config.php edits on the live host.
+ */
+function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
+    static $checkedInProcess = false;
+    if ($checkedInProcess) {
+        return;
+    }
+    $checkedInProcess = true;
+
+    try {
+        $chk = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'margin_40_exact_v1' LIMIT 1");
+        $chk->execute();
+        if ($chk->fetchColumn() !== false) {
+            return;
+        }
+
+        $rows = $pdo->query("SELECT id, source_price, final_price, compare_at_price FROM products")->fetchAll(PDO::FETCH_ASSOC);
+        $updatedCount = 0;
+
+        $startedTx = false;
+        if (!$pdo->inTransaction()) {
+            $pdo->beginTransaction();
+            $startedTx = true;
+        }
+
+        $upd = $pdo->prepare("
+            UPDATE products
+            SET cash_margin_percent = 40.00,
+                round_step = 10000,
+                final_price = :fp,
+                compare_at_price = :cap
+            WHERE id = :id
+        ");
+
+        foreach ($rows as $row) {
+            $src = (int)($row['source_price'] ?? 0);
+            $curFinal = (int)($row['final_price'] ?? 0);
+            $newFinal = $src > 0
+                ? (int)(ceil(($src * 1.40) / 10000.0) * 10000)
+                : $curFinal;
+            $rawCap = isset($row['compare_at_price']) && $row['compare_at_price'] !== null
+                ? (int)$row['compare_at_price']
+                : null;
+            $cleanCap = ($rawCap !== null && $rawCap > $newFinal) ? $rawCap : null;
+
+            $upd->execute([
+                ':fp'  => $newFinal,
+                ':cap' => $cleanCap,
+                ':id'  => (string)$row['id'],
+            ]);
+            $updatedCount++;
+        }
+
+        // Align stored store config JSON with exact 40% margin & shipping defaults
+        $cfgStmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'config' LIMIT 1");
+        $cfgStmt->execute();
+        $cfgRaw = $cfgStmt->fetchColumn();
+        $cfgArr = is_string($cfgRaw) ? json_decode($cfgRaw, true) : null;
+        if (!is_array($cfgArr)) {
+            $cfgArr = [];
+        }
+        $cfgArr['defaultCashMarginPercent'] = 40;
+        $cfgArr['competitiveGadgetMarginPercent'] = 40;
+        $cfgArr['accessoryMarginPercent'] = 40;
+        $cfgArr['defaultRoundStep'] = 10000;
+        $cfgArr['freeShippingThreshold'] = (int)($cfgArr['freeShippingThreshold'] ?? 3500000);
+        if ($cfgArr['freeShippingThreshold'] <= 1500000) {
+            $cfgArr['freeShippingThreshold'] = 3500000;
+        }
+        $cfgArr['baseShippingCost'] = 65000;
+        $cfgArr['bnplGatewayBadgeEnabled'] = false;
+        $cfgArr['directChequeInstallmentEnabled'] = false;
+
+        $upsertSettingSql = ($driver === 'mysql')
+            ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES (:k, :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+            : "INSERT INTO settings (setting_key, setting_value) VALUES (:k, :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+        $setStmt = $pdo->prepare($upsertSettingSql);
+        $setStmt->execute([
+            ':k' => 'config',
+            ':v' => json_encode($cfgArr, JSON_UNESCAPED_UNICODE),
+        ]);
+        $setStmt->execute([
+            ':k' => 'margin_40_exact_v1',
+            ':v' => json_encode([
+                'migratedAt' => date('c'),
+                'updatedProducts' => $updatedCount,
+                'formula' => 'ceil((source_price * 1.40) / 10000) * 10000',
+            ], JSON_UNESCAPED_UNICODE),
+        ]);
+
+        if ($startedTx) {
+            $pdo->commit();
+        }
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            try {
+                $pdo->rollBack();
+            } catch (Throwable $rbErr) {
+                // Ignore rollback errors
+            }
+        }
+    }
 }
 
 /**
@@ -365,8 +474,28 @@ function buildProductUniqueSlug(string $id, string $sku, string $title): string 
 /**
  * Idempotently imports JSON store data (`varvasayel_store_db.json`) into normalized MySQL PDO tables.
  */
+/**
+ * Loads legacy JSON store state from storage/varvasayel_store_db.json if present.
+ */
+function loadVarvasayelLegacyJsonState(): array {
+    $jsonFile = __DIR__ . "/storage/varvasayel_store_db.json";
+    if (!is_file($jsonFile)) {
+        return [];
+    }
+    $raw = @file_get_contents($jsonFile);
+    if (!is_string($raw) || trim($raw) === "") {
+        return [];
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
 function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $jsonState): array {
     ensureVarvasayelNormalizedSchema($pdo, $driver);
+
+    if (!isset($jsonState["products"]) && isset($jsonState["db"])) {
+        $jsonState = loadVarvasayelLegacyJsonState();
+    }
 
     $products = isset($jsonState['products']) && is_array($jsonState['products']) ? $jsonState['products'] : [];
     $orders = isset($jsonState['orders']) && is_array($jsonState['orders']) ? $jsonState['orders'] : [];
@@ -474,7 +603,7 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
 
             $cashMarginPercent = isset($p['cashMarginPercent'])
                 ? (float)$p['cashMarginPercent']
-                : (isset($p['cash_margin_percent']) ? (float)$p['cash_margin_percent'] : 18.00);
+                : (isset($p['cash_margin_percent']) ? (float)$p['cash_margin_percent'] : 40.00);
             $roundStep = max(100, (int)($p['roundStep'] ?? $p['round_step'] ?? 10000));
 
             $explicitSourcePrice = isset($p['sourcePrice'])

@@ -191,18 +191,27 @@ class MihanStoreParser
             || (stripos($trimmed, 'class="product-price"') !== false);
 
         if ($isMihanProduct) {
-            $hasMihanBuyButton = preg_match('/(?:addcart\.php\?action=add&id=\d+|addcart\.php|buy2\.gif)/i', $trimmed);
-            $hasExplicitOut = self::hasExplicitOutOfStockMarker($trimmed);
-            $detectedStock = $hasMihanBuyButton ? true : (!$hasExplicitOut);
+            if (preg_match('/<meta[^>]+name=["\']availability["\'][^>]+content=["\']([^"\']+)["\']/i', $trimmed, $availMeta)) {
+                $availVal = strtolower(trim((string)$availMeta[1]));
+                $detectedStock = ($availVal === 'instock' || $availVal === 'in_stock');
+            } else {
+                $hasExplicitOut = self::hasExplicitOutOfStockMarker($trimmed);
+                $hasMihanBuyButton = preg_match('/(?:addcart\.php\?action=add&id=\d+|buy2\.gif)/i', $trimmed);
+                $detectedStock = $hasExplicitOut ? false : (bool)$hasMihanBuyButton;
+            }
         } else {
             $detectedStock = self::detectHtmlStockStatus($trimmed);
         }
+
+        // Strip struck-through old prices (<strike>...</strike>, <del>...</del>) and inline <br> before matching product-price spans
+        $priceScanHtml = preg_replace('/<(?:strike|del)\b[^>]*>.*?<\/(?:strike|del)>/isu', ' ', $trimmed) ?? $trimmed;
+        $priceScanHtml = preg_replace('/<br\s*\/?>/iu', ' ', $priceScanHtml) ?? $priceScanHtml;
 
         $currencyIsRial = (strpos($trimmed, 'woocommerce-Price-currencySymbol">ریال') !== false)
             || (strpos($trimmed, 'priceCurrency" content="IRR"') !== false);
 
         foreach (self::PARSER_CONFIG['price_regex_patterns'] as $idx => $pattern) {
-            if (preg_match($pattern, $trimmed, $matches) && !empty($matches[1])) {
+            if (preg_match($pattern, $priceScanHtml, $matches) && !empty($matches[1])) {
                 $rawInt = self::normalizePersianDigitsToInt((string)$matches[1]);
                 $toman = self::normalizeCurrencyToToman($rawInt, $currencyIsRial ? 'IRR' : 'IRT');
                 if (
@@ -354,13 +363,13 @@ class MihanStoreParser
  */
 function calculateVarvasayelFinalPrice(
     int $sourcePrice,
-    float $marginPercent,
-    int $roundStep,
+    float $marginPercent = 40.0,
+    int $roundStep = 10000,
     string $pricingMode = 'markup',
-    int $minProfitToman = 150000
+    int $minProfitToman = 0
 ): int {
     $safeRoundStep = max(500, $roundStep);
-    $safeMargin = max(35.0, min(85.0, $marginPercent));
+    $safeMargin = max(5.0, min(150.0, $marginPercent > 0 ? $marginPercent : 40.0));
 
     if ($pricingMode === 'target_net_margin') {
         $rawWithMargin = $sourcePrice / (1.0 - ($safeMargin / 100.0));
@@ -368,7 +377,9 @@ function calculateVarvasayelFinalPrice(
         $rawWithMargin = $sourcePrice * (1.0 + ($safeMargin / 100.0));
     }
 
-    $withMinFloor = max($rawWithMargin, (float)($sourcePrice + $minProfitToman));
+    $withMinFloor = $minProfitToman > 0
+        ? max($rawWithMargin, (float)($sourcePrice + $minProfitToman))
+        : $rawWithMargin;
     return (int)(ceil($withMinFloor / $safeRoundStep) * $safeRoundStep);
 }
 
@@ -454,15 +465,22 @@ function applyProductSyncWithFinancialGuardrails(
     $oldFinalPrice = (int)($productRow['final_price'] ?? 0);
     $oldStockQty = (int)($productRow['stock_qty'] ?? 0);
     $oldInStock = (int)($productRow['in_stock'] ?? 1);
-    $marginPercent = (float)($productRow['cash_margin_percent'] ?? 35.0);
-    $roundStep = max(500, (int)($productRow['round_step'] ?? 1000));
+    $marginPercent = (float)($productRow['cash_margin_percent'] ?? 40.0);
+    if ($marginPercent <= 0) {
+        $marginPercent = 40.0;
+    }
+    $roundStep = max(500, (int)($productRow['round_step'] ?? 10000));
 
     // GUARDRAIL 0: Title Similarity Check — prevent ID mismatches from corrupting price/stock
     if ($detectedTitle !== '' && $parseSucceeded) {
-        $cleanOur = preg_replace('/[^\p{Arabic}\p{Latin}0-9\s]/u', ' ', mb_strtolower($title, 'UTF-8'));
-        $cleanPage = preg_replace('/[^\p{Arabic}\p{Latin}0-9\s]/u', ' ', mb_strtolower($detectedTitle, 'UTF-8'));
-        $ourWords = array_filter(explode(' ', $cleanOur), fn($w) => mb_strlen($w, 'UTF-8') >= 3 && !in_array($w, ['مدل', 'طرح', 'اورجینال', 'بسته', 'فروش', 'ویژه']));
-        $pageWords = array_filter(explode(' ', $cleanPage), fn($w) => mb_strlen($w, 'UTF-8') >= 3 && !in_array($w, ['میهن', 'استور', 'خرید', 'پستی', 'فروشگاه', 'ایران']));
+        $normFa = static function (string $txt): string {
+            $txt = str_replace(['ي', 'ك', 'ة', "\u{200C}", "\u{200F}"], ['ی', 'ک', 'ه', ' ', ' '], mb_strtolower($txt, 'UTF-8'));
+            return preg_replace('/[^\p{Arabic}\p{Latin}0-9\s]/u', ' ', $txt) ?? $txt;
+        };
+        $cleanOur = $normFa($title);
+        $cleanPage = $normFa($detectedTitle);
+        $ourWords = array_filter(explode(' ', $cleanOur), fn($w) => mb_strlen($w, 'UTF-8') >= 3 && !in_array($w, ['مدل', 'طرح', 'اورجینال', 'بسته', 'فروش', 'ویژه', 'جدید', 'اصلی']));
+        $pageWords = array_filter(explode(' ', $cleanPage), fn($w) => mb_strlen($w, 'UTF-8') >= 3 && !in_array($w, ['میهن', 'استور', 'خرید', 'پستی', 'فروشگاه', 'ایران', 'اینترنتی']));
         $overlap = array_intersect($ourWords, $pageWords);
         if (count($ourWords) > 0 && count($overlap) === 0) {
             $stmt = $pdo->prepare("UPDATE products SET needs_review = 1 WHERE id = :id");
@@ -567,12 +585,13 @@ function applyProductSyncWithFinancialGuardrails(
         }
     }
 
-    // GUARDRAIL 4: Valid price update — apply cash_margin_percent, round_step, pricing_mode, and min_profit_toman floor automatically
+    // GUARDRAIL 4: Valid price update — strictly enforce exact cash_margin_percent (40%) & round_step (10,000 Toman)
+    // Intentionally ignores legacy min_profit_toman=150000 in older api/config.php so 40% formula is always exact.
     $activeCfg = isset($GLOBALS['appConfig']) && is_array($GLOBALS['appConfig'])
         ? $GLOBALS['appConfig']
         : loadVarvasayelAppConfig();
     $pricingMode = (string)($activeCfg['commerce']['pricing_mode'] ?? 'markup');
-    $minProfitToman = (int)($activeCfg['commerce']['min_profit_toman'] ?? 150000);
+    $minProfitToman = 0;
     $newFinalPrice = calculateVarvasayelFinalPrice(
         $detectedPriceToman,
         $marginPercent,
@@ -718,6 +737,35 @@ function recordSyncLogAndSendTelegramAlert(
 }
 
 /**
+ * Resolves all accepted CRON_SECRET_KEY values (api/config.php + optional CI-deployed api/cron_secrets.php).
+ *
+ * @return string[]
+ */
+function resolveAcceptedCronSecrets(array $appConfig): array
+{
+    $secrets = [];
+    $cfgSecret = trim((string)($appConfig['security']['CRON_SECRET_KEY'] ?? ''));
+    if ($cfgSecret !== '') {
+        $secrets[] = $cfgSecret;
+    }
+    $cronSecretsFile = __DIR__ . '/cron_secrets.php';
+    if (is_file($cronSecretsFile)) {
+        $loaded = @include $cronSecretsFile;
+        if (is_array($loaded)) {
+            $ciSecret = trim((string)($loaded['CRON_SECRET_KEY'] ?? ''));
+            if ($ciSecret !== '' && !in_array($ciSecret, $secrets, true)) {
+                $secrets[] = $ciSecret;
+            }
+        }
+    }
+    $envSecret = trim((string)(getenv('VRV_CRON_SECRET_KEY') ?: getenv('CRON_SECRET_KEY') ?: ''));
+    if ($envSecret !== '' && !in_array($envSecret, $secrets, true)) {
+        $secrets[] = $envSecret;
+    }
+    return $secrets;
+}
+
+/**
  * Verifies CLI execution OR valid CRON_SECRET_KEY in HTTP request.
  */
 function verifyCronOrCliAuthorization(array $appConfig): bool
@@ -725,8 +773,8 @@ function verifyCronOrCliAuthorization(array $appConfig): bool
     if (PHP_SAPI === 'cli') {
         return true;
     }
-    $expectedSecret = trim((string)($appConfig['security']['CRON_SECRET_KEY'] ?? ''));
-    if ($expectedSecret === '') {
+    $expectedSecrets = resolveAcceptedCronSecrets($appConfig);
+    if (empty($expectedSecrets)) {
         return false;
     }
 
@@ -744,7 +792,15 @@ function verifyCronOrCliAuthorization(array $appConfig): bool
         $provided = trim((string)$_POST['secret']);
     }
 
-    return $provided !== '' && hash_equals($expectedSecret, $provided);
+    if ($provided === '') {
+        return false;
+    }
+    foreach ($expectedSecrets as $secret) {
+        if (hash_equals($secret, $provided)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ============================================================================
@@ -772,7 +828,7 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'sync_mihanstore.php') {
         // If products table is empty, run initial idempotent migration from JSON first
         $countCheck = (int)$pdo->query("SELECT COUNT(*) FROM products")->fetchColumn();
         if ($countCheck === 0) {
-            runIdempotentJsonToMysqlMigration($pdo, $driver, $appConfig);
+            runIdempotentJsonToMysqlMigration($pdo, $driver, loadVarvasayelLegacyJsonState());
         }
 
         // Optional limit parameter for quick HTTP dry-run/batch testing (default: all auto_sync products with source_url)

@@ -120,9 +120,9 @@ export const INITIAL_THEME_CONFIG: ThemeConfig = {
   freeShippingThreshold: 3500000,
   baseShippingCost: 65000,
   showTorobSyncBadge: false,
-  defaultCashMarginPercent: 35,
-  competitiveGadgetMarginPercent: 35,
-  accessoryMarginPercent: 45,
+  defaultCashMarginPercent: 40,
+  competitiveGadgetMarginPercent: 40,
+  accessoryMarginPercent: 40,
   defaultRoundStep: 10000,
 };
 
@@ -130,7 +130,7 @@ export const INITIAL_GATEWAY_CONFIG: PaymentGatewayConfig = {
   activeProvider: 'zibal',
   ipgMode: 'live',
   zarinpalMerchantId: '',
-  zibalMerchantId: '6b0485668ef22fa85b6d4f76',
+  zibalMerchantId: '',
   idpayApiKey: '',
   enableCodPayment: false,
 };
@@ -140,15 +140,8 @@ export const INITIAL_COUPONS: Coupon[] = [];
 const seenProductTitles = new Map<string, number>();
 
 export const INITIAL_PRODUCTS: Product[] = CSV_CATALOG_PRODUCTS.map((p) => {
-  const cat = p.category || 'home_living';
-  const defaultMargin =
-    cat === 'digital'
-      ? 35
-      : cat === 'fashion' || cat === 'personal_care'
-      ? 45
-      : 40;
-  const roundStep = 10000;
-  const minProfitToman = 150000;
+  const defaultMargin = 40;
+  const roundStep = p.roundStep && p.roundStep > 0 ? p.roundStep : 10000;
 
   let cleanTitle = (p.title || '').trim();
   const prevTitleCount = seenProductTitles.get(cleanTitle) ?? 0;
@@ -162,14 +155,11 @@ export const INITIAL_PRODUCTS: Product[] = CSV_CATALOG_PRODUCTS.map((p) => {
       ? p.sourcePrice
       : Math.max(
           50000,
-          Math.round(p.price / 1.22 / 1000) * 1000
+          Math.round(p.price / 1.4 / 1000) * 1000
         );
 
-  const marginPct = Math.max(35, p.cashMarginPercent ?? defaultMargin);
-  const rawSelling = Math.max(
-    computedSourcePrice * (1 + marginPct / 100),
-    computedSourcePrice + minProfitToman
-  );
+  const marginPct = p.cashMarginPercent && p.cashMarginPercent > 0 ? p.cashMarginPercent : defaultMargin;
+  const rawSelling = computedSourcePrice * (1 + marginPct / 100);
   const computedFinalPrice = Math.ceil(rawSelling / roundStep) * roundStep;
 
   const wcNum = String(p.id).replace(/^wc-/, '');

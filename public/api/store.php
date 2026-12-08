@@ -370,8 +370,8 @@ function loadAllProductsFromPdo(PDO $pdo): array {
             'sourceUrl'          => (string)($r['source_url'] ?? ''),
             'sourcePrice'        => (int)($r['source_price'] ?? 0),
             'pendingSourcePrice' => isset($r['pending_source_price']) && $r['pending_source_price'] !== null ? (int)$r['pending_source_price'] : null,
-            'cashMarginPercent'  => (float)($r['cash_margin_percent'] ?? 18.0),
-            'roundStep'          => (int)($r['round_step'] ?? 1000),
+            'cashMarginPercent'  => (float)($r['cash_margin_percent'] ?? 40.0),
+            'roundStep'          => (int)($r['round_step'] ?? 10000),
             'price'              => (int)($r['final_price'] ?? 0),
             'compareAtPrice'     => $r['compare_at_price'] !== null ? (int)$r['compare_at_price'] : null,
             'stock'              => (int)($r['stock_qty'] ?? 0),
@@ -573,16 +573,16 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
 
     $defaultConfig = [
         'storeName'                      => 'وروسایل',
-        'freeShippingThreshold'          => (int)($appConfig['commerce']['free_shipping_threshold_toman'] ?? 1500000),
+        'freeShippingThreshold'          => (int)($appConfig['commerce']['free_shipping_threshold_toman'] ?? 3500000),
         'baseShippingCost'               => (int)($appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000),
-        'defaultCashMarginPercent'       => 20,
-        'competitiveGadgetMarginPercent' => 15,
-        'accessoryMarginPercent'         => 30,
+        'defaultCashMarginPercent'       => 40,
+        'competitiveGadgetMarginPercent' => 40,
+        'accessoryMarginPercent'         => 40,
         'defaultRoundStep'               => 10000,
-        'bnplGatewayBadgeEnabled'        => true,
+        'bnplGatewayBadgeEnabled'        => false,
         'bnplBadgeText'                  => 'خرید در ۴ قسط بدون سود با اسنپ‌پی / ازکی‌وام / دیجی‌پی',
         'bnplProvidersLabel'             => 'اسنپ‌پی / ازکی‌وام / دیجی‌پی',
-        'directChequeInstallmentEnabled' => true,
+        'directChequeInstallmentEnabled' => false,
         'minDownPaymentPercent'          => 35,
         'monthlyRatePercent'             => 4,
         'allowedInstallmentMonths'       => [2, 3, 4, 6],
@@ -764,7 +764,7 @@ function executeOrderTransactionPdo(
 
         $afterDiscount = max(0, $computedSubtotal - $discountAmount);
         $cfg = pdoGetSetting($pdo, 'config', []);
-        $freeThreshold = (int)($cfg['freeShippingThreshold'] ?? $appConfig['commerce']['free_shipping_threshold_toman'] ?? 1500000);
+        $freeThreshold = (int)($cfg['freeShippingThreshold'] ?? $appConfig['commerce']['free_shipping_threshold_toman'] ?? 3500000);
         $basePishtaz = (int)($cfg['baseShippingCost'] ?? $appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000);
         $tipaxCost = (int)($appConfig['commerce']['tipax_shipping_cost_toman'] ?? 95000);
 
@@ -1395,7 +1395,7 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
 
     $products = loadAllProductsFromPdo($pdo);
     $discontinuedSkus = ['VRV-4389', 'VRV-4350', 'VRV-3121', 'VRV-2026'];
-    $defaultMarginRatio = ((float)($appConfig['commerce']['default_cash_margin_percent'] ?? 18.0)) / 100.0;
+    $defaultMarginRatio = ((float)($appConfig['commerce']['default_cash_margin_percent'] ?? 40.0)) / 100.0;
     $volatilityRatio = ((float)($appConfig['commerce']['volatility_shield_percent'] ?? 15.0)) / 100.0;
 
     $matchedCount = 0;
@@ -1426,7 +1426,7 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
             $pTitle = trim((string)($prod['title'] ?? ''));
             $pPrice = (int)($prod['price'] ?? 0);
             $pStock = (int)($prod['stock'] ?? 0);
-            $roundStep = max(100, (int)($prod['roundStep'] ?? 1000));
+            $roundStep = max(100, (int)($prod['roundStep'] ?? 10000));
             $marginRatio = isset($prod['cashMarginPercent']) ? (((float)$prod['cashMarginPercent']) / 100.0) : $defaultMarginRatio;
             $shortKey = mb_substr($pTitle, 0, 12, 'UTF-8');
 
@@ -1496,7 +1496,7 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
                     ':id'           => $pId,
                 ]);
 
-                $netMarginPct = $pPrice > 0 ? round((($pPrice - $supplierCostPrice) / $pPrice) * 100, 1) : 18.0;
+                $netMarginPct = $pPrice > 0 ? round((($pPrice - $supplierCostPrice) / $pPrice) * 100, 1) : 40.0;
 
                 if (count($sampleSyncedItems) < 15) {
                     $sampleSyncedItems[] = [
@@ -1553,7 +1553,7 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
             'priceUpdatedCount'           => $priceUpdatedCount,
             'profitMarginProtectedCount'  => $profitMarginProtectedCount,
             'volatilityShieldAlertsCount' => $volatilityAlertsCount,
-            'minimumNetProfitMarginPercent'=> 18,
+            'minimumNetProfitMarginPercent'=> 40,
             'volatilityThresholdPercent'  => 15,
             'cronExecutionLog'            => [
                 'lastRunStartedAt'  => date('c', $now),
@@ -1879,10 +1879,6 @@ if ($method === 'POST') {
         $u = strtolower(trim(normalizePersianDigitsPhp((string)($body['username'] ?? ''))));
         $p = normalizePersianDigitsPhp((string)($body['password'] ?? ''));
         $pin = trim(normalizePersianDigitsPhp((string)($body['pin'] ?? '')));
-
-        if (!empty($body['resetRateLimitForTest'])) {
-            checkAndRecordLoginRateLimitPdo($pdo, $dbDriver, $appConfig, $clientIp, true);
-        }
 
         $rateCheck = checkAndRecordLoginRateLimitPdo($pdo, $dbDriver, $appConfig, $clientIp, false);
         if (!$rateCheck['allowed']) {
@@ -2273,7 +2269,7 @@ if ($method === 'POST') {
         $codeHash = hash_hmac('sha256', $challengeId . ':' . $phone . ':' . $purpose . ':' . $otp . ':' . $exp, $customerSecret);
 
         require_once __DIR__ . '/sms_service.php';
-        $smsService = new VarvasayelSmsService($appConfig);
+        $smsService = new VarvasayelSmsService($appConfig, $pdo);
         $res = $smsService->sendOtp($phone, $otp);
 
         if (empty($res['ok'])) {
@@ -3211,10 +3207,16 @@ if ($method === 'POST') {
             echo json_encode(['ok' => false, 'error' => 'محصول یافت نشد.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $newSourcePrice = isset($body['approvedSourcePrice']) && (int)$body['approvedSourcePrice'] > 0
+        $rawApproved = isset($body['approvedSourcePrice']) && (int)$body['approvedSourcePrice'] > 0
             ? (int)$body['approvedSourcePrice']
+            : (isset($body['newSourcePrice']) && (int)$body['newSourcePrice'] > 0 ? (int)$body['newSourcePrice'] : 0);
+        $newSourcePrice = $rawApproved > 0
+            ? $rawApproved
             : ((int)($row['pending_source_price'] ?? 0) > 0 ? (int)$row['pending_source_price'] : (int)($row['source_price'] ?? 0));
-        $marginPct = isset($body['cashMarginPercent']) ? (float)$body['cashMarginPercent'] : (float)($row['cash_margin_percent'] ?? 18.0);
+        $marginPct = isset($body['cashMarginPercent']) ? (float)$body['cashMarginPercent'] : (float)($row['cash_margin_percent'] ?? 40.0);
+        if ($marginPct <= 0) {
+            $marginPct = 40.0;
+        }
         $roundStep = max(100, isset($body['roundStep']) ? (int)$body['roundStep'] : (int)($row['round_step'] ?? 10000));
         $newFinalPrice = $newSourcePrice > 0
             ? (int)(ceil(($newSourcePrice * (1.0 + ($marginPct / 100.0))) / $roundStep) * $roundStep)
@@ -3332,7 +3334,7 @@ if ($method === 'POST') {
             if ($postalCodeTrack !== '' && $postalCodeTrack !== $prevTrackingCode && $custPhone !== '') {
                 try {
                     require_once __DIR__ . '/sms_service.php';
-                    $smsSvc = new VarvasayelSmsService($appConfig);
+                    $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
                     $smsRes = $smsSvc->sendShippingNotification($custPhone, $orderCode, $postalCodeTrack);
                     $shippingSmsSent = !empty($smsRes['ok']);
                 } catch (Throwable $eTrackSms) {
@@ -3347,6 +3349,7 @@ if ($method === 'POST') {
             'status'             => $status,
             'postalTrackingCode' => $postalCodeTrack,
             'shippingSmsSent'    => $shippingSmsSent,
+            'smsNotified'        => $shippingSmsSent,
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -3360,7 +3363,37 @@ if ($method === 'POST') {
             exit;
         }
         require_once __DIR__ . '/sms_service.php';
-        $smsSvc = new VarvasayelSmsService($appConfig);
+        $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
+        echo json_encode([
+            'ok'  => true,
+            'sms' => $smsSvc->getStatusSummary(),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-3) ADMIN-ONLY SECURE SMS.IR CONFIG UPDATE IN MYSQL SETTINGS (?action=admin_update_sms_config)
+    if ($action === 'admin_update_sms_config') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $apiKey = trim((string)($body['apiKey'] ?? $body['api_key'] ?? ''));
+        $enabled = array_key_exists('enabled', $body) ? (bool)$body['enabled'] : ($apiKey !== '');
+        $smsCfg = [
+            'enabled'              => $enabled && $apiKey !== '',
+            'provider'             => strtolower(trim((string)($body['provider'] ?? 'smsir'))) ?: 'smsir',
+            'api_key'              => $apiKey,
+            'template_id'          => max(1, (int)($body['templateId'] ?? $body['template_id'] ?? 368274)),
+            'order_template_id'    => max(1, (int)($body['orderTemplateId'] ?? $body['order_template_id'] ?? 169959)),
+            'shipping_template_id' => max(1, (int)($body['shippingTemplateId'] ?? $body['shipping_template_id'] ?? 316905)),
+            'otp_param_name'       => trim((string)($body['otpParamName'] ?? $body['otp_param_name'] ?? 'CODE')) ?: 'CODE',
+            'sender'               => trim((string)($body['sender'] ?? '500033243106671')),
+        ];
+        pdoSetSetting($pdo, $dbDriver, 'sms_config', $smsCfg);
+        require_once __DIR__ . '/sms_service.php';
+        $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
         echo json_encode([
             'ok'  => true,
             'sms' => $smsSvc->getStatusSummary(),
@@ -3374,16 +3407,46 @@ if ($method === 'POST') {
 
     if ($isAdmin) {
         if (!empty($body['forceOverwrite']) && isset($body['orders']) && is_array($body['orders'])) {
-            // If admin explicitly overwrote/deleted orders
-            $keepCodes = array_filter(array_map(fn($o) => (string)($o['trackingCode'] ?? ''), $body['orders']));
+            $keepCodes = array_values(array_filter(array_map(fn($o) => (string)($o['trackingCode'] ?? ''), $body['orders'])));
             if (empty($keepCodes)) {
                 $pdo->exec("DELETE FROM order_items");
                 $pdo->exec("DELETE FROM transactions");
                 $pdo->exec("DELETE FROM installment_requests");
                 $pdo->exec("DELETE FROM orders");
+            } else {
+                $placeholders = implode(',', array_fill(0, count($keepCodes), '?'));
+                $delOrdStmt = $pdo->prepare("DELETE FROM orders WHERE order_code NOT IN ($placeholders)");
+                $delOrdStmt->execute($keepCodes);
             }
         }
+
+        if (!empty($body['forceOverwrite']) && isset($body['products']) && is_array($body['products']) && count($body['products']) > 0) {
+            $keepProductIds = array_values(array_filter(array_map(fn($p) => is_array($p) ? trim((string)($p['id'] ?? '')) : '', $body['products'])));
+            if (!empty($keepProductIds)) {
+                $pPlaceholders = implode(',', array_fill(0, count($keepProductIds), '?'));
+                $delProdStmt = $pdo->prepare("DELETE FROM products WHERE id NOT IN ($pPlaceholders)");
+                $delProdStmt->execute($keepProductIds);
+            }
+        }
+
         runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $body);
+
+        if (isset($body['orders']) && is_array($body['orders'])) {
+            $updOrdStmt = $pdo->prepare("UPDATE orders SET status = :st, tracking_code = :tc WHERE order_code = :code");
+            foreach ($body['orders'] as $ordItem) {
+                if (!is_array($ordItem) || empty($ordItem['trackingCode'])) continue;
+                $oCode = trim((string)$ordItem['trackingCode']);
+                $oStatus = in_array($ordItem['status'] ?? '', ['pending', 'processing', 'shipped', 'delivered'], true)
+                    ? (string)$ordItem['status']
+                    : 'pending';
+                $oPostal = trim((string)($ordItem['postalTrackingCode'] ?? $oCode));
+                $updOrdStmt->execute([
+                    ':st'   => $oStatus,
+                    ':tc'   => $oPostal !== '' ? $oPostal : $oCode,
+                    ':code' => $oCode,
+                ]);
+            }
+        }
     } else {
         // Non-admin customer sessions can NEVER mutate products, prices, stock, config, or gatewayConfig
         $safeKeys = ['tickets', 'reviews', 'questions', 'registeredAccounts'];

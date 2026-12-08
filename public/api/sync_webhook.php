@@ -25,18 +25,20 @@ require_once __DIR__ . '/sync_mihanstore.php';
  */
 function verifySyncWebhookAuth(array $appConfig, string $rawBody): bool
 {
-    $expectedSecret = trim((string)($appConfig['security']['CRON_SECRET_KEY'] ?? ''));
-    if ($expectedSecret === '') {
+    $expectedSecrets = resolveAcceptedCronSecrets($appConfig);
+    if (empty($expectedSecrets)) {
         return false;
     }
 
     // 1. Check HMAC-SHA256 signature if provided via X-Webhook-Signature
     $hmacHeader = trim((string)($_SERVER['HTTP_X_WEBHOOK_SIGNATURE'] ?? ''));
     if ($hmacHeader !== '' && $rawBody !== '') {
-        $computed = hash_hmac('sha256', $rawBody, $expectedSecret);
         $cleanProvided = preg_replace('/^sha256=/i', '', $hmacHeader) ?? $hmacHeader;
-        if (hash_equals($computed, $cleanProvided)) {
-            return true;
+        foreach ($expectedSecrets as $secret) {
+            $computed = hash_hmac('sha256', $rawBody, $secret);
+            if (hash_equals($computed, $cleanProvided)) {
+                return true;
+            }
         }
     }
 
@@ -66,7 +68,7 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'sync_webhook.php') {
 
         $countCheck = (int)$pdo->query("SELECT COUNT(*) FROM products")->fetchColumn();
         if ($countCheck === 0) {
-            runIdempotentJsonToMysqlMigration($pdo, $driver, $appConfig);
+            runIdempotentJsonToMysqlMigration($pdo, $driver, loadVarvasayelLegacyJsonState());
         }
 
         $action = trim((string)($_GET['action'] ?? ''));

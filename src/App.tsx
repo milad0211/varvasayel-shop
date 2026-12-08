@@ -254,15 +254,21 @@ function sanitizeGatewayConfigState(
 ): PaymentGatewayConfig {
   if (!gw || typeof gw !== 'object') return INITIAL_GATEWAY_CONFIG;
   const rawZibal = String(gw.zibalMerchantId || '').trim();
+  const validProviders: PaymentGatewayConfig['activeProvider'][] = [
+    'zibal',
+    'zarinpal',
+    'idpay',
+  ];
+  const provider = validProviders.includes(gw.activeProvider)
+    ? gw.activeProvider
+    : INITIAL_GATEWAY_CONFIG.activeProvider;
+  const mode = gw.ipgMode === 'sandbox' ? 'sandbox' : 'live';
   return {
     ...INITIAL_GATEWAY_CONFIG,
     ...gw,
-    activeProvider: 'zibal',
-    ipgMode: 'live',
-    zibalMerchantId:
-      rawZibal && rawZibal !== 'zibal'
-        ? rawZibal
-        : '6b0485668ef22fa85b6d4f76',
+    activeProvider: provider,
+    ipgMode: mode,
+    zibalMerchantId: rawZibal && rawZibal !== 'zibal' ? rawZibal : '',
   };
 }
 
@@ -377,11 +383,12 @@ export default function App() {
     );
   });
   const [trackingCodeFocus, setTrackingCodeFocus] = useState<string>(
-    initialRoute.trackingCodeFocus ?? 'VRV-10482'
+    initialRoute.trackingCodeFocus ?? ''
   );
 
   const isHandlingPopState = useRef(false);
   const hasLoadedServerRef = useRef(false);
+  const lastLocalMutationRef = useRef(0);
 
   // Bidirectional URL Synchronization: Push clean URL whenever route state changes
   useEffect(() => {
@@ -548,7 +555,10 @@ export default function App() {
   }, []);
 
   // Reusable function to pull latest state from /api/store.php (role-separated for public vs authenticated admin)
-  const pullLatestFromServer = useCallback(async () => {
+  const pullLatestFromServer = useCallback(async (forcePull = false) => {
+    if (!forcePull && Date.now() - lastLocalMutationRef.current < 4500) {
+      return;
+    }
     try {
       const res = await fetch(`/api/store.php?action=load&_t=${Date.now()}`, {
         method: 'GET',
@@ -571,6 +581,7 @@ export default function App() {
       // Support both v2 ({ ok: true, data: { ... } }) and v1 ({ orders: [...], products: [...] })
       const d =
         payload.data && typeof payload.data === 'object' ? payload.data : payload;
+      const isAdminRole = payload.role === 'admin';
 
       if (d.config && d.config.storeName) {
         setConfig((prev) => sanitizeThemeConfigState({ ...prev, ...d.config }));
@@ -586,9 +597,7 @@ export default function App() {
               d.gatewayConfig.zibalMerchantId &&
               d.gatewayConfig.zibalMerchantId !== 'zibal'
                 ? d.gatewayConfig.zibalMerchantId
-                : prev.zibalMerchantId && prev.zibalMerchantId !== 'zibal'
-                ? prev.zibalMerchantId
-                : '6b0485668ef22fa85b6d4f76',
+                : prev.zibalMerchantId || '',
           })
         );
       }
@@ -598,17 +607,23 @@ export default function App() {
       if (Array.isArray(d.categories) && d.categories.length > 0) {
         setCategories(d.categories);
       }
-      if (Array.isArray(d.orders) && d.orders.length > 0) {
-        setOrders((prev) => mergeOrdersByTrackingCode(d.orders, prev));
+      if (Array.isArray(d.orders) && (d.orders.length > 0 || isAdminRole)) {
+        setOrders((prev) =>
+          isAdminRole ? d.orders : mergeOrdersByTrackingCode(d.orders, prev)
+        );
       }
-      if (Array.isArray(d.tickets) && d.tickets.length > 0) {
-        setAllTickets((prev) => mergeTicketsById(d.tickets, prev));
+      if (Array.isArray(d.tickets) && (d.tickets.length > 0 || isAdminRole)) {
+        setAllTickets((prev) =>
+          isAdminRole ? d.tickets : mergeTicketsById(d.tickets, prev)
+        );
       }
-      if (Array.isArray(d.coupons) && d.coupons.length > 0) setCoupons(d.coupons);
-      if (Array.isArray(d.reviews) && d.reviews.length > 0) {
+      if (Array.isArray(d.coupons) && (d.coupons.length > 0 || isAdminRole)) {
+        setCoupons(d.coupons);
+      }
+      if (Array.isArray(d.reviews) && (d.reviews.length > 0 || isAdminRole)) {
         setModerationReviews(d.reviews);
       }
-      if (Array.isArray(d.questions) && d.questions.length > 0) {
+      if (Array.isArray(d.questions) && (d.questions.length > 0 || isAdminRole)) {
         setModerationQuestions(d.questions);
       }
       if (Array.isArray(d.registeredAccounts) && d.registeredAccounts.length > 0) {
@@ -793,22 +808,31 @@ export default function App() {
   const pushStateToServerNow = useCallback(
     (
       overrideState?: Partial<{
+        config: ThemeConfig;
+        gatewayConfig: PaymentGatewayConfig;
         orders: Order[];
         products: Product[];
+        categories: CategoryMeta[];
+        coupons: Coupon[];
         tickets: SupportTicket[];
+        reviews: ProductReview[];
+        questions: ProductQuestion[];
         forceOverwrite: boolean;
       }>
     ) => {
+      if (overrideState?.forceOverwrite) {
+        lastLocalMutationRef.current = Date.now();
+      }
       const payload = {
-        config,
-        gatewayConfig,
+        config: overrideState?.config ?? config,
+        gatewayConfig: overrideState?.gatewayConfig ?? gatewayConfig,
         products: overrideState?.products ?? products,
-        categories,
+        categories: overrideState?.categories ?? categories,
         orders: overrideState?.orders ?? orders,
-        coupons,
+        coupons: overrideState?.coupons ?? coupons,
         tickets: overrideState?.tickets ?? allTickets,
-        reviews: moderationReviews,
-        questions: moderationQuestions,
+        reviews: overrideState?.reviews ?? moderationReviews,
+        questions: overrideState?.questions ?? moderationQuestions,
         registeredAccounts: loadRegisteredAccounts(),
         forceOverwrite: overrideState?.forceOverwrite ?? false,
       };
@@ -943,6 +967,8 @@ export default function App() {
   };
 
   const handleAddToCart = (product: Product, variantId: string, quantity = 1) => {
+    if (product.stock <= 0 || product.inStock === false) return;
+    const safeQty = Math.min(Math.max(1, quantity), product.stock);
     setCart((prev) => {
       const existing = prev.find(
         (item) => item.productId === product.id && item.variantId === variantId
@@ -952,21 +978,23 @@ export default function App() {
           item.productId === product.id && item.variantId === variantId
             ? {
                 ...item,
-                quantity: Math.min(Math.max(1, product.stock), item.quantity + quantity),
+                quantity: Math.min(product.stock, item.quantity + safeQty),
               }
             : item
         );
       }
-      return [...prev, { productId: product.id, variantId, quantity }];
+      return [...prev, { productId: product.id, variantId, quantity: safeQty }];
     });
   };
 
   const handleUpdateQty = (productId: string, variantId: string, delta: number) => {
+    const product = products.find((p) => p.id === productId);
+    const maxStock = product ? Math.max(0, product.stock) : 99;
     setCart((prev) =>
       prev
         .map((item) => {
           if (item.productId !== productId || item.variantId !== variantId) return item;
-          const nextQty = item.quantity + delta;
+          const nextQty = Math.min(maxStock, item.quantity + delta);
           return nextQty <= 0 ? null : { ...item, quantity: nextQty };
         })
         .filter((x): x is CartItem => x !== null)
@@ -1077,6 +1105,7 @@ export default function App() {
   };
 
   const handleAdminUpdateOrders = (updatedOrders: Order[]) => {
+    lastLocalMutationRef.current = Date.now();
     setOrders(updatedOrders);
     try {
       window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(updatedOrders));
@@ -1084,6 +1113,63 @@ export default function App() {
       // Ignore
     }
     pushStateToServerNow({ orders: updatedOrders, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateProducts = (updatedProducts: Product[]) => {
+    lastLocalMutationRef.current = Date.now();
+    setProducts(updatedProducts);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(updatedProducts));
+    } catch {
+      // Ignore
+    }
+    pushStateToServerNow({ products: updatedProducts, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateCategories = (updatedCategories: CategoryMeta[]) => {
+    lastLocalMutationRef.current = Date.now();
+    setCategories(updatedCategories);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.categories, JSON.stringify(updatedCategories));
+    } catch {
+      // Ignore
+    }
+    pushStateToServerNow({ categories: updatedCategories, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateCoupons = (updatedCoupons: Coupon[]) => {
+    lastLocalMutationRef.current = Date.now();
+    setCoupons(updatedCoupons);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.coupons, JSON.stringify(updatedCoupons));
+    } catch {
+      // Ignore
+    }
+    pushStateToServerNow({ coupons: updatedCoupons, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateReviews = (updatedReviews: ProductReview[]) => {
+    lastLocalMutationRef.current = Date.now();
+    setModerationReviews(updatedReviews);
+    pushStateToServerNow({ reviews: updatedReviews, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateQuestions = (updatedQuestions: ProductQuestion[]) => {
+    lastLocalMutationRef.current = Date.now();
+    setModerationQuestions(updatedQuestions);
+    pushStateToServerNow({ questions: updatedQuestions, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateConfig = (updatedConfig: ThemeConfig) => {
+    lastLocalMutationRef.current = Date.now();
+    setConfig(updatedConfig);
+    pushStateToServerNow({ config: updatedConfig, forceOverwrite: true });
+  };
+
+  const handleAdminUpdateGatewayConfig = (updatedGatewayConfig: PaymentGatewayConfig) => {
+    lastLocalMutationRef.current = Date.now();
+    setGatewayConfig(updatedGatewayConfig);
+    pushStateToServerNow({ gatewayConfig: updatedGatewayConfig, forceOverwrite: true });
   };
 
   const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {
@@ -1357,18 +1443,18 @@ export default function App() {
                       moderationReviews={moderationReviews}
                       moderationQuestions={moderationQuestions}
                       initialSection={adminInitialSection}
-                      onUpdateConfig={setConfig}
-                      onUpdateGatewayConfig={setGatewayConfig}
-                      onUpdateProducts={setProducts}
-                      onUpdateCategories={setCategories}
+                      onUpdateConfig={handleAdminUpdateConfig}
+                      onUpdateGatewayConfig={handleAdminUpdateGatewayConfig}
+                      onUpdateProducts={handleAdminUpdateProducts}
+                      onUpdateCategories={handleAdminUpdateCategories}
                       onUpdateOrders={handleAdminUpdateOrders}
-                      onUpdateCoupons={setCoupons}
+                      onUpdateCoupons={handleAdminUpdateCoupons}
                       onUpdateTickets={handleUpdateTickets}
-                      onUpdateReviews={setModerationReviews}
-                      onUpdateQuestions={setModerationQuestions}
+                      onUpdateReviews={handleAdminUpdateReviews}
+                      onUpdateQuestions={handleAdminUpdateQuestions}
                       onResetDefaultData={handleResetDefaultData}
                       onSelectProduct={handleOpenProduct}
-                      onRefreshOrdersNow={pullLatestFromServer}
+                      onRefreshOrdersNow={() => pullLatestFromServer(true)}
                       onBackToStore={() => handleNavigate('store')}
                       onLockAdminSession={() => {
                         clearAdminSession();
@@ -1381,7 +1467,7 @@ export default function App() {
                       storeName={config.storeName}
                       onAuthenticated={() => {
                         setAdminVerified(true);
-                        pullLatestFromServer();
+                        pullLatestFromServer(true);
                       }}
                       onExitToStore={() => handleNavigate('store')}
                     />

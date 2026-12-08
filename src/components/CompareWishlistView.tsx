@@ -191,15 +191,20 @@ export function CompareWishlistView({
 
                   <div className="mt-4 flex items-center gap-2">
                     <motion.button
-                      whileTap={{ scale: 0.97 }}
+                      whileTap={{ scale: product.stock > 0 ? 0.97 : 1 }}
                       type="button"
+                      disabled={product.stock <= 0}
                       onClick={() =>
                         onQuickAdd(product, product.variants[0]?.id ?? 'default')
                       }
-                      className="ds-btn-primary flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs"
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs rounded-xl font-bold transition-colors ${
+                        product.stock <= 0
+                          ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                          : 'ds-btn-primary'
+                      }`}
                     >
                       <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>افزودن به سبد</span>
+                      <span>{product.stock <= 0 ? 'ناموجود' : 'افزودن به سبد'}</span>
                     </motion.button>
                     <motion.button
                       whileTap={{ scale: 0.9 }}

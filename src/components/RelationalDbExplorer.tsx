@@ -269,8 +269,8 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
         gateway: ord.paymentGateway || ord.paymentMethod,
         amount_toman: `${formatToman(ord.total)} تومان`,
         amount_rials: `${formatToman(ord.total * 10)} ریال`,
-        authority: ord.paymentAuthority || `A0000${ord.trackingCode}`,
-        ref_id: ord.paymentRefId || `REF-${ord.trackingCode}`,
+        authority: ord.paymentAuthority || '—',
+        ref_id: ord.paymentRefId || '—',
         status: ord.paymentStatus || 'paid',
       });
     }
@@ -324,9 +324,9 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
           phone: ord.customerPhone,
           full_name: ord.customerName,
           city: ord.city,
-          password_hash: 'vrv2$salted...',
-          loyalty_points: toPersianDigits(50),
-          member_since: '۱۴۰۵',
+          password_hash: '—',
+          loyalty_points: toPersianDigits(0),
+          member_since: '—',
         });
       }
     }

@@ -69,7 +69,7 @@ try {
 
     $count = (int)$pdo->query("SELECT COUNT(*) FROM products")->fetchColumn();
     if ($count === 0) {
-        runIdempotentJsonToMysqlMigration($pdo, $driver, $appConfig);
+        runIdempotentJsonToMysqlMigration($pdo, $driver, loadVarvasayelLegacyJsonState());
     }
 
     $stmt = $pdo->query("

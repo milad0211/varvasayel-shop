@@ -58,7 +58,7 @@ try {
     // Ensure products table is populated from initial JSON if empty
     $totalCheck = (int)$pdo->query("SELECT COUNT(*) FROM products")->fetchColumn();
     if ($totalCheck === 0) {
-        runIdempotentJsonToMysqlMigration($pdo, $driver, $appConfig);
+        runIdempotentJsonToMysqlMigration($pdo, $driver, loadVarvasayelLegacyJsonState());
     }
 
     $baseUrl = 'https://varvasayel.ir';
@@ -154,7 +154,15 @@ try {
             }
         }
 
-        $pageUrl = $baseUrl . '/product/' . rawurlencode($pid);
+        $cleanSlug = preg_replace('/[^\x{0600}-\x{06FF}a-zA-Z0-9\s\-]/u', '', $title) ?? '';
+        $cleanSlug = preg_replace('/[\s\-]+/u', '-', trim($cleanSlug)) ?? '';
+        $cleanSlug = trim($cleanSlug, '-');
+        if (mb_strlen($cleanSlug, 'UTF-8') > 70) {
+            $cleanSlug = rtrim(mb_substr($cleanSlug, 0, 70, 'UTF-8'), '-');
+        }
+        $pageUrl = $cleanSlug !== ''
+            ? ($baseUrl . '/product/' . rawurlencode($pid) . '/' . rawurlencode($cleanSlug))
+            : ($baseUrl . '/product/' . rawurlencode($pid));
 
         $torobProducts[] = [
             // Official Torob v3 & Emalls standard keys

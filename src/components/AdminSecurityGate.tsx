@@ -53,35 +53,63 @@ function toAsciiDigits(raw: string): string {
 
 
 
-export function getAdminSessionToken(): string {
+function readAdminSessionData(): {
+  expiresAt: number;
+  verified: boolean;
+  token?: string;
+  csrfToken?: string;
+  username?: string;
+} | null {
   try {
     const raw = window.sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
-    if (!raw) return '';
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as {
       expiresAt: number;
       verified: boolean;
       token?: string;
+      csrfToken?: string;
+      username?: string;
     };
     if (!parsed.verified || Date.now() > parsed.expiresAt) {
       window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
-      return '';
+      return null;
     }
-    return parsed.token || '';
+    return parsed;
   } catch {
-    return '';
+    return null;
   }
 }
 
+export function getAdminSessionToken(): string {
+  return readAdminSessionData()?.token || '';
+}
+
+export function getAdminCsrfToken(): string {
+  return readAdminSessionData()?.csrfToken || '';
+}
+
 export function getAdminAuthHeaders(): Record<string, string> {
-  const token = getAdminSessionToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  const session = readAdminSessionData();
+  const headers: Record<string, string> = {};
+  if (session?.token) {
+    headers.Authorization = `Bearer ${session.token}`;
+  }
+  if (session?.csrfToken) {
+    headers['X-CSRF-Token'] = session.csrfToken;
+  }
+  return headers;
 }
 
 export function isAdminSessionActive(): boolean {
   return Boolean(getAdminSessionToken());
 }
 
-export function startAdminSession(token: string, username = 'admin'): void {
+export function startAdminSession(
+  token: string,
+  username = 'admin',
+  csrfToken = '',
+  expiresAt?: number
+): void {
   try {
     window.sessionStorage.setItem(
       ADMIN_SESSION_STORAGE_KEY,
@@ -89,7 +117,11 @@ export function startAdminSession(token: string, username = 'admin'): void {
         verified: true,
         username,
         token,
-        expiresAt: Date.now() + 4 * 60 * 60 * 1000,
+        csrfToken,
+        expiresAt:
+          typeof expiresAt === 'number' && expiresAt > Date.now()
+            ? expiresAt
+            : Date.now() + 8 * 60 * 60 * 1000,
       })
     );
   } catch {
@@ -98,10 +130,25 @@ export function startAdminSession(token: string, username = 'admin'): void {
 }
 
 export function clearAdminSession(): void {
+  const headers = getAdminAuthHeaders();
+  const token = getAdminSessionToken();
   try {
     window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
   } catch {
     // ignore
+  }
+  if (typeof window !== 'undefined' && token) {
+    fetch('/api/store.php?action=admin_logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ token }),
+    }).catch(() => {
+      // Ignore network errors during logout
+    });
   }
 }
 
@@ -128,9 +175,10 @@ export async function saveAdminCredentials(creds: AdminCredentials): Promise<boo
     const token = getAdminSessionToken();
     const res = await fetch('/api/store.php?action=admin_update_credentials', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...getAdminAuthHeaders(),
       },
       body: JSON.stringify({
         username: toAsciiDigits(creds.username).trim(),
@@ -141,7 +189,12 @@ export async function saveAdminCredentials(creds: AdminCredentials): Promise<boo
     });
     const data = await res.json().catch(() => null);
     if (data?.ok && data?.token) {
-      startAdminSession(data.token, creds.username);
+      startAdminSession(
+        String(data.token),
+        creds.username,
+        String(data.csrfToken || ''),
+        typeof data.expiresAt === 'number' ? data.expiresAt : undefined
+      );
       return true;
     }
     return Boolean(data?.ok);
@@ -253,7 +306,7 @@ export const AdminSecurityGate: React.FC<AdminSecurityGateProps> = ({
     const cleanPin = toAsciiDigits(sanitizeUserText(securityPin, 10)).trim();
 
     if (!cleanUser || !cleanPass || !cleanPin) {
-      setErrorMsg('لطفاً نام کاربری، رمز عبور و پین امنیتی ۴ رقمی (0000) را کامل وارد نمایید.');
+      setErrorMsg('لطفاً نام کاربری، رمز عبور و پین امنیتی مدیر را به صورت کامل وارد نمایید.');
       return;
     }
 
@@ -263,6 +316,7 @@ export const AdminSecurityGate: React.FC<AdminSecurityGateProps> = ({
     try {
       const res = await fetch('/api/store.php?action=admin_login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: cleanUser,
@@ -279,7 +333,12 @@ export const AdminSecurityGate: React.FC<AdminSecurityGateProps> = ({
         } catch {
           // ignore
         }
-        startAdminSession(String(data.token), cleanUser);
+        startAdminSession(
+          String(data.token),
+          cleanUser,
+          String(data.csrfToken || ''),
+          typeof data.expiresAt === 'number' ? data.expiresAt : undefined
+        );
         onAuthenticated();
         return;
       }

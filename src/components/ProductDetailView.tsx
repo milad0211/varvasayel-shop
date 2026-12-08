@@ -162,8 +162,10 @@ export function ProductDetailView({
   const selectedVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0];
 
-  const discountPct =
-    calculateDiscountPercent(product.price, product.compareAtPrice) ?? 19;
+  const discountPct = calculateDiscountPercent(
+    product.price,
+    product.compareAtPrice
+  );
   const outOfStock = product.stock <= 0;
 
   const relatedProducts = allProducts
@@ -779,7 +781,7 @@ export function ProductDetailView({
                 <div className="space-y-1 text-left">
                   <div className="flex items-center justify-between text-xs text-slate-500">
                     <span>{outOfStock ? 'آخرین قیمت ثبت‌شده:' : 'قیمت مصرف‌کننده:'}</span>
-                    {product.compareAtPrice && product.compareAtPrice > product.price && (
+                    {product.compareAtPrice && product.compareAtPrice > product.price && discountPct !== null && (
                       <div className="flex items-center gap-1.5">
                         <span className="line-through text-slate-400 tabular-nums">
                           {formatToman(product.compareAtPrice)} تومان
@@ -801,32 +803,23 @@ export function ProductDetailView({
                   </div>
                 </div>
 
-                {/* Special Cash Discount Banner (Zibal Live) — Only for in-stock products */}
+                {/* Shaparak Secure Direct Payment Assurance Box — Only for in-stock products */}
                 {!outOfStock ? (
-                  <div className="rounded-2xl bg-gradient-to-br from-purple-50 via-[#FAF5FF] to-white border border-purple-200/90 p-3.5 space-y-2 shadow-2xs">
+                  <div className="rounded-2xl bg-gradient-to-br from-purple-50 via-[#FAF5FF] to-white border border-purple-200/90 p-3.5 space-y-1.5 shadow-2xs">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#6D28D9] shrink-0" />
                         <span className="text-xs font-black text-[#5B21B6] truncate">
-                          قیمت پرداخت نقدی یکجا
+                          پرداخت آنلاین رسمی شاپرک
                         </span>
                       </div>
                       <span className="rounded-md bg-[#6D28D9] text-white px-2 py-0.5 text-[10px] font-black tracking-wide shrink-0">
-                        ۷٪ تخفیف شاپرک
+                        تضمین اصالت کالا
                       </span>
                     </div>
-
-                    <div className="flex items-baseline justify-between pt-1 border-t border-purple-100/80">
-                      <span className="text-[11px] font-medium text-slate-500">
-                        مبلغ نهایی با تخفیف:
-                      </span>
-                      <div className="flex items-baseline gap-1 text-[#6D28D9]">
-                        <span className="text-base sm:text-lg font-black tabular-nums tracking-tight">
-                          {formatToman(Math.round(product.price * 0.93))}
-                        </span>
-                        <span className="text-[11px] font-bold">تومان</span>
-                      </div>
-                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      تسویه امن با کلیه کارت‌های عضو شتاب و ارسال سریع با بسته‌بندی ضدضربه.
+                    </p>
                   </div>
                 ) : null}
 
@@ -1807,8 +1800,8 @@ export function ProductDetailView({
           8. STICKY BOTTOM PURCHASE BAR (Offset on Desktop so it never overlaps Support Button)
          ===================================================================== */}
       <div className="fixed bottom-14 md:bottom-3 inset-x-0 md:right-56 md:left-6 max-w-4xl mx-auto z-30 bg-white/95 backdrop-blur-md border-t md:border border-[#E2E8F0] md:rounded-2xl shadow-[0_-10px_28px_-10px_rgba(20,18,41,0.14)]">
-        <div className="px-4 py-2.5 sm:px-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="px-3 py-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0 hidden sm:block">
               <SafeImage
                 src={product.image}
@@ -1821,22 +1814,22 @@ export function ProductDetailView({
               <p className="text-xs sm:text-sm font-extrabold text-[#141229] truncate">
                 {product.title}
               </p>
-              <p className="text-[11px] text-[#0D9488] font-bold tabular-nums">
-                ضمانت اصالت و سلامت فیزیکی کالا
+              <p className="text-[10.5px] sm:text-[11px] text-[#0D9488] font-bold truncate">
+                ضمانت اصالت و سلامت فیزیکی
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <div className="text-left">
               {product.compareAtPrice && product.compareAtPrice > product.price && (
-                <span className="block text-[10.5px] text-slate-400 line-through tabular-nums">
+                <span className="block text-[10px] sm:text-[10.5px] text-slate-400 line-through tabular-nums">
                   {formatToman(product.compareAtPrice)} تومان
                 </span>
               )}
-              <span className="text-sm sm:text-lg font-black text-[#141229] tabular-nums">
+              <span className="text-xs sm:text-lg font-black text-[#141229] tabular-nums whitespace-nowrap">
                 {formatToman(product.price)}{' '}
-                <span className="text-[11px] font-bold text-slate-500">تومان</span>
+                <span className="text-[10px] sm:text-[11px] font-bold text-slate-500">تومان</span>
               </span>
             </div>
 
@@ -1844,13 +1837,13 @@ export function ProductDetailView({
               type="button"
               disabled={outOfStock}
               onClick={handleConfirmAdd}
-              className={`rounded-xl px-4 sm:px-6 py-2.5 text-xs sm:text-sm font-extrabold shadow-sm transition-colors whitespace-nowrap ${
+              className={`rounded-xl px-3 sm:px-6 py-2.5 text-[11.5px] sm:text-sm font-extrabold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
                 outOfStock
                   ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed shadow-none'
                   : 'bg-[#E11D48] hover:bg-[#BE123C] text-white'
               }`}
             >
-              {outOfStock ? 'ناموجود در انبار' : 'افزودن به سبد خرید'}
+              {outOfStock ? 'ناموجود' : 'افزودن به سبد'}
             </button>
           </div>
         </div>
