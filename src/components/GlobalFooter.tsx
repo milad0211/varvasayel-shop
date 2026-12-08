@@ -28,7 +28,7 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
   onOpenPage,
 }) => {
   return (
-    <footer className="mt-12 bg-gradient-to-b from-[#FAF9F6] via-[#EDE9FE]/65 to-[#CCFBF1]/75 pt-12 pb-24 md:pb-8 overflow-hidden border-t border-[#DDD6FE]">
+    <footer className="mt-12 bg-gradient-to-b from-[#FAF9F6] via-[#EDE9FE]/65 to-[#CCFBF1]/75 pt-12 pb-24 md:pb-16 overflow-hidden border-t border-[#DDD6FE]">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 pb-10">
           {/* Brand Summary */}
@@ -197,56 +197,42 @@ export const GlobalFooter: React.FC<GlobalFooterProps> = ({
           </div>
 
           {/* Official Trust Seals (eNamad + Shaparak Zibal IPG) */}
-          <div className="sm:col-span-2 lg:col-span-3 flex flex-col items-start lg:items-end">
+          <div className="sm:col-span-2 lg:col-span-3 flex flex-col items-start">
             <p className="text-xs font-extrabold text-[#1E1B4B] mb-3">
               مجوزها و پرداخت امن
             </p>
 
-            <div className="flex items-center justify-start lg:justify-end gap-2.5 w-full">
-              {/* eNamad Seal Box */}
-              <div className="relative rounded-2xl bg-white border-2 border-[#C4B5FD] p-2 shadow-sm flex flex-col items-center justify-center w-[112px] min-h-[140px] shrink-0 overflow-hidden group hover:border-[#6D28D9] transition-colors">
+            <div className="grid grid-cols-2 gap-3 w-full max-w-[276px] items-stretch">
+              {/* eNamad Official Seal Box */}
+              <div className="relative rounded-2xl bg-white border border-[#C4B5FD] p-3 shadow-xs flex flex-col items-center justify-between text-center h-[148px] overflow-hidden group hover:border-[#6D28D9] hover:shadow-sm transition-all">
                 <div
-                  aria-hidden="true"
-                  className="pointer-events-none flex flex-col items-center justify-center text-center space-y-1 px-1"
-                >
-                  <div className="w-8 h-8 rounded-xl bg-gradient-to-b from-[#1E3A8A] to-[#1D4ED8] text-white flex flex-col items-center justify-center shadow-xs">
-                    <span className="font-latin font-black text-xs leading-none tracking-tight">
-                      e
-                    </span>
-                    <span className="text-[6px] font-extrabold leading-none mt-0.5">
-                      NAMAD
-                    </span>
-                  </div>
-                  <span className="text-[9.5px] font-black text-[#1E1B4B] block leading-tight">
-                    نماد اعتماد
-                  </span>
-                  <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-50 border border-emerald-200 px-1 py-0.5 text-[8px] font-extrabold text-emerald-700">
-                    <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
-                    <span>۸۷۶۰۸۱۲</span>
-                  </span>
-                </div>
-                <div
-                  className="mt-1 flex items-center justify-center z-10"
+                  className="flex-1 w-full flex items-center justify-center [&_a]:flex [&_a]:items-center [&_a]:justify-center [&_a]:w-full [&_a]:h-full [&_img]:max-h-[92px] [&_img]:w-auto [&_img]:max-w-full [&_img]:object-contain"
                   dangerouslySetInnerHTML={{
                     __html: OFFICIAL_ENAMAD_HTML,
                   }}
                 />
+                <span className="mt-1.5 inline-flex items-center justify-center gap-1 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] px-2 py-0.5 text-[9.5px] font-extrabold text-[#5B21B6] whitespace-nowrap">
+                  <ShieldCheck className="w-3 h-3 text-[#6D28D9] shrink-0" />
+                  <span>نماد اعتماد</span>
+                </span>
               </div>
 
               {/* Shaparak / Zibal Official IPG Seal Box */}
-              <div className="rounded-2xl bg-white border-2 border-[#A7F3D0] p-2 shadow-sm flex flex-col items-center justify-center text-center w-[112px] min-h-[140px] shrink-0 space-y-1 hover:border-emerald-600 transition-colors">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-b from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-xs">
-                  <ShieldCheck className="w-4.5 h-4.5 text-white" />
+              <div className="rounded-2xl bg-white border border-[#A7F3D0] p-3 shadow-xs flex flex-col items-center justify-between text-center h-[148px] hover:border-emerald-600 hover:shadow-sm transition-all">
+                <div className="flex-1 flex flex-col items-center justify-center gap-1.5">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-b from-emerald-500 to-teal-700 text-white flex items-center justify-center shadow-xs">
+                    <ShieldCheck className="w-5 h-5 text-white" />
+                  </div>
+                  <div>
+                    <span className="text-[10.5px] font-black text-[#1E1B4B] block leading-tight">
+                      پرداخت امن شاپرک
+                    </span>
+                    <span className="text-[9px] text-slate-500 font-bold block mt-0.5">
+                      درگاه زیبال (Zibal)
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-[9.5px] font-black text-[#1E1B4B] block leading-tight">
-                    پرداخت امن شاپرک
-                  </span>
-                  <span className="text-[8px] text-slate-500 font-bold block mt-0.5">
-                    درگاه زیبال (Zibal)
-                  </span>
-                </div>
-                <span className="rounded-full bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[8px] font-black">
+                <span className="mt-1.5 inline-flex items-center justify-center rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 px-2.5 py-0.5 text-[9.5px] font-extrabold whitespace-nowrap">
                   تضمین تسویه
                 </span>
               </div>
