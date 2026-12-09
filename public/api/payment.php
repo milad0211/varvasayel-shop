@@ -541,6 +541,111 @@ if ($action === 'snapppay_eligible') {
 }
 
 // ============================================================================
+// ACTION 2B: Create Card-to-Card Order (?action=create_card_order)
+// Server-authoritative pricing & stock check; attaches optional receipt image & ref
+// ============================================================================
+if ($action === 'create_card_order') {
+    if (array_key_exists('enableCardToCard', $gw) && !$gw['enableCardToCard']) {
+        http_response_code(400);
+        echo json_encode([
+            'ok'    => false,
+            'error' => 'روش پرداخت کارت‌به‌کارت در حال حاضر توسط مدیریت غیرفعال است.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $body['paymentMethod'] = 'card_to_card';
+    $computed = calculateAndCreatePendingOrderPdo($pdo, $dbDriver, $appConfig, $body);
+    if (!$computed['ok']) {
+        http_response_code(400);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => $computed['code'] ?? 'ORDER_VALIDATION_FAILED',
+            'error' => $computed['error'] ?? 'خطا در اعتبارسنجی موجودی و قیمت سبد خرید از دیتابیس',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $orderDbId = (int)$computed['orderDbId'];
+    $orderCode = (string)$computed['orderCode'];
+    $receiptImageUrl = trim((string)($body['receiptImageUrl'] ?? ''));
+    // Restrict receipt URL to safe relative uploads path or https image URL
+    if ($receiptImageUrl !== '' && !preg_match('#^(?:/uploads/receipts/[A-Za-z0-9._-]+|https://[^\s"\'<>]+)$#i', $receiptImageUrl)) {
+        $receiptImageUrl = '';
+    }
+    $receiptRef = mb_substr(trim(strip_tags(toEnglishDigitsPhp((string)($body['receiptRef'] ?? '')))), 0, 120);
+    $hasReceipt = ($receiptImageUrl !== '' || $receiptRef !== '');
+    $nextPaymentStatus = $hasReceipt ? 'pending_receipt_review' : 'awaiting_receipt';
+    $receiptUploadedAt = $hasReceipt ? formatMysqlTimestampToJalaliTehran(null, true) : null;
+
+    $updCard = $pdo->prepare("
+        UPDATE orders
+        SET payment_method_raw = 'card_to_card',
+            payment_gateway = 'card_to_card',
+            payment_status = :ps,
+            status = 'pending',
+            receipt_image_url = :rimg,
+            receipt_ref = :rref,
+            receipt_uploaded_at = :rupat
+        WHERE id = :id
+    ");
+    $updCard->execute([
+        ':ps'    => $nextPaymentStatus,
+        ':rimg'  => $receiptImageUrl !== '' ? $receiptImageUrl : null,
+        ':rref'  => $receiptRef !== '' ? $receiptRef : null,
+        ':rupat' => $receiptUploadedAt,
+        ':id'    => $orderDbId,
+    ]);
+
+    $ordStmt = $pdo->prepare("SELECT * FROM orders WHERE id = :id LIMIT 1");
+    $ordStmt->execute([':id' => $orderDbId]);
+    $orderRow = $ordStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+    $createdOrderSnapshot = [
+        'trackingCode'      => $orderCode,
+        'createdAt'         => !isPlaceholderNowLabel($orderRow['created_at_label'] ?? null)
+            ? (string)$orderRow['created_at_label']
+            : formatMysqlTimestampToJalaliTehran((string)($orderRow['created_at'] ?? ''), true),
+        'customerName'      => (string)($orderRow['customer_name'] ?? 'خریدار وروسایل'),
+        'customerPhone'     => (string)($orderRow['phone'] ?? ''),
+        'city'              => (string)($orderRow['city'] ?? ''),
+        'address'           => (string)($orderRow['address'] ?? ''),
+        'postalCode'        => (string)($orderRow['postal_code'] ?? ''),
+        'shippingMethod'    => (string)($orderRow['shipping_method'] ?? 'pishtaz'),
+        'paymentMethod'     => 'card_to_card',
+        'paymentType'       => 'cash',
+        'paymentStatus'     => $nextPaymentStatus,
+        'paymentGateway'    => 'card_to_card',
+        'paymentAuthority'  => '',
+        'paymentRefId'      => $receiptRef,
+        'receiptImageUrl'   => $receiptImageUrl !== '' ? $receiptImageUrl : null,
+        'receiptRef'        => $receiptRef !== '' ? $receiptRef : null,
+        'receiptUploadedAt' => $receiptUploadedAt ?: null,
+        'status'            => 'pending',
+        'items'             => $computed['validatedItems'],
+        'subtotal'          => (int)$computed['subtotalToman'],
+        'discountAmount'    => (int)$computed['discountToman'],
+        'shippingCost'      => (int)$computed['shippingToman'],
+        'total'             => (int)$computed['totalAmountToman'],
+        'couponCode'        => $orderRow['coupon_code'] ?? null,
+    ];
+    // Clean PHP undefined -> null
+    if ($receiptImageUrl === '') unset($createdOrderSnapshot['receiptImageUrl']);
+    if ($receiptRef === '') unset($createdOrderSnapshot['receiptRef']);
+    if (!$receiptUploadedAt) unset($createdOrderSnapshot['receiptUploadedAt']);
+
+    echo json_encode([
+        'ok'            => true,
+        'mode'          => 'card_to_card',
+        'orderCode'     => $orderCode,
+        'paymentStatus' => $nextPaymentStatus,
+        'amountToman'   => (int)$computed['totalAmountToman'],
+        'order'         => $createdOrderSnapshot,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// ============================================================================
 // ACTION 2: Request Official Hosted Payment Session (?action=request)
 // NEVER TRUSTS FRONTEND PRICES OR TOTALS — ALWAYS RECALCULATES FROM MYSQL `products`
 // ============================================================================

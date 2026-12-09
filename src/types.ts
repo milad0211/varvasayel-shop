@@ -85,7 +85,7 @@ export interface CartItem {
 
 export type OrderStatus = 'pending' | 'processing' | 'shipped' | 'delivered';
 
-export type PaymentMethod = 'online' | 'cod';
+export type PaymentMethod = 'online' | 'card_to_card' | 'cod';
 
 export type PaymentType = 'cash';
 
@@ -122,6 +122,12 @@ export interface PaymentGatewayConfig {
   zibalMerchantId: string; // 'zibal' for sandbox or merchant key
   idpayApiKey: string;
   enableCodPayment: boolean;
+  // Card-to-Card Transfer (پرداخت کارت‌به‌کارت با ارسال فیش واریزی)
+  enableCardToCard?: boolean;
+  cardToCardNumber?: string;
+  cardToCardHolder?: string;
+  cardToCardBank?: string;
+  cardToCardSheba?: string;
 }
 
 export interface OrderItemSnapshot {
@@ -148,11 +154,18 @@ export interface Order {
   paymentStatus?:
     | 'paid'
     | 'pending_cod'
+    | 'awaiting_receipt'
+    | 'pending_receipt_review'
+    | 'receipt_rejected'
     | 'failed'
     | 'refunded';
   paymentGateway?: string;
   paymentAuthority?: string;
   paymentRefId?: string;
+  receiptImageUrl?: string | null;
+  receiptRef?: string | null;
+  receiptNote?: string | null;
+  receiptUploadedAt?: string | null;
   status: OrderStatus;
   items: OrderItemSnapshot[];
   subtotal: number;

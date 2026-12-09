@@ -503,6 +503,10 @@ function loadAllOrdersFromPdo(PDO $pdo): array {
             'shippingCost'       => (int)$o['shipping_cost'],
             'total'              => $totalAmt,
             'couponCode'         => $o['coupon_code'] !== null ? (string)$o['coupon_code'] : null,
+            'receiptImageUrl'    => !empty($o['receipt_image_url']) ? (string)$o['receipt_image_url'] : null,
+            'receiptRef'         => !empty($o['receipt_ref']) ? (string)$o['receipt_ref'] : null,
+            'receiptNote'        => !empty($o['receipt_note']) ? (string)$o['receipt_note'] : null,
+            'receiptUploadedAt'  => !empty($o['receipt_uploaded_at']) ? (string)$o['receipt_uploaded_at'] : null,
             'installmentRequest' => $installmentObj,
         ];
     }
@@ -560,7 +564,12 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
         'zarinpalMerchantId'   => (string)($gwCfg['zarinpal_merchant_id'] ?? ''),
         'zibalMerchantId'      => $defaultZibalMerchant,
         'idpayApiKey'          => (string)($gwCfg['idpay_api_key'] ?? ''),
-        'enableCodPayment'     => (bool)($gwCfg['enable_cod_payment'] ?? true),
+        'enableCodPayment'     => (bool)($gwCfg['enable_cod_payment'] ?? false),
+        'enableCardToCard'     => (bool)($gwCfg['enable_card_to_card'] ?? true),
+        'cardToCardNumber'     => (string)($gwCfg['card_to_card_number'] ?? ''),
+        'cardToCardHolder'     => (string)($gwCfg['card_to_card_holder'] ?? 'فروشگاه اینترنتی وروسایل'),
+        'cardToCardBank'       => (string)($gwCfg['card_to_card_bank'] ?? ''),
+        'cardToCardSheba'      => (string)($gwCfg['card_to_card_sheba'] ?? ''),
     ];
 
     $storedGw = pdoGetSetting($pdo, 'gatewayConfig', []);
@@ -907,7 +916,7 @@ function executeOrderTransactionPdo(
         }
 
         $postalTrackingCode = trim((string)($incomingOrder['postalTrackingCode'] ?? ''));
-        $rawPayMethod = in_array($incomingOrder['paymentMethod'] ?? '', ['online', 'cod', 'snapppay', 'installment', 'cheque_installment'], true)
+        $rawPayMethod = in_array($incomingOrder['paymentMethod'] ?? '', ['online', 'card_to_card', 'cod', 'snapppay', 'installment', 'cheque_installment'], true)
             ? (string)$incomingOrder['paymentMethod']
             : 'online';
         $isDirectChequeInstallment = ($rawPayMethod === 'cheque_installment' || $rawPayMethod === 'installment' || ($incomingOrder['paymentType'] ?? '') === 'installment');
@@ -1195,6 +1204,11 @@ function buildPublicStoreResponse(array $state): array {
         'activeProvider'       => $gw['activeProvider'] ?? 'zibal',
         'ipgMode'              => $gw['ipgMode'] ?? 'live',
         'enableCodPayment'     => $gw['enableCodPayment'] ?? false,
+        'enableCardToCard'     => array_key_exists('enableCardToCard', $gw) ? (bool)$gw['enableCardToCard'] : true,
+        'cardToCardNumber'     => (string)($gw['cardToCardNumber'] ?? ''),
+        'cardToCardHolder'     => (string)($gw['cardToCardHolder'] ?? 'فروشگاه اینترنتی وروسایل'),
+        'cardToCardBank'       => (string)($gw['cardToCardBank'] ?? ''),
+        'cardToCardSheba'      => (string)($gw['cardToCardSheba'] ?? ''),
         'zarinpalMerchantId'   => '',
         'zibalMerchantId'      => '',
         'idpayApiKey'          => '',
@@ -1473,21 +1487,40 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
         $needsReviewCount = count(array_filter($products, fn($p) => !empty($p['needsReview']) && (int)($p['stock'] ?? 0) > 0));
     }
 
-    // Load real MySQL sync_logs history (including GitHub Actions 3x daily runs!)
-    $rawLogs = loadRecentSyncLogsFromPdo($pdo, 15);
+    // Load real MySQL sync_logs history with detailed per-product change breakdown
+    $rawLogs = loadRecentSyncLogsFromPdo($pdo);
     $formattedLogs = [];
-    foreach ($rawLogs as $lg) {
-        $det = is_array($lg['details'] ?? null) ? $lg['details'] : [];
+    foreach (array_slice($rawLogs, 0, 20) as $lg) {
+        $itemsRaw = is_array($lg['details'] ?? null) ? $lg['details'] : [];
+        $parsedDetails = [];
+        foreach ($itemsRaw as $it) {
+            if (!is_array($it)) continue;
+            $parsedDetails[] = [
+                'productId'      => (string)($it['product_id'] ?? $it['id'] ?? ''),
+                'title'          => (string)($it['title'] ?? ''),
+                'status'         => (string)($it['status'] ?? 'unchanged'),
+                'oldSourcePrice' => (int)($it['old_source_price'] ?? $it['oldPrice'] ?? 0),
+                'newSourcePrice' => (int)($it['new_source_price'] ?? $it['detectedPrice'] ?? 0),
+                'oldFinalPrice'  => (int)($it['old_final_price'] ?? 0),
+                'newFinalPrice'  => (int)($it['new_final_price'] ?? $it['newFinalPrice'] ?? 0),
+                'oldInStock'     => isset($it['old_in_stock']) ? (int)$it['old_in_stock'] : null,
+                'inStock'        => isset($it['in_stock']) ? (int)$it['in_stock'] : 1,
+                'restocked'      => !empty($it['restocked']),
+                'stockChanged'   => !empty($it['stock_changed']),
+                'message'        => (string)($it['message'] ?? ''),
+            ];
+        }
         $formattedLogs[] = [
             'id'              => (int)($lg['id'] ?? 0),
             'ranAt'           => (string)($lg['ranAt'] ?? ''),
             'ranAtFa'         => formatMysqlTimestampToJalaliTehran((string)($lg['ranAt'] ?? ''), true),
-            'triggerMode'     => (string)($det['trigger_mode'] ?? 'github_actions_cron'),
+            'triggerMode'     => (string)($lg['triggerMode'] ?? 'github_actions_cron'),
             'checkedCount'    => (int)($lg['checkedCount'] ?? 0),
             'updatedCount'    => (int)($lg['updatedCount'] ?? 0),
-            'outOfStockCount' => (int)($det['out_of_stock_count'] ?? 0),
+            'outOfStockCount' => (int)($lg['outOfStockCount'] ?? 0),
             'flaggedCount'    => (int)($lg['flaggedCount'] ?? 0),
             'errorCount'      => (int)($lg['errorCount'] ?? 0),
+            'details'         => $parsedDetails,
         ];
     }
 
@@ -1902,6 +1935,168 @@ if ($method === 'POST') {
             'size'   => strlen($binaryData),
             'width'  => (int)($imgInfo[0] ?? 0),
             'height' => (int)($imgInfo[1] ?? 0),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7.01 CUSTOMER / CHECKOUT CARD-TO-CARD RECEIPT UPLOAD (?action=upload_receipt)
+    // Placed before strict JSON body parsing so multipart/form-data works seamlessly.
+    if ($action === 'upload_receipt') {
+        $orderCode = trim((string)($_POST['orderCode'] ?? $_GET['orderCode'] ?? ''));
+        $receiptRef = mb_substr(trim(strip_tags(toEnglishDigitsPhp((string)($_POST['receiptRef'] ?? '')))), 0, 120);
+        $rawPhone = normalizeIranPhonePhp((string)($_POST['customerPhone'] ?? ''));
+
+        // Identify verified customer session (if logged in) or admin session
+        $isAdminUploader = verifyAdminJwtToken($pdo, $appConfig, getRequestAdminToken($_POST), false);
+        $verifiedCustomerPhone = '';
+        $custSecret = getCustomerJwtSecret($appConfig);
+        $authHdr = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+        $bearerTok = stripos($authHdr, 'Bearer ') === 0 ? trim(substr($authHdr, 7)) : '';
+        $cTok = trim((string)($bearerTok !== '' ? $bearerTok : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? '')));
+        if ($cTok !== '' && strpos($cTok, '.') !== false) {
+            [$pB64, $sig] = explode('.', $cTok, 2);
+            if (hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
+                $decTok = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+                if (is_array($decTok) && !empty($decTok['exp']) && (int)$decTok['exp'] >= time()) {
+                    $verifiedCustomerPhone = normalizeIranPhonePhp((string)($decTok['phone'] ?? ''));
+                }
+            }
+        }
+
+        // If attaching to an existing order, enforce ownership before writing file
+        $existingOrderRow = null;
+        if ($orderCode !== '') {
+            $ordChk = $pdo->prepare("SELECT id, order_code, phone, payment_status FROM orders WHERE order_code = :c LIMIT 1");
+            $ordChk->execute([':c' => $orderCode]);
+            $existingOrderRow = $ordChk->fetch(PDO::FETCH_ASSOC);
+            if (!$existingOrderRow) {
+                http_response_code(404);
+                echo json_encode(['ok' => false, 'error' => 'سفارش مورد نظر یافت نشد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $orderPhoneNorm = normalizeIranPhonePhp((string)($existingOrderRow['phone'] ?? ''));
+            $ownsOrder = $isAdminUploader
+                || ($verifiedCustomerPhone !== '' && $orderPhoneNorm !== '' && $verifiedCustomerPhone === $orderPhoneNorm)
+                || ($rawPhone !== '' && $orderPhoneNorm !== '' && $rawPhone === $orderPhoneNorm);
+            if (!$ownsOrder) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'شما فقط مجاز به ارسال فیش برای سفارش‌های حساب خودتان هستید.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            if ((string)($existingOrderRow['payment_status'] ?? '') === 'paid') {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'پرداخت این سفارش قبلاً تایید شده است.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        }
+
+        $allowedMimes = [
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+            'image/webp' => 'webp',
+            'image/gif'  => 'gif',
+        ];
+        $maxBytes = 5 * 1024 * 1024;
+        $publicUrl = '';
+
+        if (!empty($_FILES['file']) && is_array($_FILES['file']) && (int)($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $uploadErr = (int)($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE);
+            if ($uploadErr !== UPLOAD_ERR_OK) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'خطا در آپلود فایل تصویر رسید (کد ' . $uploadErr . ').'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $tmpPath = (string)($_FILES['file']['tmp_name'] ?? '');
+            $fileSize = (int)($_FILES['file']['size'] ?? 0);
+            if ($tmpPath === '' || !is_uploaded_file($tmpPath) || $fileSize <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'فایل تصویر رسید معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            if ($fileSize > $maxBytes) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'حجم تصویر رسید نباید بیشتر از ۵ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $binaryData = @file_get_contents($tmpPath);
+            if (!is_string($binaryData) || $binaryData === '') {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'خواندن فایل تصویر رسید ناموفق بود.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $imgInfo = @getimagesizefromstring($binaryData);
+            if (!$imgInfo || empty($imgInfo['mime'])) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'فایل انتخاب‌شده یک تصویر معتبر (JPG / PNG / WebP) نیست.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $verifiedMime = strtolower((string)$imgInfo['mime']);
+            if ($verifiedMime === 'image/jpg') $verifiedMime = 'image/jpeg';
+            if (!isset($allowedMimes[$verifiedMime])) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'فقط فرمت‌های تصویری JPG، PNG، WebP و GIF مجاز هستند.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $uploadsBase = dirname(__DIR__) . '/uploads/receipts';
+            if (!is_dir($uploadsBase) && !@mkdir($uploadsBase, 0755, true)) {
+                http_response_code(500);
+                echo json_encode(['ok' => false, 'error' => 'امکان ایجاد پوشه ذخیره رسید روی سرور وجود ندارد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $htaccessPath = $uploadsBase . '/.htaccess';
+            if (!file_exists($htaccessPath)) {
+                @file_put_contents(
+                    $htaccessPath,
+                    "Options -Indexes -ExecCGI\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi)$\">\n  Require all denied\n</FilesMatch>\n"
+                );
+            }
+            $ext = $allowedMimes[$verifiedMime];
+            $fileName = 'rcp_' . time() . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
+            if (@file_put_contents($uploadsBase . '/' . $fileName, $binaryData) === false) {
+                http_response_code(500);
+                echo json_encode(['ok' => false, 'error' => 'ذخیره تصویر رسید روی هاست ناموفق بود.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $publicUrl = '/uploads/receipts/' . $fileName;
+        }
+
+        if ($publicUrl === '' && $receiptRef === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً تصویر فیش واریزی یا شماره پیگیری تراکنش را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $uploadedAtFa = formatMysqlTimestampToJalaliTehran(null, true);
+        if ($existingOrderRow) {
+            $upd = $pdo->prepare("
+                UPDATE orders
+                SET payment_method_raw = 'card_to_card',
+                    payment_gateway = 'card_to_card',
+                    payment_status = 'pending_receipt_review',
+                    receipt_image_url = CASE WHEN :rimg != '' THEN :rimg2 ELSE receipt_image_url END,
+                    receipt_ref = CASE WHEN :rref != '' THEN :rref2 ELSE receipt_ref END,
+                    receipt_note = NULL,
+                    receipt_uploaded_at = :rupat
+                WHERE id = :id
+            ");
+            $upd->execute([
+                ':rimg'  => $publicUrl,
+                ':rimg2' => $publicUrl,
+                ':rref'  => $receiptRef,
+                ':rref2' => $receiptRef,
+                ':rupat' => $uploadedAtFa,
+                ':id'    => (int)$existingOrderRow['id'],
+            ]);
+        }
+
+        echo json_encode([
+            'ok'                => true,
+            'url'               => $publicUrl,
+            'orderCode'         => $orderCode,
+            'receiptRef'        => $receiptRef,
+            'paymentStatus'     => 'pending_receipt_review',
+            'receiptUploadedAt' => $uploadedAtFa,
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -3605,6 +3800,166 @@ if ($method === 'POST') {
         pdoSetSetting($pdo, $dbDriver, 'categories', $cleanCats);
         echo json_encode(['ok' => true, 'categories' => $cleanCats, 'count' => count($cleanCats)], JSON_UNESCAPED_UNICODE);
         exit;
+    }
+
+    // 7H-1F. DEDICATED ATOMIC ADMIN GATEWAY & CARD-TO-CARD CONFIG SAVE (?action=admin_save_gateway_config)
+    if ($action === 'admin_save_gateway_config') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $incomingGw = isset($body['gatewayConfig']) && is_array($body['gatewayConfig']) ? $body['gatewayConfig'] : $body;
+        $existingGw = pdoGetSetting($pdo, 'gatewayConfig', []);
+        if (!is_array($existingGw)) $existingGw = [];
+
+        $cleanCardNum = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($incomingGw['cardToCardNumber'] ?? $existingGw['cardToCardNumber'] ?? '')));
+        $cleanSheba = strtoupper(preg_replace('/\s+/', '', toEnglishDigitsPhp((string)($incomingGw['cardToCardSheba'] ?? $existingGw['cardToCardSheba'] ?? ''))));
+
+        $mergedGw = array_merge($existingGw, [
+            'activeProvider'     => in_array($incomingGw['activeProvider'] ?? '', ['zibal', 'zarinpal', 'idpay'], true)
+                ? (string)$incomingGw['activeProvider']
+                : (string)($existingGw['activeProvider'] ?? 'zibal'),
+            'ipgMode'            => (($incomingGw['ipgMode'] ?? $existingGw['ipgMode'] ?? 'live') === 'sandbox') ? 'sandbox' : 'live',
+            'zarinpalMerchantId' => trim((string)($incomingGw['zarinpalMerchantId'] ?? $existingGw['zarinpalMerchantId'] ?? '')),
+            'zibalMerchantId'    => trim((string)($incomingGw['zibalMerchantId'] ?? $existingGw['zibalMerchantId'] ?? '')),
+            'idpayApiKey'        => trim((string)($incomingGw['idpayApiKey'] ?? $existingGw['idpayApiKey'] ?? '')),
+            'enableCodPayment'   => array_key_exists('enableCodPayment', $incomingGw) ? (bool)$incomingGw['enableCodPayment'] : (bool)($existingGw['enableCodPayment'] ?? false),
+            'enableCardToCard'   => array_key_exists('enableCardToCard', $incomingGw) ? (bool)$incomingGw['enableCardToCard'] : (bool)($existingGw['enableCardToCard'] ?? true),
+            'cardToCardNumber'   => substr($cleanCardNum, 0, 16),
+            'cardToCardHolder'   => mb_substr(trim((string)($incomingGw['cardToCardHolder'] ?? $existingGw['cardToCardHolder'] ?? 'فروشگاه اینترنتی وروسایل')), 0, 100),
+            'cardToCardBank'     => mb_substr(trim((string)($incomingGw['cardToCardBank'] ?? $existingGw['cardToCardBank'] ?? '')), 0, 60),
+            'cardToCardSheba'    => substr($cleanSheba, 0, 26),
+        ]);
+        pdoSetSetting($pdo, $dbDriver, 'gatewayConfig', $mergedGw);
+        echo json_encode(['ok' => true, 'gatewayConfig' => $mergedGw], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-1G. ADMIN REVIEW CARD-TO-CARD RECEIPT (APPROVE / REJECT) (?action=review_card_receipt)
+    if ($action === 'review_card_receipt') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $orderCode = trim((string)($body['orderCode'] ?? ''));
+        $decision = strtolower(trim((string)($body['decision'] ?? '')));
+        $note = mb_substr(trim(strip_tags((string)($body['note'] ?? ''))), 0, 300);
+
+        if ($orderCode === '' || !in_array($decision, ['approve', 'reject'], true)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'کد سفارش یا نوع عملیات (approve/reject) نامعتبر است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $forUpdate = ($dbDriver === 'mysql') ? ' FOR UPDATE' : '';
+            $ordStmt = $pdo->prepare("SELECT * FROM orders WHERE order_code = :c LIMIT 1" . $forUpdate);
+            $ordStmt->execute([':c' => $orderCode]);
+            $ordRow = $ordStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$ordRow) {
+                $pdo->rollBack();
+                http_response_code(404);
+                echo json_encode(['ok' => false, 'error' => 'سفارش یافت نشد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $orderDbId = (int)$ordRow['id'];
+            $prevPayStatus = (string)($ordRow['payment_status'] ?? '');
+            $smsSent = false;
+
+            if ($decision === 'approve') {
+                // Atomic idempotent stock deduction ONLY if not already marked paid
+                if ($prevPayStatus !== 'paid') {
+                    $itStmt = $pdo->prepare("SELECT product_id, quantity FROM order_items WHERE order_id = :oid");
+                    $itStmt->execute([':oid' => $orderDbId]);
+                    $ordItems = $itStmt->fetchAll(PDO::FETCH_ASSOC);
+                    $deductStmt = $pdo->prepare("
+                        UPDATE products
+                        SET stock_qty = CASE WHEN stock_qty >= :q THEN stock_qty - :q ELSE 0 END,
+                            in_stock = CASE WHEN (stock_qty - :q2) > 0 THEN 1 ELSE 0 END
+                        WHERE id = :pid
+                    ");
+                    foreach ($ordItems as $oit) {
+                        $q = max(1, (int)($oit['quantity'] ?? 1));
+                        $deductStmt->execute([':q' => $q, ':q2' => $q, ':pid' => (string)$oit['product_id']]);
+                    }
+                    $pdo->prepare("DELETE FROM stock_reservations WHERE reservation_id = :rc")->execute([':rc' => $orderCode]);
+                }
+
+                $nextOrderStatus = in_array((string)($ordRow['status'] ?? ''), ['shipped', 'delivered'], true)
+                    ? (string)$ordRow['status']
+                    : 'processing';
+                $upd = $pdo->prepare("
+                    UPDATE orders
+                    SET payment_status = 'paid',
+                        status = :st,
+                        receipt_note = :note
+                    WHERE id = :id
+                ");
+                $upd->execute([
+                    ':st'   => $nextOrderStatus,
+                    ':note' => $note !== '' ? $note : 'رسید واریز کارت‌به‌کارت توسط مدیریت تایید شد ✓',
+                    ':id'   => $orderDbId,
+                ]);
+                $pdo->commit();
+
+                // Send order confirmation SMS if customer phone is present
+                $custPhone = normalizeIranPhonePhp((string)($ordRow['phone'] ?? ''));
+                if ($custPhone !== '' && file_exists(__DIR__ . '/sms_service.php')) {
+                    try {
+                        require_once __DIR__ . '/sms_service.php';
+                        $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
+                        $smsRes = $smsSvc->sendOrderConfirmation($custPhone, $orderCode, (int)($ordRow['total_amount'] ?? 0));
+                        $smsSent = !empty($smsRes['ok']);
+                    } catch (Throwable $eSms) {
+                        // Ignore non-critical SMS failures
+                    }
+                }
+
+                echo json_encode([
+                    'ok'            => true,
+                    'orderCode'     => $orderCode,
+                    'paymentStatus' => 'paid',
+                    'status'        => $nextOrderStatus,
+                    'receiptNote'   => $note !== '' ? $note : 'رسید واریز کارت‌به‌کارت توسط مدیریت تایید شد ✓',
+                    'smsSent'       => $smsSent,
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            } else {
+                $rejectReason = $note !== '' ? $note : 'فیش واریزی تایید نشد؛ لطفاً تصویر واضح فیش یا اطلاعات صحیح واریز را مجدداً ارسال فرمایید.';
+                $upd = $pdo->prepare("
+                    UPDATE orders
+                    SET payment_status = 'receipt_rejected',
+                        receipt_note = :note
+                    WHERE id = :id
+                ");
+                $upd->execute([
+                    ':note' => $rejectReason,
+                    ':id'   => $orderDbId,
+                ]);
+                $pdo->commit();
+
+                echo json_encode([
+                    'ok'            => true,
+                    'orderCode'     => $orderCode,
+                    'paymentStatus' => 'receipt_rejected',
+                    'status'        => (string)($ordRow['status'] ?? 'pending'),
+                    'receiptNote'   => $rejectReason,
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        } catch (Throwable $eRev) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'خطا در بررسی فیش کارت‌به‌کارت: ' . $eRev->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
     }
 
     // 7H-2. UPDATE CHEQUE INSTALLMENT REQUEST STATUS (?action=update_installment_request)

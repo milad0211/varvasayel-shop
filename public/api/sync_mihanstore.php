@@ -586,6 +586,7 @@ function applyProductSyncWithFinancialGuardrails(
 
     // GUARDRAIL 2: Out-of-Stock Handling — set in_stock = 0 and stock_qty = 0, clear stale review flags, NEVER delete the row
     if (!$detectedInStock) {
+        $wasInStock = ($oldInStock === 1 || $oldStockQty > 0);
         $stmt = $pdo->prepare("
             UPDATE products
             SET in_stock = 0,
@@ -598,15 +599,19 @@ function applyProductSyncWithFinancialGuardrails(
         $stmt->execute([':id' => $productId]);
 
         return [
-            'status' => 'out_of_stock',
-            'product_id' => $productId,
-            'title' => $title,
-            'message' => 'کالا در سایت مرجع ناموجود شد؛ موجودی صفر شد و لینک سئو حفظ گردید.',
+            'status'           => $wasInStock ? 'out_of_stock' : 'unchanged_oos',
+            'product_id'       => $productId,
+            'title'            => $title,
+            'message'          => $wasInStock
+                ? 'کالا در سایت مرجع ناموجود شد؛ موجودی صفر شد و لینک سئو حفظ گردید.'
+                : 'کالا همچنان در سایت مرجع ناموجود است.',
             'old_source_price' => $oldSourcePrice,
             'new_source_price' => $oldSourcePrice,
-            'old_final_price' => $oldFinalPrice,
-            'new_final_price' => $oldFinalPrice,
-            'in_stock' => 0,
+            'old_final_price'  => $oldFinalPrice,
+            'new_final_price'  => $oldFinalPrice,
+            'old_in_stock'     => $wasInStock ? 1 : 0,
+            'in_stock'         => 0,
+            'stock_changed'    => $wasInStock,
         ];
     }
 
@@ -678,7 +683,9 @@ function applyProductSyncWithFinancialGuardrails(
     );
     $newStockQty = $oldStockQty > 0 ? $oldStockQty : 12;
 
-    $priceChanged = ($detectedPriceToman !== $oldSourcePrice) || ($newFinalPrice !== $oldFinalPrice) || ($oldInStock === 0);
+    $wasOutOfStock = ($oldInStock === 0 || $oldStockQty <= 0);
+    $priceChanged = ($detectedPriceToman !== $oldSourcePrice) || ($newFinalPrice !== $oldFinalPrice);
+    $didChange = $priceChanged || $wasOutOfStock;
 
     $stmt = $pdo->prepare("
         UPDATE products
@@ -698,18 +705,29 @@ function applyProductSyncWithFinancialGuardrails(
         ':id' => $productId,
     ]);
 
+    $msgParts = [];
+    if ($wasOutOfStock) {
+        $msgParts[] = 'کالا مجدداً در مرجع موجود شد';
+    }
+    if ($priceChanged) {
+        $msgParts[] = "قیمت خرید از {$oldSourcePrice} به {$detectedPriceToman} و قیمت فروش با سود {$marginPercent}٪ به {$newFinalPrice} تومان بروزرسانی شد";
+    }
+
     return [
-        'status' => $priceChanged ? 'updated' : 'unchanged',
-        'product_id' => $productId,
-        'title' => $title,
-        'message' => $priceChanged
-            ? "قیمت خرید از {$oldSourcePrice} به {$detectedPriceToman} و قیمت فروش با سود {$marginPercent}٪ به {$newFinalPrice} تومان بروزرسانی شد."
+        'status'           => $didChange ? 'updated' : 'unchanged',
+        'product_id'       => $productId,
+        'title'            => $title,
+        'message'          => !empty($msgParts)
+            ? implode(' · ', $msgParts) . '.'
             : 'قیمت و موجودی کالا با مرجع یکسان است.',
         'old_source_price' => $oldSourcePrice,
         'new_source_price' => $detectedPriceToman,
-        'old_final_price' => $oldFinalPrice,
-        'new_final_price' => $newFinalPrice,
-        'in_stock' => 1,
+        'old_final_price'  => $oldFinalPrice,
+        'new_final_price'  => $newFinalPrice,
+        'old_in_stock'     => $wasOutOfStock ? 0 : 1,
+        'in_stock'         => 1,
+        'restocked'        => $wasOutOfStock,
+        'stock_changed'    => $wasOutOfStock,
     ];
 }
 
@@ -727,10 +745,46 @@ function recordSyncLogAndSendTelegramAlert(
     array $details,
     string $triggerMode = 'cron'
 ): int {
+    // Prioritize all changed/alerted items first so no change is ever truncated, keeping up to 150 compact entries
+    $priorityOrder = [
+        'out_of_stock'    => 1,
+        'updated'         => 2,
+        'force_updated'   => 2,
+        'flagged_anomaly' => 3,
+        'title_mismatch'  => 3,
+        'parse_error'     => 4,
+        'unchanged_oos'   => 5,
+        'unchanged'       => 6,
+    ];
+    usort($details, static function ($a, $b) use ($priorityOrder): int {
+        $sa = is_array($a) ? (string)($a['status'] ?? 'unchanged') : 'unchanged';
+        $sb = is_array($b) ? (string)($b['status'] ?? 'unchanged') : 'unchanged';
+        return ($priorityOrder[$sa] ?? 9) <=> ($priorityOrder[$sb] ?? 9);
+    });
+
+    $compactItems = [];
+    foreach (array_slice($details, 0, 150) as $it) {
+        if (!is_array($it)) continue;
+        $compactItems[] = [
+            'product_id'       => (string)($it['product_id'] ?? $it['id'] ?? ''),
+            'title'            => mb_substr((string)($it['title'] ?? ''), 0, 120),
+            'status'           => (string)($it['status'] ?? 'unchanged'),
+            'old_source_price' => (int)($it['old_source_price'] ?? 0),
+            'new_source_price' => (int)($it['new_source_price'] ?? 0),
+            'old_final_price'  => (int)($it['old_final_price'] ?? 0),
+            'new_final_price'  => (int)($it['new_final_price'] ?? 0),
+            'old_in_stock'     => isset($it['old_in_stock']) ? (int)$it['old_in_stock'] : null,
+            'in_stock'         => isset($it['in_stock']) ? (int)$it['in_stock'] : 1,
+            'restocked'        => !empty($it['restocked']),
+            'stock_changed'    => !empty($it['stock_changed']),
+            'message'          => mb_substr((string)($it['message'] ?? ''), 0, 220),
+        ];
+    }
+
     $detailsPayload = json_encode([
-        'trigger_mode' => $triggerMode,
+        'trigger_mode'       => $triggerMode,
         'out_of_stock_count' => $outOfStockCount,
-        'items' => array_slice($details, 0, 60),
+        'items'              => $compactItems,
     ], JSON_UNESCAPED_UNICODE);
 
     $stmt = $pdo->prepare("

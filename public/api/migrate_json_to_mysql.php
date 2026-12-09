@@ -416,6 +416,35 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                 $rStmt = $pdo->prepare($rSql);
                 $rStmt->execute([':v' => json_encode(['cleanedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
+            $chkCardCols = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'card_to_card_cols_v1' LIMIT 1");
+            $chkCardCols->execute();
+            if ($chkCardCols->fetchColumn() === false) {
+                $cardCols = [
+                    'receipt_image_url'   => $driver === 'mysql' ? "VARCHAR(500) NULL" : "TEXT NULL",
+                    'receipt_ref'         => $driver === 'mysql' ? "VARCHAR(120) NULL" : "TEXT NULL",
+                    'receipt_note'        => $driver === 'mysql' ? "TEXT NULL" : "TEXT NULL",
+                    'receipt_uploaded_at' => $driver === 'mysql' ? "VARCHAR(64) NULL" : "TEXT NULL",
+                ];
+                foreach ($cardCols as $colName => $colDef) {
+                    try {
+                        if ($driver === 'mysql') {
+                            $cCheck = $pdo->query("SHOW COLUMNS FROM `orders` LIKE '{$colName}'");
+                            if (!$cCheck || !$cCheck->fetch()) {
+                                $pdo->exec("ALTER TABLE `orders` ADD COLUMN `{$colName}` {$colDef}");
+                            }
+                        } else {
+                            $pdo->exec("ALTER TABLE orders ADD COLUMN {$colName} {$colDef}");
+                        }
+                    } catch (Throwable $eCardCol) {
+                        // Ignore if column already exists
+                    }
+                }
+                $cSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('card_to_card_cols_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('card_to_card_cols_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $cStmt = $pdo->prepare($cSql);
+                $cStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
             return;
         }
 

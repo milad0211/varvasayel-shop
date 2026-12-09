@@ -1,8 +1,11 @@
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
+  ImagePlus,
   Lock,
   MapPin,
   Minus,
@@ -17,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_GATEWAY_CONFIG } from '../data/initialStoreData';
 import {
   CartItem,
@@ -107,9 +110,13 @@ export function CartDrawer({
   const [shippingMethod, setShippingMethod] =
     useState<ShippingMethodId>('pishtaz');
 
-  // Step 3: Payment Method (Online Shaparak Only)
+  // Step 3: Payment Method (Online Shaparak + Card-to-Card)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('online');
   const [isProcessingGateway, setIsProcessingGateway] = useState(false);
+  const [receiptImageUrl, setReceiptImageUrl] = useState('');
+  const [receiptRef, setReceiptRef] = useState('');
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
+  const [copiedCardFlag, setCopiedCardFlag] = useState(false);
 
   const [formError, setFormError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
@@ -533,11 +540,110 @@ export function CartDrawer({
     return newProfile;
   };
 
+  const formatCardNumberDisplay = (raw?: string) => {
+    const digits = (raw || '').replace(/\D/g, '').slice(0, 16);
+    if (!digits) return '';
+    return toPersianDigits(digits.replace(/(\d{4})(?=\d)/g, '$1 - '));
+  };
+
+  const handleUploadCheckoutReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(file.type.toLowerCase())) {
+      setFormError('فقط تصاویر JPG، PNG، WebP یا GIF مجاز هستند.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError('حجم تصویر فیش واریزی نباید بیشتر از ۵ مگابایت باشد.');
+      return;
+    }
+    setFormError('');
+    setIsUploadingReceipt(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (receiptRef.trim()) fd.append('receiptRef', receiptRef.trim());
+      const res = await fetch('/api/store.php?action=upload_receipt', {
+        method: 'POST',
+        credentials: 'include',
+        body: fd,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.url) {
+        setReceiptImageUrl(String(data.url));
+      } else {
+        setFormError(data?.error || 'خطا در آپلود تصویر فیش واریزی. لطفاً مجدد تلاش کنید.');
+      }
+    } catch {
+      setFormError('خطا در ارتباط با سرور برای آپلود فیش واریزی.');
+    } finally {
+      setIsUploadingReceipt(false);
+    }
+  };
+
   const handleProceedToPaymentGateway = async () => {
     setFormError('');
 
+    // Branch A: Card-to-Card Transfer Order Creation (?action=create_card_order)
+    if (paymentMethod === 'card_to_card') {
+      setIsProcessingGateway(true);
+      try {
+        const normalizedPhone = normalizeIranPhone(customerPhone);
+        const cleanName = sanitizeUserText(customerName, 80).trim();
+        const cleanCity = sanitizeUserText(city, 50).trim() || 'تهران';
+        const cleanAddress = sanitizeUserText(address, 300).trim();
+        const cleanPostal = normalizeIranPhone(postalCode) || '—';
+        const draftTrackingCode = `VRV-${Math.floor(10500 + Math.random() * 89000)}`;
 
-    // Request Payment Authority / Token from Backend (/api/payment.php?action=request)
+        const res = await fetch('/api/payment.php?action=create_card_order', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mobile: normalizedPhone,
+            customerName: cleanName,
+            city: cleanCity,
+            address: cleanAddress,
+            postalCode: cleanPostal,
+            orderId: draftTrackingCode,
+            items: resolvedItems.map((i) => ({
+              productId: i.product.id,
+              quantity: i.quantity,
+              variantName: i.variantName,
+            })),
+            couponCode: appliedCoupon?.code || '',
+            shippingMethod,
+            receiptImageUrl: receiptImageUrl || '',
+            receiptRef: receiptRef.trim(),
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.ok && data.order) {
+          const linkedCustomer = ensureCustomerAccountAndAddress();
+          const createdOrder: Order = {
+            ...data.order,
+            trackingCode: String(data.orderCode || draftTrackingCode),
+            paymentMethod: 'card_to_card',
+            paymentStatus: data.paymentStatus || (receiptImageUrl || receiptRef.trim() ? 'pending_receipt_review' : 'awaiting_receipt'),
+          };
+          setConfirmedOrder(createdOrder);
+          onPlaceOrder(createdOrder, linkedCustomer);
+          setReceiptImageUrl('');
+          setReceiptRef('');
+          setStep('success');
+          return;
+        }
+        setFormError(data?.error || 'خطا در ثبت سفارش کارت‌به‌کارت. لطفاً مجدداً تلاش کنید.');
+      } catch {
+        setFormError('خطا در ارتباط با سرور جهت ثبت سفارش کارت‌به‌کارت.');
+      } finally {
+        setIsProcessingGateway(false);
+      }
+      return;
+    }
+
+    // Branch B: Request Payment Authority / Token from Backend (/api/payment.php?action=request)
     // Server validates item prices/stock and creates an atomic 15-minute stock reservation
     setIsProcessingGateway(true);
     try {
@@ -761,10 +867,16 @@ export function CartDrawer({
                       <CheckCircle2 className="w-8 h-8" />
                     </div>
                     <h3 className="text-base sm:text-lg font-black text-[#141229]">
-                      سفارش و تراکنش شما با موفقیت ثبت شد
+                      {confirmedOrder.paymentMethod === 'card_to_card'
+                        ? 'سفارش کارت‌به‌کارت شما با موفقیت ثبت شد'
+                        : 'سفارش و تراکنش شما با موفقیت ثبت شد'}
                     </h3>
                     <p className="text-xs leading-relaxed text-slate-500">
-                      اطلاعات کامل سفارش در دیتابیس رابطه‌ای فروشگاه ثبت گردید و موجودی انبار بروزرسانی شد. پیگیری لحظه‌ای مرسوله به دلایل امنیتی صرفاً در پنل کاربری شخصی شما فعال است.
+                      {confirmedOrder.paymentMethod === 'card_to_card'
+                        ? confirmedOrder.receiptImageUrl || confirmedOrder.receiptRef
+                          ? 'فیش واریزی شما برای بررسی و تایید به پنل مدیریت ارسال شد. بلافاصله پس از تایید، سفارش وارد مرحله بسته‌بندی و ارسال می‌شود.'
+                          : 'سفارش شما با روش کارت‌به‌کارت ثبت شد. می‌توانید همین حالا در پنل کاربری (بخش سفارش‌های من) تصویر فیش واریزی خود را ارسال کنید تا خریدتان تایید و ارسال شود.'
+                        : 'اطلاعات کامل سفارش در دیتابیس رابطه‌ای فروشگاه ثبت گردید و موجودی انبار بروزرسانی شد. پیگیری لحظه‌ای مرسوله به دلایل امنیتی صرفاً در پنل کاربری شخصی شما فعال است.'}
                     </p>
                   </div>
 
@@ -1281,6 +1393,181 @@ export function CartDrawer({
                       </div>
                     </label>
 
+                    {/* 2. Card-to-Card Bank Transfer Option */}
+                    {gatewayConfig.enableCardToCard !== false && (
+                      <div
+                        className={`rounded-2xl border-2 p-3.5 transition-all shadow-2xs space-y-3 ${
+                          paymentMethod === 'card_to_card'
+                            ? 'border-[#0D9488] bg-[#F0FDFA]/80'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <label className="flex items-start gap-3 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="paymentMethod"
+                            checked={paymentMethod === 'card_to_card'}
+                            onChange={() => {
+                              setPaymentMethod('card_to_card');
+                              setFormError('');
+                            }}
+                            className="mt-1 text-[#0D9488]"
+                          />
+                          <div className="flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs sm:text-sm font-black text-[#141229]">
+                                پرداخت کارت‌به‌کارت (ارسال تصویر فیش)
+                              </span>
+                              <span className="rounded-full bg-teal-100 text-teal-800 border border-teal-200 px-2 py-0.5 text-[10px] font-black">
+                                تایید سریع مدیریت
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 leading-relaxed">
+                              مبلغ سفارش را به کارت فروشگاه واریز کنید و تصویر رسید را همین‌جا یا در پنل کاربری برای تایید و ارسال فوری آپلود نمایید.
+                            </p>
+                          </div>
+                        </label>
+
+                        {paymentMethod === 'card_to_card' && (
+                          <div className="rounded-xl bg-white border border-teal-200/80 p-3.5 space-y-3 text-xs">
+                            {/* Bank Card Details */}
+                            <div className="rounded-xl bg-[#FAF9F6] border border-slate-200 p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-slate-500">
+                                  شماره کارت جهت واریز:
+                                </span>
+                                {gatewayConfig.cardToCardBank && (
+                                  <span className="rounded-md bg-teal-50 text-teal-800 px-2 py-0.5 text-[10.5px] font-extrabold">
+                                    {gatewayConfig.cardToCardBank}
+                                  </span>
+                                )}
+                              </div>
+                              {gatewayConfig.cardToCardNumber ? (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    dir="ltr"
+                                    className="font-mono-num text-sm sm:text-base font-black text-[#141229] tracking-wider"
+                                  >
+                                    {formatCardNumberDisplay(gatewayConfig.cardToCardNumber)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(
+                                        (gatewayConfig.cardToCardNumber || '').replace(/\D/g, '')
+                                      );
+                                      setCopiedCardFlag(true);
+                                      window.setTimeout(() => setCopiedCardFlag(false), 2000);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white px-2.5 py-1.5 text-[11px] font-extrabold transition-colors shrink-0"
+                                  >
+                                    {copiedCardFlag ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>کپی شد</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>کپی کارت</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              ) : (
+                                <p className="text-[11px] font-bold text-amber-700">
+                                  شماره کارت فروشگاه از طریق پشتیبانی ({config.supportPhone || '۰۹۲۰-۶۰۰-۵۳۷۳'}) یا پنل کاربری قابل دریافت است.
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
+                                <span>
+                                  به‌نام:{' '}
+                                  <strong className="text-[#141229]">
+                                    {gatewayConfig.cardToCardHolder || 'فروشگاه اینترنتی وروسایل'}
+                                  </strong>
+                                </span>
+                                <span className="font-black text-[#0D9488] tabular-nums">
+                                  مبلغ واریزی: {formatToman(total)} تومان
+                                </span>
+                              </div>
+                              {gatewayConfig.cardToCardSheba && (
+                                <p dir="ltr" className="text-[10.5px] font-mono text-slate-500 text-left">
+                                  شبا: {gatewayConfig.cardToCardSheba}
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Receipt Upload & Ref Input */}
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-black text-[#141229]">
+                                  آپلود تصویر رسید پرداخت (اختیاری در این مرحله — قابل ارسال از پنل کاربری):
+                                </span>
+                                <label
+                                  className={`cursor-pointer inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
+                                    isUploadingReceipt
+                                      ? 'bg-slate-200 text-slate-500 pointer-events-none'
+                                      : 'bg-[#6D28D9] hover:bg-[#5B21B6] text-white'
+                                  }`}
+                                >
+                                  <ImagePlus className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isUploadingReceipt
+                                      ? 'در حال آپلود رسید...'
+                                      : receiptImageUrl
+                                      ? 'تغییر تصویر رسید'
+                                      : 'انتخاب تصویر فیش واریزی'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    onChange={handleUploadCheckoutReceipt}
+                                    disabled={isUploadingReceipt}
+                                    className="hidden"
+                                  />
+                                </label>
+                              </div>
+
+                              {receiptImageUrl && (
+                                <div className="flex items-center gap-3 rounded-xl bg-emerald-50 border border-emerald-200 p-2">
+                                  <img
+                                    src={receiptImageUrl}
+                                    alt="پیش‌نمایش فیش واریزی"
+                                    className="w-12 h-12 rounded-lg object-cover border border-emerald-300 shrink-0"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-[11px] font-black text-emerald-800">
+                                      تصویر رسید با موفقیت بارگذاری شد ✓
+                                    </p>
+                                    <p className="text-[10px] text-emerald-700 truncate">
+                                      پس از ثبت سفارش برای تایید مدیر ارسال می‌گردد.
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setReceiptImageUrl('')}
+                                    className="text-rose-500 hover:text-rose-700 p-1"
+                                    title="حذف تصویر"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={receiptRef}
+                                onChange={(e) => setReceiptRef(e.target.value)}
+                                placeholder="شماره پیگیری تراکنش یا ۴ رقم آخر کارت واریزکننده (اختیاری)"
+                                className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-[11px] font-mono text-left"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                   </div>
 
                   {formError && (
@@ -1368,16 +1655,35 @@ export function CartDrawer({
                 {step === 'payment' && (
                   <button
                     type="button"
-                    disabled={isProcessingGateway}
+                    disabled={isProcessingGateway || isUploadingReceipt}
                     onClick={handleProceedToPaymentGateway}
-                    className="ds-btn-primary w-full inline-flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-black"
+                    className={`w-full inline-flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-black rounded-2xl transition-colors ${
+                      paymentMethod === 'card_to_card'
+                        ? 'bg-[#0D9488] hover:bg-[#0F766E] text-white shadow-md'
+                        : 'ds-btn-primary'
+                    }`}
                   >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>
-                      {isProcessingGateway
-                        ? 'در حال رزرو انبار و اتصال به شاپرک...'
-                        : 'پرداخت امن آنلاین با شاپرک (زیبال)'}
-                    </span>
+                    {paymentMethod === 'card_to_card' ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {isProcessingGateway
+                            ? 'در حال ثبت سفارش کارت‌به‌کارت...'
+                            : receiptImageUrl || receiptRef.trim()
+                            ? 'ثبت نهایی سفارش و ارسال رسید برای تایید'
+                            : 'ثبت سفارش کارت‌به‌کارت (ارسال رسید در پنل کاربری)'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>
+                          {isProcessingGateway
+                            ? 'در حال رزرو انبار و اتصال به شاپرک...'
+                            : 'پرداخت امن آنلاین با شاپرک (زیبال)'}
+                        </span>
+                      </>
+                    )}
                   </button>
                 )}
               </div>

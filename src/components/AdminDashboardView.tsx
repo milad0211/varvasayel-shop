@@ -44,7 +44,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, Fragment, useEffect, useMemo, useState } from 'react';
 import {
   CATEGORIES_META,
   INITIAL_GATEWAY_CONFIG,
@@ -248,6 +248,20 @@ export function AdminDashboardView({
       outOfStockCount: number;
       flaggedCount: number;
       errorCount: number;
+      details?: Array<{
+        productId: string;
+        title: string;
+        status: string;
+        oldSourcePrice: number;
+        newSourcePrice: number;
+        oldFinalPrice: number;
+        newFinalPrice: number;
+        oldInStock: number | null;
+        inStock: number;
+        restocked?: boolean;
+        stockChanged?: boolean;
+        message: string;
+      }>;
     }>;
     sampleSyncedItems?: Array<{
       id: string;
@@ -371,13 +385,18 @@ export function AdminDashboardView({
 
   // Orders Filter & Invoice Modal State
   const [orderStatusFilter, setOrderStatusFilter] = useState<
-    'all' | Order['status']
+    'all' | 'pending_receipt' | Order['status']
   >('all');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
   const [showRegisteredCustomers, setShowRegisteredCustomers] = useState(false);
   const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
   const [postalTrackingDrafts, setPostalTrackingDrafts] = useState<Record<string, string>>({});
+  const [reviewingReceiptOrderCode, setReviewingReceiptOrderCode] = useState<string | null>(null);
+  const [receiptRejectNoteDrafts, setReceiptRejectNoteDrafts] = useState<Record<string, string>>({});
+  const [lightboxReceiptUrl, setLightboxReceiptUrl] = useState<string | null>(null);
+  const [expandedSyncLogId, setExpandedSyncLogId] = useState<number | null>(null);
+  const [syncLogDetailMode, setSyncLogDetailMode] = useState<'changes' | 'all'>('changes');
 
   const registeredCustomersList = useMemo(
     () => loadRegisteredAccounts(),
@@ -525,16 +544,38 @@ export function AdminDashboardView({
     });
   }, [products, productQuery, productCatFilter, productStockFilter, onlyNeedsReviewFilter]);
 
+  const pendingCardReceiptsCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.paymentMethod === 'card_to_card' &&
+          (o.paymentStatus === 'pending_receipt_review' ||
+            o.paymentStatus === 'awaiting_receipt')
+      ).length,
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const q = orderSearchQuery.trim().toLowerCase();
     return orders.filter((o) => {
-      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) {
+      if (orderStatusFilter === 'pending_receipt') {
+        if (
+          !(
+            o.paymentMethod === 'card_to_card' &&
+            (o.paymentStatus === 'pending_receipt_review' ||
+              o.paymentStatus === 'awaiting_receipt')
+          )
+        ) {
+          return false;
+        }
+      } else if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) {
         return false;
       }
       if (!q) return true;
       const matchesHeader =
         o.trackingCode.toLowerCase().includes(q) ||
         (o.postalTrackingCode ?? '').toLowerCase().includes(q) ||
+        (o.receiptRef ?? '').toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
         o.customerPhone.toLowerCase().includes(q) ||
         o.city.toLowerCase().includes(q) ||
@@ -543,6 +584,60 @@ export function AdminDashboardView({
       return matchesHeader;
     });
   }, [orders, orderStatusFilter, orderSearchQuery]);
+
+  const handleReviewCardReceipt = async (
+    ord: Order,
+    decision: 'approve' | 'reject'
+  ) => {
+    setReviewingReceiptOrderCode(ord.trackingCode);
+    const note = (receiptRejectNoteDrafts[ord.trackingCode] ?? '').trim();
+    try {
+      const res = await fetch('/api/store.php?action=review_card_receipt', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          orderCode: ord.trackingCode,
+          decision,
+          note,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        onUpdateOrders(
+          orders.map((o) =>
+            o.trackingCode === ord.trackingCode
+              ? {
+                  ...o,
+                  paymentStatus: data.paymentStatus,
+                  status: data.status || o.status,
+                  receiptNote: data.receiptNote || note || o.receiptNote,
+                }
+              : o
+          )
+        );
+        showToast(
+          decision === 'approve'
+            ? `فیش کارت‌به‌کارت سفارش ${ord.trackingCode} تایید و پرداخت ثبت شد ✓${
+                data.smsSent ? ' (پیامک تایید برای مشتری ارسال شد)' : ''
+              }`
+            : `فیش سفارش ${ord.trackingCode} رد شد و پیام اصلاح به پنل مشتری ارسال گردید.`
+        );
+        if (onRefreshOrdersNow) {
+          await onRefreshOrdersNow();
+        }
+      } else {
+        showToast(data?.error || 'خطا در بررسی فیش کارت‌به‌کارت.');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور جهت بررسی فیش کارت‌به‌کارت.');
+    } finally {
+      setReviewingReceiptOrderCode(null);
+    }
+  };
 
   const filteredTickets = useMemo(() => {
     if (ticketFilter === 'all') return tickets;
@@ -4231,7 +4326,13 @@ jobs:
                               orders.filter((o) => o.status === 'delivered').length
                             )})`,
                           ],
-                        ] as ['all' | Order['status'], string][]
+                          [
+                            'pending_receipt',
+                            `فیش کارت‌به‌کارت (${toPersianDigits(
+                              pendingCardReceiptsCount
+                            )})`,
+                          ],
+                        ] as ['all' | 'pending_receipt' | Order['status'], string][]
                       ).map(([st, label]) => (
                         <button
                           key={st}
@@ -4240,6 +4341,8 @@ jobs:
                           className={`rounded-xl px-3 py-2 text-xs font-extrabold transition-colors ${
                             orderStatusFilter === st
                               ? 'bg-[#6D28D9] text-white'
+                              : st === 'pending_receipt' && pendingCardReceiptsCount > 0
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200'
                               : 'bg-[#FAF9F6] text-slate-600 hover:bg-slate-100'
                           }`}
                         >
@@ -4296,9 +4399,24 @@ jobs:
 
                               <div className="flex flex-wrap items-center gap-2">
                                 <span
-                                  className="rounded-xl px-3 py-1.5 text-xs font-black bg-sky-50 text-sky-800 border border-sky-200"
+                                  className={`rounded-xl px-3 py-1.5 text-xs font-black border ${
+                                    ord.paymentMethod === 'card_to_card'
+                                      ? ord.paymentStatus === 'paid'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : ord.paymentStatus === 'receipt_rejected'
+                                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                        : 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : 'bg-sky-50 text-sky-800 border-sky-200'
+                                  }`}
                                 >
-                                  روش پرداخت: پرداخت آنلاین درگاه بانکی شاپرک
+                                  روش پرداخت:{' '}
+                                  {ord.paymentMethod === 'card_to_card'
+                                    ? ord.paymentStatus === 'paid'
+                                      ? 'کارت‌به‌کارت (فیش تاییدشده ✓)'
+                                      : ord.paymentStatus === 'receipt_rejected'
+                                      ? 'کارت‌به‌کارت (فیش ردشده)'
+                                      : 'کارت‌به‌کارت (در انتظار تایید فیش)'
+                                    : 'پرداخت آنلاین درگاه بانکی شاپرک'}
                                 </span>
 
                                   <button
@@ -4319,6 +4437,122 @@ jobs:
                                   </button>
                               </div>
                             </div>
+
+                            {/* Card-to-Card Customer Receipt Inspection & 1-Click Approval */}
+                            {ord.paymentMethod === 'card_to_card' && (
+                              <div
+                                className={`rounded-2xl border-2 p-4 space-y-3 ${
+                                  ord.paymentStatus === 'paid'
+                                    ? 'bg-emerald-50/70 border-emerald-200'
+                                    : ord.paymentStatus === 'receipt_rejected'
+                                    ? 'bg-rose-50/70 border-rose-200'
+                                    : 'bg-amber-50/80 border-amber-300'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#141229]">
+                                    <CreditCard className="w-4 h-4 text-[#0D9488]" />
+                                    <span>بررسی فیش واریز کارت‌به‌کارت مشتری</span>
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-slate-600">
+                                    مبلغ فاکتور: {formatToman(ord.total)} تومان
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-col sm:flex-row items-start gap-4">
+                                  {ord.receiptImageUrl ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxReceiptUrl(ord.receiptImageUrl || null)}
+                                      className="group relative w-28 h-28 rounded-2xl overflow-hidden border-2 border-white shadow-sm shrink-0 bg-white cursor-zoom-in"
+                                      title="کلیک برای بزرگ‌نمایی کامل رسید"
+                                    >
+                                      <img
+                                        src={ord.receiptImageUrl}
+                                        alt={`رسید سفارش ${ord.trackingCode}`}
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                      />
+                                      <span className="absolute inset-x-0 bottom-0 bg-slate-950/75 text-white text-[10px] font-bold py-1 text-center">
+                                        بزرگ‌نمایی رسید
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <div className="w-28 h-28 rounded-2xl border border-dashed border-amber-400 bg-white/80 flex flex-col items-center justify-center text-center p-2 shrink-0 text-[10.5px] font-bold text-amber-800">
+                                      <AlertTriangle className="w-5 h-5 text-amber-500 mb-1" />
+                                      <span>هنوز تصویر فیش ارسال نشده</span>
+                                    </div>
+                                  )}
+
+                                  <div className="flex-1 w-full space-y-2.5 text-xs">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white rounded-xl border border-slate-200/80 p-2.5">
+                                      <div>
+                                        <span className="text-[10.5px] text-slate-400 block">
+                                          شماره پیگیری / ۴ رقم کارت واریزکننده:
+                                        </span>
+                                        <span className="font-mono-num font-black text-[#141229]">
+                                          {ord.receiptRef ? toPersianDigits(ord.receiptRef) : 'وارد نشده'}
+                                        </span>
+                                      </div>
+                                      <div>
+                                        <span className="text-[10.5px] text-slate-400 block">
+                                          زمان ارسال رسید:
+                                        </span>
+                                        <span className="font-bold text-slate-700">
+                                          {ord.receiptUploadedAt || 'در انتظار ارسال از پنل مشتری'}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {ord.receiptNote && (
+                                      <p className="text-[11px] font-bold text-slate-700 bg-white/80 rounded-xl px-3 py-1.5 border border-slate-200">
+                                        یادداشت مدیریت: {ord.receiptNote}
+                                      </p>
+                                    )}
+
+                                    {ord.paymentStatus !== 'paid' && (
+                                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                                        <button
+                                          type="button"
+                                          disabled={reviewingReceiptOrderCode === ord.trackingCode}
+                                          onClick={() => handleReviewCardReceipt(ord, 'approve')}
+                                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2 text-xs font-extrabold shadow-xs transition-colors"
+                                        >
+                                          <CheckCircle2 className="w-4 h-4" />
+                                          <span>
+                                            {reviewingReceiptOrderCode === ord.trackingCode
+                                              ? 'در حال ثبت...'
+                                              : 'تایید فیش و ثبت پرداخت‌شده ✓'}
+                                          </span>
+                                        </button>
+
+                                        <input
+                                          type="text"
+                                          value={receiptRejectNoteDrafts[ord.trackingCode] ?? ''}
+                                          onChange={(e) =>
+                                            setReceiptRejectNoteDrafts((prev) => ({
+                                              ...prev,
+                                              [ord.trackingCode]: e.target.value,
+                                            }))
+                                          }
+                                          placeholder="توضیح مدیر در صورت رد فیش (مثلاً: مبلغ ناقص است)..."
+                                          className="flex-1 ds-input !bg-white px-3 py-2 text-xs"
+                                        />
+
+                                        <button
+                                          type="button"
+                                          disabled={reviewingReceiptOrderCode === ord.trackingCode}
+                                          onClick={() => handleReviewCardReceipt(ord, 'reject')}
+                                          className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 px-3.5 py-2 text-xs font-extrabold transition-colors"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                          <span>رد فیش</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
 
                             {/* Customer & Shipping Information Box */}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-white rounded-2xl border border-slate-200/90 p-4">
@@ -4917,38 +5151,217 @@ jobs:
                               <th className="py-2.5 px-3">ناموجود</th>
                               <th className="py-2.5 px-3">نوسان مشکوک</th>
                               <th className="py-2.5 px-3">خطا</th>
+                              <th className="py-2.5 px-3">جزئیات کالاها</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {mihanSyncReport.recentLogs.map((lg) => (
-                              <tr key={lg.id} className="hover:bg-[#FAF9F6]">
-                                <td className="py-2.5 px-3 font-bold text-[#141229]">
-                                  {lg.ranAtFa}
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  <span className="rounded-full bg-[#F5F3FF] text-[#5B21B6] px-2.5 py-0.5 text-[10.5px] font-extrabold">
-                                    {lg.triggerMode === 'admin_panel_manual'
-                                      ? 'اجرای دستی مدیر'
-                                      : 'کرون خودکار گیت‌هاب'}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-3 font-black tabular-nums">
-                                  {toPersianDigits(lg.checkedCount)}
-                                </td>
-                                <td className="py-2.5 px-3 font-black text-emerald-700 tabular-nums">
-                                  {toPersianDigits(lg.updatedCount)}
-                                </td>
-                                <td className="py-2.5 px-3 font-black text-rose-600 tabular-nums">
-                                  {toPersianDigits(lg.outOfStockCount)}
-                                </td>
-                                <td className="py-2.5 px-3 font-bold text-amber-700 tabular-nums">
-                                  {toPersianDigits(lg.flaggedCount)}
-                                </td>
-                                <td className="py-2.5 px-3 font-bold text-slate-500 tabular-nums">
-                                  {toPersianDigits(lg.errorCount)}
-                                </td>
-                              </tr>
-                            ))}
+                            {mihanSyncReport.recentLogs.map((lg) => {
+                              const isExpanded = expandedSyncLogId === lg.id;
+                              const allItems = Array.isArray(lg.details) ? lg.details : [];
+                              const changedItems = allItems.filter(
+                                (it) =>
+                                  it.status !== 'unchanged' &&
+                                  it.status !== 'unchanged_oos'
+                              );
+                              const shownItems =
+                                syncLogDetailMode === 'changes' ? changedItems : allItems;
+
+                              return (
+                                <Fragment key={lg.id}>
+                                  <tr
+                                    className={`hover:bg-[#FAF9F6] ${
+                                      isExpanded ? 'bg-[#F5F3FF]/60' : ''
+                                    }`}
+                                  >
+                                    <td className="py-2.5 px-3 font-bold text-[#141229]">
+                                      {lg.ranAtFa}
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <span className="rounded-full bg-[#F5F3FF] text-[#5B21B6] px-2.5 py-0.5 text-[10.5px] font-extrabold">
+                                        {lg.triggerMode === 'admin_panel_manual'
+                                          ? 'اجرای دستی مدیر'
+                                          : 'کرون خودکار گیت‌هاب'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-black tabular-nums">
+                                      {toPersianDigits(lg.checkedCount)}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-black text-emerald-700 tabular-nums">
+                                      {toPersianDigits(lg.updatedCount)}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-black text-rose-600 tabular-nums">
+                                      {toPersianDigits(lg.outOfStockCount)}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-bold text-amber-700 tabular-nums">
+                                      {toPersianDigits(lg.flaggedCount)}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-bold text-slate-500 tabular-nums">
+                                      {toPersianDigits(lg.errorCount)}
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSyncLogId(isExpanded ? null : lg.id)
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold border transition-colors ${
+                                          isExpanded
+                                            ? 'bg-[#6D28D9] text-white border-[#6D28D9]'
+                                            : 'bg-white hover:bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]'
+                                        }`}
+                                      >
+                                        <span>
+                                          {isExpanded
+                                            ? 'بستن جزئیات'
+                                            : `جزئیات (${toPersianDigits(allItems.length)})`}
+                                        </span>
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  {isExpanded && (
+                                    <tr className="bg-[#FAF9F6]">
+                                      <td colSpan={8} className="p-4">
+                                        <div className="rounded-2xl bg-white border border-[#DDD6FE] p-4 space-y-3">
+                                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                                            <div>
+                                              <p className="text-xs font-black text-[#4C1D95]">
+                                                گزارش دقیق کالاهای بررسی‌شده در نوبت {lg.ranAtFa}
+                                              </p>
+                                              <p className="text-[11px] text-slate-500">
+                                                تغییرات قیمت و موجودی ثبت‌شده: {toPersianDigits(changedItems.length)} مورد از {toPersianDigits(allItems.length)} کالای ثبت‌شده در این لاگ
+                                              </p>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSyncLogDetailMode('changes')}
+                                                className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                                                  syncLogDetailMode === 'changes'
+                                                    ? 'bg-[#6D28D9] text-white'
+                                                    : 'bg-slate-100 text-slate-600'
+                                                }`}
+                                              >
+                                                فقط تغییرات و هشدارها ({toPersianDigits(changedItems.length)})
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setSyncLogDetailMode('all')}
+                                                className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                                                  syncLogDetailMode === 'all'
+                                                    ? 'bg-[#6D28D9] text-white'
+                                                    : 'bg-slate-100 text-slate-600'
+                                                }`}
+                                              >
+                                                همه کالاهای بررسی‌شده ({toPersianDigits(allItems.length)})
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {shownItems.length === 0 ? (
+                                            <p className="text-xs font-bold text-slate-500 py-3 text-center">
+                                              {allItems.length === 0
+                                                ? 'برای این اجرای قدیمی جزئیات تک‌محصولی ذخیره نشده است؛ از اجراهای جدید تمام جزئیات اینجا نمایش داده می‌شوند.'
+                                                : 'در این نوبت تمام کالاها بدون تغییر قیمت و موجودی با سایت مرجع کاملاً هماهنگ بودند ✓'}
+                                            </p>
+                                          ) : (
+                                            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 text-xs">
+                                              {shownItems.map((it, idx) => {
+                                                const isOos = it.status === 'out_of_stock' || it.status === 'unchanged_oos';
+                                                const isUpdated = it.status === 'updated' || it.status === 'force_updated';
+                                                const isFlagged = it.status === 'flagged_anomaly' || it.status === 'title_mismatch';
+                                                const isErr = it.status === 'parse_error';
+                                                return (
+                                                  <div
+                                                    key={`${lg.id}-${it.productId || idx}`}
+                                                    className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                                                  >
+                                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                                      <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="font-black text-[#141229]">
+                                                          {it.title || it.productId}
+                                                        </span>
+                                                        <span
+                                                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                                            it.status === 'out_of_stock'
+                                                              ? 'bg-rose-100 text-rose-700'
+                                                              : it.restocked
+                                                              ? 'bg-teal-100 text-teal-800'
+                                                              : isUpdated
+                                                              ? 'bg-emerald-100 text-emerald-800'
+                                                              : isFlagged
+                                                              ? 'bg-amber-100 text-amber-800'
+                                                              : isErr
+                                                              ? 'bg-slate-200 text-slate-700'
+                                                              : isOos
+                                                              ? 'bg-slate-100 text-slate-500'
+                                                              : 'bg-slate-100 text-slate-600'
+                                                          }`}
+                                                        >
+                                                          {it.status === 'out_of_stock'
+                                                            ? 'ناموجود شد'
+                                                            : it.restocked
+                                                            ? 'مجدداً موجود شد'
+                                                            : isUpdated
+                                                            ? 'بروزرسانی قیمت'
+                                                            : isFlagged
+                                                            ? 'نوسان مشکوک'
+                                                            : isErr
+                                                            ? 'خطای استخراج'
+                                                            : it.status === 'unchanged_oos'
+                                                            ? 'ناموجود (بدون تغییر)'
+                                                            : 'موجود و هماهنگ ✓'}
+                                                        </span>
+                                                      </div>
+                                                      {it.message && (
+                                                        <p className="text-[11px] text-slate-500">
+                                                          {it.message}
+                                                        </p>
+                                                      )}
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums shrink-0">
+                                                      {it.oldSourcePrice > 0 &&
+                                                        it.newSourcePrice > 0 &&
+                                                        it.oldSourcePrice !== it.newSourcePrice && (
+                                                          <span className="text-slate-600">
+                                                            مرجع:{' '}
+                                                            <del className="text-slate-400">
+                                                              {formatToman(it.oldSourcePrice)}
+                                                            </del>{' '}
+                                                            ←{' '}
+                                                            <strong className="text-[#141229]">
+                                                              {formatToman(it.newSourcePrice)}
+                                                            </strong>
+                                                          </span>
+                                                        )}
+                                                      {it.oldFinalPrice > 0 &&
+                                                        it.newFinalPrice > 0 && (
+                                                          <span className="font-extrabold text-[#6D28D9]">
+                                                            فروش:{' '}
+                                                            {it.oldFinalPrice !== it.newFinalPrice ? (
+                                                              <>
+                                                                <del className="text-slate-400 font-normal">
+                                                                  {formatToman(it.oldFinalPrice)}
+                                                                </del>{' '}
+                                                                ← {formatToman(it.newFinalPrice)} ت
+                                                              </>
+                                                            ) : (
+                                                              `${formatToman(it.newFinalPrice)} ت`
+                                                            )}
+                                                          </span>
+                                                        )}
+                                                    </div>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </Fragment>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -6140,6 +6553,112 @@ jobs:
                     </div>
                   </div>
 
+                  {/* Card-to-Card Payment Settings Box */}
+                  <div className="rounded-2xl bg-[#F0FDFA]/80 border-2 border-teal-200 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-teal-200/70 pb-3">
+                      <div>
+                        <span className="text-xs sm:text-sm font-black text-[#0F766E] flex items-center gap-1.5">
+                          <CreditCard className="w-4 h-4 text-[#0D9488]" />
+                          <span>تنظیمات پرداخت کارت‌به‌کارت (ارسال فیش توسط مشتری)</span>
+                        </span>
+                        <span className="text-[11px] text-slate-600 block mt-0.5">
+                          در صورت فعال بودن، مشتریان در کنار درگاه شاپرک زیبال می‌توانند سفارش خود را به‌صورت کارت‌به‌کارت ثبت و تصویر فیش واریزی را از پنل کاربری به پنل مدیریت ارسال نمایند.
+                        </span>
+                      </div>
+                      <label className="inline-flex items-center gap-2 cursor-pointer rounded-xl bg-white border border-teal-200 px-3 py-2 text-xs font-black text-[#0F766E]">
+                        <input
+                          type="checkbox"
+                          checked={gatewayConfig.enableCardToCard !== false}
+                          onChange={(e) =>
+                            onUpdateGatewayConfig?.({
+                              ...gatewayConfig,
+                              enableCardToCard: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>فعال‌سازی پرداخت کارت‌به‌کارت</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          شماره کارت ۱۶ رقمی فروشگاه (بدون فاصله یا خط تیره)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          maxLength={19}
+                          value={gatewayConfig.cardToCardNumber ?? ''}
+                          onChange={(e) =>
+                            onUpdateGatewayConfig?.({
+                              ...gatewayConfig,
+                              cardToCardNumber: e.target.value,
+                            })
+                          }
+                          placeholder="6037997500000000"
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          نام و نام خانوادگی صاحب کارت
+                        </label>
+                        <input
+                          type="text"
+                          value={gatewayConfig.cardToCardHolder ?? ''}
+                          onChange={(e) =>
+                            onUpdateGatewayConfig?.({
+                              ...gatewayConfig,
+                              cardToCardHolder: e.target.value,
+                            })
+                          }
+                          placeholder="مثلاً: میلاد ... / فروشگاه وروسایل"
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          نام بانک صادرکننده کارت
+                        </label>
+                        <input
+                          type="text"
+                          value={gatewayConfig.cardToCardBank ?? ''}
+                          onChange={(e) =>
+                            onUpdateGatewayConfig?.({
+                              ...gatewayConfig,
+                              cardToCardBank: e.target.value,
+                            })
+                          }
+                          placeholder="مثلاً: بانک ملت / بانک سامان / بانک ملی"
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                          شماره شبا (اختیاری — با IR شروع شود)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          maxLength={26}
+                          value={gatewayConfig.cardToCardSheba ?? ''}
+                          onChange={(e) =>
+                            onUpdateGatewayConfig?.({
+                              ...gatewayConfig,
+                              cardToCardSheba: e.target.value,
+                            })
+                          }
+                          placeholder="IR000000000000000000000000"
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Save Gateway Configuration Button */}
                   <div className="flex justify-end pt-2">
                     <button
@@ -6147,12 +6666,12 @@ jobs:
                       onClick={() => {
                         onUpdateGatewayConfig({ ...gatewayConfig });
                         showToast(
-                          'تنظیمات درگاه واسط شاپرک با موفقیت در سرور ذخیره شد ✓'
+                          'تنظیمات درگاه شاپرک و کارت‌به‌کارت با موفقیت در سرور ذخیره شد ✓'
                         );
                       }}
                       className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
                     >
-                      ذخیره تنظیمات درگاه پرداخت شاپرک
+                      ذخیره تنظیمات درگاه پرداخت و کارت‌به‌کارت
                     </button>
                   </div>
                 </div>
@@ -6987,6 +7506,54 @@ jobs:
               </div>
             </motion.form>
           </div>
+        )}
+      </AnimatePresence>
+
+      {/* Fullscreen Card-to-Card Receipt Image Lightbox */}
+      <AnimatePresence>
+        {lightboxReceiptUrl && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setLightboxReceiptUrl(null)}
+            className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-2xl w-full bg-white rounded-3xl overflow-hidden shadow-2xl border border-slate-200"
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
+                <span className="text-xs font-black text-[#141229]">
+                  تصویر کامل رسید واریز کارت‌به‌کارت مشتری
+                </span>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={lightboxReceiptUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-[#6D28D9] text-white px-3 py-1 text-[11px] font-bold hover:bg-[#5B21B6]"
+                  >
+                    باز کردن در تب جدید ↗
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxReceiptUrl(null)}
+                    className="rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 p-1.5"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="p-4 bg-slate-900 flex items-center justify-center max-h-[80vh] overflow-auto">
+                <img
+                  src={lightboxReceiptUrl}
+                  alt="رسید واریزی کارت‌به‌کارت"
+                  className="max-h-[75vh] w-auto object-contain rounded-xl"
+                />
+              </div>
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

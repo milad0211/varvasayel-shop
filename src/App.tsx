@@ -1181,22 +1181,27 @@ export default function App() {
       // Ignore quota errors
     }
 
-    // 2. Automatically decrement product stock for ordered items
-    const nextProducts = products.map((prod) => {
-      const orderedQty = order.items
-        .filter((it) => it.productId === prod.id)
-        .reduce((sum, it) => sum + it.quantity, 0);
-      if (orderedQty <= 0) return prod;
-      return {
-        ...prod,
-        stock: Math.max(0, prod.stock - orderedQty),
-      };
-    });
-    setProducts(nextProducts);
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(nextProducts));
-    } catch {
-      // Ignore quota errors
+    // 2. Automatically decrement product stock for confirmed paid orders (card-to-card deducts on admin approval)
+    const isCardToCardPending = order.paymentMethod === 'card_to_card' && order.paymentStatus !== 'paid';
+    const nextProducts = isCardToCardPending
+      ? products
+      : products.map((prod) => {
+          const orderedQty = order.items
+            .filter((it) => it.productId === prod.id)
+            .reduce((sum, it) => sum + it.quantity, 0);
+          if (orderedQty <= 0) return prod;
+          return {
+            ...prod,
+            stock: Math.max(0, prod.stock - orderedQty),
+          };
+        });
+    if (!isCardToCardPending) {
+      setProducts(nextProducts);
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(nextProducts));
+      } catch {
+        // Ignore quota errors
+      }
     }
 
     // 3. Clear cart
@@ -1222,22 +1227,25 @@ export default function App() {
     }
 
     // 5. Atomically commit order and stock deduction on the server via public ?action=place_order endpoint
-    fetch('/api/store.php?action=place_order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        order,
-        customerAccount: autoLoggedCustomer
-          ? {
-              id: autoLoggedCustomer.id,
-              phone: autoLoggedCustomer.phone,
-              profile: autoLoggedCustomer,
-            }
-          : undefined,
-      }),
-    }).catch(() => {
-      // Fallback if offline
-    });
+    // (Skip for card_to_card because payment.php?action=create_card_order already created the order atomically!)
+    if (!isCardToCardPending) {
+      fetch('/api/store.php?action=place_order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order,
+          customerAccount: autoLoggedCustomer
+            ? {
+                id: autoLoggedCustomer.id,
+                phone: autoLoggedCustomer.phone,
+                profile: autoLoggedCustomer,
+              }
+            : undefined,
+        }),
+      }).catch(() => {
+        // Fallback if offline
+      });
+    }
 
     if (isAdminSessionActive()) {
       pushStateToServerNow({
@@ -1332,7 +1340,25 @@ export default function App() {
   const handleAdminUpdateGatewayConfig = (updatedGatewayConfig: PaymentGatewayConfig) => {
     lastLocalMutationRef.current = Date.now();
     setGatewayConfig(updatedGatewayConfig);
-    pushStateToServerNow({ gatewayConfig: updatedGatewayConfig, forceOverwrite: true });
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.gatewayConfig,
+        JSON.stringify(updatedGatewayConfig)
+      );
+    } catch {
+      // Ignore
+    }
+    fetch('/api/store.php?action=admin_save_gateway_config', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      credentials: 'include',
+      body: JSON.stringify({ gatewayConfig: updatedGatewayConfig }),
+    }).catch(() => {
+      pushStateToServerNow({ gatewayConfig: updatedGatewayConfig, forceOverwrite: true });
+    });
   };
 
   const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {
@@ -1546,6 +1572,7 @@ export default function App() {
                   (isCustomerLoggedIn ? (
                     <CustomerDashboardView
                       config={config}
+                      gatewayConfig={gatewayConfig}
                       customer={{
                         ...customerProfile,
                         tickets: mergeTicketsById(customerProfile.tickets, allTickets),
@@ -1560,6 +1587,13 @@ export default function App() {
                         if (activeView === 'tracking') setActiveView('account');
                       }}
                       onUpdateCustomer={handleUpdateCustomerProfile}
+                      onOrderReceiptUpdated={(updatedOrderCode, patch) => {
+                        setOrders((prev) =>
+                          prev.map((o) =>
+                            o.trackingCode === updatedOrderCode ? { ...o, ...patch } : o
+                          )
+                        );
+                      }}
                       onSelectProduct={handleOpenProduct}
                       onQuickAdd={(p, variantId) => {
                         handleAddToCart(p, variantId, 1);

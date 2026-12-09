@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Award,
   Check,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Gift,
   Heart,
   HelpCircle,
+  ImagePlus,
   LogOut,
   MapPin,
   MessageSquarePlus,
@@ -28,12 +30,13 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   Coupon,
   CustomerAddress,
   CustomerProfile,
   Order,
+  PaymentGatewayConfig,
   Product,
   SupportTicket,
   ThemeConfig,
@@ -43,6 +46,7 @@ import {
   toPersianDigits,
 } from '../utils/format';
 import {
+  getCustomerSessionToken,
   isPlaceholderCustomerPhone,
   normalizeIranPhone,
   updateCustomerAccountPassword,
@@ -53,6 +57,7 @@ export type CustomerTab = 'overview' | 'orders' | 'addresses' | 'wishlist' | 'ti
 
 interface CustomerDashboardViewProps {
   config: ThemeConfig;
+  gatewayConfig?: PaymentGatewayConfig;
   customer: CustomerProfile;
   orders: Order[];
   products: Product[];
@@ -61,6 +66,7 @@ interface CustomerDashboardViewProps {
   initialTab?: CustomerTab;
   onTabChange?: (tab: CustomerTab) => void;
   onUpdateCustomer: (updated: CustomerProfile) => void;
+  onOrderReceiptUpdated?: (orderCode: string, patch: Partial<Order>) => void;
   onSelectProduct: (product: Product) => void;
   onQuickAdd: (product: Product, variantId: string) => void;
   onToggleWishlist: (productId: string) => void;
@@ -97,6 +103,7 @@ const STATUS_LABELS: Record<
 
 export function CustomerDashboardView({
   config,
+  gatewayConfig,
   customer,
   orders,
   products,
@@ -105,6 +112,7 @@ export function CustomerDashboardView({
   initialTab = 'overview',
   onTabChange,
   onUpdateCustomer,
+  onOrderReceiptUpdated,
   onSelectProduct,
   onQuickAdd,
   onToggleWishlist,
@@ -115,6 +123,105 @@ export function CustomerDashboardView({
   const [activeTab, setActiveTab] = useState<CustomerTab>(initialTab);
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
   const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
+  const [receiptRefDrafts, setReceiptRefDrafts] = useState<Record<string, string>>({});
+  const [uploadingReceiptOrderCode, setUploadingReceiptOrderCode] = useState<string | null>(null);
+  const [receiptFeedback, setReceiptFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [copiedCardCode, setCopiedCardCode] = useState<string | null>(null);
+
+  const handleUploadReceiptForOrder = async (
+    order: Order,
+    file?: File | null
+  ) => {
+    const refVal = (receiptRefDrafts[order.trackingCode] ?? order.receiptRef ?? '').trim();
+    if (!file && !refVal) {
+      setReceiptFeedback((prev) => ({
+        ...prev,
+        [order.trackingCode]: {
+          ok: false,
+          text: 'لطفاً تصویر فیش واریزی را انتخاب کنید یا شماره پیگیری تراکنش را وارد نمایید.',
+        },
+      }));
+      return;
+    }
+    if (file) {
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(file.type.toLowerCase())) {
+        setReceiptFeedback((prev) => ({
+          ...prev,
+          [order.trackingCode]: {
+            ok: false,
+            text: 'فقط تصاویر با فرمت JPG، PNG، WebP یا GIF مجاز هستند.',
+          },
+        }));
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        setReceiptFeedback((prev) => ({
+          ...prev,
+          [order.trackingCode]: {
+            ok: false,
+            text: 'حجم تصویر رسید نباید بیشتر از ۵ مگابایت باشد.',
+          },
+        }));
+        return;
+      }
+    }
+
+    setUploadingReceiptOrderCode(order.trackingCode);
+    try {
+      const fd = new FormData();
+      fd.append('orderCode', order.trackingCode);
+      fd.append('customerPhone', myNormPhone || normalizeIranPhone(order.customerPhone || ''));
+      if (refVal) fd.append('receiptRef', refVal);
+      if (file) fd.append('file', file);
+
+      const cTok = getCustomerSessionToken();
+      const headers: Record<string, string> = {};
+      if (cTok) headers.Authorization = `Bearer ${cTok}`;
+
+      const res = await fetch('/api/store.php?action=upload_receipt', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: fd,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        onOrderReceiptUpdated?.(order.trackingCode, {
+          paymentMethod: 'card_to_card',
+          paymentStatus: 'pending_receipt_review',
+          receiptImageUrl: data.url || order.receiptImageUrl || undefined,
+          receiptRef: data.receiptRef || refVal || order.receiptRef || undefined,
+          receiptUploadedAt: data.receiptUploadedAt || order.receiptUploadedAt || undefined,
+          receiptNote: null,
+        });
+        setReceiptFeedback((prev) => ({
+          ...prev,
+          [order.trackingCode]: {
+            ok: true,
+            text: 'فیش واریزی با موفقیت به پنل مدیریت ارسال شد ✓ پس از تایید مدیر، سفارش شما وارد مرحله بسته‌بندی و ارسال می‌شود.',
+          },
+        }));
+      } else {
+        setReceiptFeedback((prev) => ({
+          ...prev,
+          [order.trackingCode]: {
+            ok: false,
+            text: data?.error || 'خطا در ارسال فیش واریزی. لطفاً مجدداً تلاش کنید.',
+          },
+        }));
+      }
+    } catch {
+      setReceiptFeedback((prev) => ({
+        ...prev,
+        [order.trackingCode]: {
+          ok: false,
+          text: 'خطا در ارتباط با سرور جهت ارسال فیش واریزی.',
+        },
+      }));
+    } finally {
+      setUploadingReceiptOrderCode(null);
+    }
+  };
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -1261,14 +1368,220 @@ export function CustomerDashboardView({
                           </div>
                         </div>
 
+                        {/* Card-to-Card Receipt Upload & Status Box inside Customer Panel */}
+                        {order.paymentMethod === 'card_to_card' && (
+                          <div
+                            className={`rounded-2xl border-2 p-4 space-y-3 ${
+                              order.paymentStatus === 'paid'
+                                ? 'bg-emerald-50/70 border-emerald-200'
+                                : order.paymentStatus === 'receipt_rejected'
+                                ? 'bg-rose-50/80 border-rose-200'
+                                : 'bg-teal-50/60 border-teal-200'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#141229]">
+                                <CreditCard className="w-4 h-4 text-[#0D9488]" />
+                                <span>پرداخت کارت‌به‌کارت و ارسال فیش واریزی</span>
+                              </span>
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${
+                                  order.paymentStatus === 'paid'
+                                    ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                                    : order.paymentStatus === 'receipt_rejected'
+                                    ? 'bg-rose-100 border-rose-300 text-rose-800'
+                                    : order.paymentStatus === 'pending_receipt_review'
+                                    ? 'bg-amber-100 border-amber-300 text-amber-900'
+                                    : 'bg-white border-teal-300 text-teal-800'
+                                }`}
+                              >
+                                {order.paymentStatus === 'paid'
+                                  ? 'فیش تایید و پرداخت ثبت شد ✓'
+                                  : order.paymentStatus === 'receipt_rejected'
+                                  ? 'فیش رد شد — نیاز به ارسال مجدد'
+                                  : order.paymentStatus === 'pending_receipt_review'
+                                  ? 'فیش ارسال شد — در انتظار تایید مدیر'
+                                  : 'در انتظار ارسال تصویر فیش واریزی'}
+                              </span>
+                            </div>
+
+                            {order.receiptNote && (
+                              <div
+                                className={`rounded-xl border px-3 py-2 text-xs font-bold flex items-start gap-2 ${
+                                  order.paymentStatus === 'receipt_rejected'
+                                    ? 'bg-white border-rose-200 text-rose-800'
+                                    : 'bg-white border-emerald-200 text-emerald-800'
+                                }`}
+                              >
+                                {order.paymentStatus === 'receipt_rejected' ? (
+                                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                                ) : (
+                                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                                )}
+                                <span>پیام مدیریت: {order.receiptNote}</span>
+                              </div>
+                            )}
+
+                            {/* Show Store Bank Card Details if not yet paid */}
+                            {order.paymentStatus !== 'paid' && gatewayConfig?.cardToCardNumber && (
+                              <div className="rounded-xl bg-white border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="space-y-0.5">
+                                  <span className="block text-[10.5px] font-bold text-slate-500">
+                                    شماره کارت فروشگاه ({gatewayConfig.cardToCardBank || 'کارت بانکی'} — به‌نام {gatewayConfig.cardToCardHolder || 'فروشگاه وروسایل'}):
+                                  </span>
+                                  <span dir="ltr" className="font-mono-num text-sm font-black text-[#141229]">
+                                    {toPersianDigits(
+                                      gatewayConfig.cardToCardNumber
+                                        .replace(/\D/g, '')
+                                        .replace(/(\d{4})(?=\d)/g, '$1 - ')
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-black text-[#0D9488] tabular-nums">
+                                    مبلغ: {formatToman(order.total)} تومان
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(
+                                        (gatewayConfig.cardToCardNumber || '').replace(/\D/g, '')
+                                      );
+                                      setCopiedCardCode(order.trackingCode);
+                                      window.setTimeout(() => setCopiedCardCode(null), 2000);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white px-2.5 py-1.5 text-[11px] font-extrabold transition-colors"
+                                  >
+                                    {copiedCardCode === order.trackingCode ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>کپی شد</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>کپی کارت</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Uploaded Receipt Thumbnail Preview */}
+                            {order.receiptImageUrl && (
+                              <div className="flex flex-wrap items-center gap-3 rounded-xl bg-white border border-slate-200 p-2.5">
+                                <a
+                                  href={order.receiptImageUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="block w-16 h-16 rounded-xl overflow-hidden border border-slate-200 shrink-0 hover:opacity-90"
+                                  title="مشاهده تصویر کامل رسید"
+                                >
+                                  <img
+                                    src={order.receiptImageUrl}
+                                    alt={`رسید سفارش ${order.trackingCode}`}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </a>
+                                <div className="space-y-0.5 text-xs">
+                                  <p className="font-black text-[#141229]">
+                                    تصویر فیش واریزی بارگذاری‌شده
+                                  </p>
+                                  {order.receiptRef && (
+                                    <p className="text-[11px] text-slate-600 font-mono-num">
+                                      کد پیگیری بانکی: {toPersianDigits(order.receiptRef)}
+                                    </p>
+                                  )}
+                                  {order.receiptUploadedAt && (
+                                    <p className="text-[10.5px] text-slate-400">
+                                      زمان ارسال: {order.receiptUploadedAt}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Upload / Re-upload Controls (enabled whenever not yet approved as paid) */}
+                            {order.paymentStatus !== 'paid' && (
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  value={receiptRefDrafts[order.trackingCode] ?? order.receiptRef ?? ''}
+                                  onChange={(e) =>
+                                    setReceiptRefDrafts((prev) => ({
+                                      ...prev,
+                                      [order.trackingCode]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="شماره پیگیری واریز یا ۴ رقم آخر کارت"
+                                  className="sm:col-span-5 ds-input !bg-white px-3 py-2 text-xs font-mono text-left"
+                                />
+                                <label
+                                  className={`sm:col-span-4 cursor-pointer inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition-colors ${
+                                    uploadingReceiptOrderCode === order.trackingCode
+                                      ? 'bg-slate-200 text-slate-500 pointer-events-none'
+                                      : 'bg-[#6D28D9] hover:bg-[#5B21B6] text-white'
+                                  }`}
+                                >
+                                  <ImagePlus className="w-4 h-4" />
+                                  <span>
+                                    {uploadingReceiptOrderCode === order.trackingCode
+                                      ? 'در حال ارسال فیش...'
+                                      : order.receiptImageUrl
+                                      ? 'ارسال تصویر جدید رسید'
+                                      : 'آپلود تصویر رسید پرداخت'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    disabled={uploadingReceiptOrderCode === order.trackingCode}
+                                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (f) handleUploadReceiptForOrder(order, f);
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={uploadingReceiptOrderCode === order.trackingCode}
+                                  onClick={() => handleUploadReceiptForOrder(order, null)}
+                                  className="sm:col-span-3 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-3 py-2 text-xs font-extrabold transition-colors disabled:opacity-60"
+                                >
+                                  ثبت کد پیگیری
+                                </button>
+                              </div>
+                            )}
+
+                            {receiptFeedback[order.trackingCode] && (
+                              <p
+                                className={`text-xs font-bold ${
+                                  receiptFeedback[order.trackingCode].ok
+                                    ? 'text-emerald-700'
+                                    : 'text-rose-700'
+                                }`}
+                              >
+                                {receiptFeedback[order.trackingCode].text}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
                         {/* Banking Transaction & Recipient Metadata */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl bg-white border border-slate-200/80 p-3.5 text-xs">
                           <div>
                             <span className="text-[10.5px] text-slate-400 block">
-                              شماره تراکنش بانکی شاپرک (RefID):
+                              {order.paymentMethod === 'card_to_card'
+                                ? 'روش پرداخت / شماره پیگیری فیش:'
+                                : 'شماره تراکنش بانکی شاپرک (RefID):'}
                             </span>
                             <span className="font-mono-num font-black text-emerald-700">
-                              {toPersianDigits(order.paymentRefId || 'پرداخت تاییدشده')}
+                              {order.paymentMethod === 'card_to_card'
+                                ? toPersianDigits(order.receiptRef || 'کارت‌به‌کارت')
+                                : toPersianDigits(order.paymentRefId || 'پرداخت تاییدشده')}
                             </span>
                           </div>
                           <div>
