@@ -295,18 +295,22 @@ function issueAdminJwtToken(string $username, array $appConfig): array {
 }
 
 function getRequestAdminToken(?array $body = null): string {
-    if (!empty($_COOKIE['vrv_admin_session'])) {
-        return trim((string)$_COOKIE['vrv_admin_session']);
-    }
+    // Prefer explicit Authorization: Bearer header (inherently CSRF-safe and always matches current tab session)
     $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (stripos($authHeader, 'Bearer ') === 0) {
-        return trim(substr($authHeader, 7));
+        $bearer = trim(substr($authHeader, 7));
+        if ($bearer !== '') {
+            return $bearer;
+        }
     }
     if (is_array($body) && !empty($body['adminToken']) && is_string($body['adminToken'])) {
         return trim($body['adminToken']);
     }
     if (!empty($_GET['adminToken']) && is_string($_GET['adminToken'])) {
         return trim($_GET['adminToken']);
+    }
+    if (!empty($_COOKIE['vrv_admin_session'])) {
+        return trim((string)$_COOKIE['vrv_admin_session']);
     }
     return '';
 }
@@ -332,7 +336,10 @@ function verifyAdminJwtToken(PDO $pdo, array $appConfig, string $token, bool $re
             return false;
         }
     }
-    if ($requireCsrfForPost && !empty($_COOKIE['vrv_admin_session'])) {
+    // Only enforce cookie-CSRF when request authenticated solely via cookie (Bearer header is immune to CSRF)
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    $hasBearer = (stripos($authHeader, 'Bearer ') === 0 && trim(substr($authHeader, 7)) !== '');
+    if ($requireCsrfForPost && !$hasBearer && !empty($_COOKIE['vrv_admin_session'])) {
         $csrfHeader = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
         if (!empty($decoded['csrf']) && ($csrfHeader === '' || !hash_equals((string)$decoded['csrf'], $csrfHeader))) {
             return false;
@@ -4138,6 +4145,20 @@ if ($method === 'POST') {
                 $pPlaceholders = implode(',', array_fill(0, count($keepProductIds), '?'));
                 $delProdStmt = $pdo->prepare("DELETE FROM products WHERE id NOT IN ($pPlaceholders)");
                 $delProdStmt->execute($keepProductIds);
+            }
+        }
+
+        // Protect dedicated atomic settings (coupons & gatewayConfig) from stale debounced ?action=save echoes
+        if (isset($body['coupons']) && is_array($body['coupons']) && count($body['coupons']) === 0 && empty($body['forceOverwriteCoupons'])) {
+            unset($body['coupons']);
+        }
+        if (isset($body['gatewayConfig']) && is_array($body['gatewayConfig']) && empty($body['forceOverwriteGateway'])) {
+            $existingGwSafe = pdoGetSetting($pdo, 'gatewayConfig', []);
+            if (is_array($existingGwSafe) && !empty($existingGwSafe['cardToCardNumber']) && empty($body['gatewayConfig']['cardToCardNumber'])) {
+                $body['gatewayConfig']['cardToCardNumber'] = $existingGwSafe['cardToCardNumber'];
+                $body['gatewayConfig']['cardToCardHolder'] = $existingGwSafe['cardToCardHolder'] ?? $body['gatewayConfig']['cardToCardHolder'] ?? '';
+                $body['gatewayConfig']['cardToCardBank'] = $existingGwSafe['cardToCardBank'] ?? $body['gatewayConfig']['cardToCardBank'] ?? '';
+                $body['gatewayConfig']['cardToCardSheba'] = $existingGwSafe['cardToCardSheba'] ?? $body['gatewayConfig']['cardToCardSheba'] ?? '';
             }
         }
 

@@ -429,6 +429,7 @@ export default function App() {
   const isHandlingPopState = useRef(false);
   const hasLoadedServerRef = useRef(false);
   const lastLocalMutationRef = useRef(0);
+  const suppressNextAutoPushRef = useRef(false);
 
   // Bidirectional URL Synchronization: Push clean URL whenever route state changes
   useEffect(() => {
@@ -596,9 +597,10 @@ export default function App() {
 
   // Reusable function to pull latest state from /api/store.php (role-separated for public vs authenticated admin)
   const pullLatestFromServer = useCallback(async (forcePull = false) => {
-    if (!forcePull && Date.now() - lastLocalMutationRef.current < 4500) {
+    if (!forcePull && Date.now() - lastLocalMutationRef.current < 6000) {
       return;
     }
+    const pullStartedAt = Date.now();
     try {
       const res = await fetch(`/api/store.php?action=load&_t=${Date.now()}`, {
         method: 'GET',
@@ -617,6 +619,12 @@ export default function App() {
         hasLoadedServerRef.current = true;
         return;
       }
+      // CRITICAL: Discard stale poll response if ANY local admin mutation happened while fetch was in flight!
+      if (!forcePull && lastLocalMutationRef.current >= pullStartedAt) {
+        hasLoadedServerRef.current = true;
+        return;
+      }
+      suppressNextAutoPushRef.current = true;
 
       // Support both v2 ({ ok: true, data: { ... } }) and v1 ({ orders: [...], products: [...] })
       const d =
@@ -971,9 +979,13 @@ export default function App() {
     ]
   );
 
-  // Debounced sync to /api/store.php ONLY after initial load from server completes
+  // Debounced sync to /api/store.php ONLY after genuine local edits (never echo back a server poll!)
   useEffect(() => {
     if (!hasLoadedServerRef.current) return;
+    if (suppressNextAutoPushRef.current) {
+      suppressNextAutoPushRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       pushStateToServerNow();
     }, 800);
@@ -1300,23 +1312,13 @@ export default function App() {
 
   const handleAdminUpdateCoupons = (updatedCoupons: Coupon[]) => {
     lastLocalMutationRef.current = Date.now();
+    suppressNextAutoPushRef.current = true;
     setCoupons(updatedCoupons);
     try {
       window.localStorage.setItem(STORAGE_KEYS.coupons, JSON.stringify(updatedCoupons));
     } catch {
       // Ignore
     }
-    fetch('/api/store.php?action=admin_save_coupons', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAdminAuthHeaders(),
-      },
-      credentials: 'include',
-      body: JSON.stringify({ coupons: updatedCoupons }),
-    }).catch(() => {
-      pushStateToServerNow({ coupons: updatedCoupons, forceOverwrite: true });
-    });
   };
 
   const handleAdminUpdateReviews = (updatedReviews: ProductReview[]) => {
@@ -1339,6 +1341,7 @@ export default function App() {
 
   const handleAdminUpdateGatewayConfig = (updatedGatewayConfig: PaymentGatewayConfig) => {
     lastLocalMutationRef.current = Date.now();
+    suppressNextAutoPushRef.current = true;
     setGatewayConfig(updatedGatewayConfig);
     try {
       window.localStorage.setItem(
@@ -1348,17 +1351,6 @@ export default function App() {
     } catch {
       // Ignore
     }
-    fetch('/api/store.php?action=admin_save_gateway_config', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAdminAuthHeaders(),
-      },
-      credentials: 'include',
-      body: JSON.stringify({ gatewayConfig: updatedGatewayConfig }),
-    }).catch(() => {
-      pushStateToServerNow({ gatewayConfig: updatedGatewayConfig, forceOverwrite: true });
-    });
   };
 
   const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {

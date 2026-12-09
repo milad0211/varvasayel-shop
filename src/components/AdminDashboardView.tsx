@@ -418,6 +418,7 @@ export function AdminDashboardView({
   const [newCouponCode, setNewCouponCode] = useState('');
   const [newCouponPercent, setNewCouponPercent] = useState('15');
   const [newCouponLabel, setNewCouponLabel] = useState('');
+  const [isSavingCoupon, setIsSavingCoupon] = useState(false);
 
   // Live Payment Gateway Handshake Diagnostic State + Local Draft (immune to 5s background polling!)
   const [gwDraft, setGwDraft] = useState<PaymentGatewayConfig>(gatewayConfig);
@@ -1542,7 +1543,38 @@ export function AdminDashboardView({
   // ============================================================================
   // HANDLERS: COUPONS & EXPORT
   // ============================================================================
-  const handleAddCoupon = (e: FormEvent) => {
+  const persistCouponsToServer = async (nextList: Coupon[], successMsg: string) => {
+    setIsSavingCoupon(true);
+    try {
+      const res = await fetch('/api/store.php?action=admin_save_coupons', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ coupons: nextList }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.coupons)) {
+        onUpdateCoupons(data.coupons);
+        showToast(successMsg);
+        return true;
+      }
+      showToast(
+        data?.error ||
+          `ذخیره کد تخفیف در سرور ناموفق بود (کد ${res.status}). لطفاً یک بار از پنل مدیریت خارج و مجدداً وارد شوید.`
+      );
+      return false;
+    } catch {
+      showToast('خطا در ارتباط با سرور برای ذخیره کد تخفیف.');
+      return false;
+    } finally {
+      setIsSavingCoupon(false);
+    }
+  };
+
+  const handleAddCoupon = async (e: FormEvent) => {
     e.preventDefault();
     const toEnDigits = (s: string) =>
       s
@@ -1557,18 +1589,23 @@ export function AdminDashboardView({
       percent: pct,
       label: newCouponLabel.trim() || `کد تخفیف ${toPersianDigits(pct)} درصدی ویژه`,
     };
-    onUpdateCoupons([
+    const nextList = [
       created,
       ...coupons.filter((c) => toEnDigits(c.code).trim().toUpperCase() !== cleanCode),
-    ]);
-    setNewCouponCode('');
-    setNewCouponLabel('');
-    showToast(`کد تخفیف ${cleanCode} (${toPersianDigits(pct)}٪) در سرور ذخیره و فعال شد ✓`);
+    ];
+    const saved = await persistCouponsToServer(
+      nextList,
+      `کد تخفیف ${cleanCode} (${toPersianDigits(pct)}٪) در دیتابیس ذخیره و برای مشتریان فعال شد ✓`
+    );
+    if (saved) {
+      setNewCouponCode('');
+      setNewCouponLabel('');
+    }
   };
 
-  const handleDeleteCoupon = (code: string) => {
-    onUpdateCoupons(coupons.filter((c) => c.code !== code));
-    showToast(`کد تخفیف ${code} حذف شد.`);
+  const handleDeleteCoupon = async (code: string) => {
+    const nextList = coupons.filter((c) => c.code !== code);
+    await persistCouponsToServer(nextList, `کد تخفیف ${code} از دیتابیس حذف شد ✓`);
   };
 
   const handleExportCatalogJson = () => {
@@ -6094,7 +6131,7 @@ jobs:
                     />
                     <input
                       type="number"
-                      min={5}
+                      min={1}
                       max={90}
                       required
                       value={newCouponPercent}
@@ -6111,9 +6148,10 @@ jobs:
                     />
                     <button
                       type="submit"
-                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white py-2.5 px-4 text-xs font-extrabold transition-colors"
+                      disabled={isSavingCoupon}
+                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white py-2.5 px-4 text-xs font-extrabold transition-colors"
                     >
-                      + ایجاد کد تخفیف
+                      {isSavingCoupon ? 'در حال ذخیره...' : '+ ایجاد کد تخفیف'}
                     </button>
                   </form>
 
