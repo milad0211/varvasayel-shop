@@ -136,12 +136,21 @@ try {
         if (is_array($rawGallery)) {
             foreach ($rawGallery as $imgItem) {
                 if (is_string($imgItem) && trim($imgItem) !== '') {
-                    $imageLinks[] = resolveAbsoluteAssetUrl($imgItem, $baseUrl);
+                    $absImg = resolveAbsoluteAssetUrl($imgItem, $baseUrl);
+                    // Exclude third-party competitor domains from Torob/Emalls feed so hotlink blocks never break listings
+                    if (stripos($absImg, 'janebijjo.ir') !== false || stripos($absImg, 'vasayelto.ir') !== false) {
+                        continue;
+                    }
+                    if (!in_array($absImg, $imageLinks, true)) {
+                        $imageLinks[] = $absImg;
+                    }
                 }
             }
         }
         if (empty($imageLinks)) {
             $imageLinks = [$primaryImage];
+        } elseif (!in_array($primaryImage, $imageLinks, true) && stripos($primaryImage, 'janebijjo.ir') === false) {
+            array_unshift($imageLinks, $primaryImage);
         }
 
         $specsRaw = !empty($r['specs_json']) ? json_decode((string)$r['specs_json'], true) : [];

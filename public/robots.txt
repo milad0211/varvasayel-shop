@@ -1,6 +1,7 @@
 User-agent: *
 Allow: /
 Allow: /api/sitemap.php
+Allow: /api/torob_products.php
 Disallow: /admin
 Disallow: /admin-portal
 Disallow: /api/storage/

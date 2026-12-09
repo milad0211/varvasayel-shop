@@ -418,6 +418,10 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
             $catKey = (string)($prod['category'] ?? 'home_living');
             $catName = $categories[$catKey][0] ?? 'محصولات';
 
+            $pCompareRaw = isset($prod['compare_at_price']) ? (int)$prod['compare_at_price'] : 0;
+            $pOldPrice = ($pCompareRaw > $pPrice) ? $pCompareRaw : $pPrice;
+            $pWarranty = trim((string)($prod['warranty'] ?? '')) ?: '۷ روز ضمانت سلامت فیزیکی و اصالت کالا در وروسایل';
+
             $meta['title'] = 'خرید و قیمت ' . $pTitle . ' | وروسایل';
             $meta['description'] = $pDescMeta;
             $meta['canonical'] = $canonicalUrl;
@@ -426,7 +430,13 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
             $meta['extra_meta'] =
                 '    <meta property="product:price:amount" content="' . $pPrice . '" />' . "\n" .
                 '    <meta property="product:price:currency" content="IRT" />' . "\n" .
-                '    <meta property="product:availability" content="' . ($pInStock ? 'instock' : 'out of stock') . '" />' . "\n";
+                '    <meta property="product:availability" content="' . ($pInStock ? 'instock' : 'out of stock') . '" />' . "\n" .
+                '    <meta name="product_id" content="' . $esc((string)$prod['id']) . '" />' . "\n" .
+                '    <meta name="product_name" content="' . $esc($pTitle) . '" />' . "\n" .
+                '    <meta name="product_price" content="' . $pPrice . '" />' . "\n" .
+                '    <meta name="product_old_price" content="' . $pOldPrice . '" />' . "\n" .
+                '    <meta name="availability" content="' . ($pInStock ? 'instock' : 'outofstock') . '" />' . "\n" .
+                '    <meta name="guarantee" content="' . $esc($pWarranty) . '" />' . "\n";
 
             $meta['json_ld'] = [
                 '@context' => 'https://schema.org',
