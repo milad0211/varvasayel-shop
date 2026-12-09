@@ -355,16 +355,9 @@ export function CartDrawer({
   const freeCampaignLabel =
     (config?.freeShippingCampaignLabel || '').trim() || 'جشنواره ارسال رایگان وروسایل';
 
-  const allGatewayTestItems =
-    resolvedItems.length > 0 &&
-    resolvedItems.every((it) => it.product.id === 'vrv-prod-1796845673501');
   const allFreeShippingItems =
     resolvedItems.length > 0 &&
-    resolvedItems.every(
-      (it) =>
-        it.product.id === 'vrv-prod-1796845673501' ||
-        (it.product.title || '').includes('ارسال رایگان')
-    );
+    resolvedItems.every((it) => (it.product.title || '').includes('ارسال رایگان'));
 
   const freeShippingRemaining =
     freeCampaignOn || allFreeShippingItems
@@ -377,12 +370,11 @@ export function CartDrawer({
       : baseCost;
   const baseTipaxCost =
     resolvedItems.length === 0 ||
-    allGatewayTestItems ||
     (freeCampaignOn && freeCampaignScope === 'all')
       ? 0
       : 95000;
   const shippingCost =
-    resolvedItems.length === 0 || allGatewayTestItems
+    resolvedItems.length === 0
       ? 0
       : shippingMethod === 'tipax'
       ? baseTipaxCost

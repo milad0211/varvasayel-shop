@@ -323,25 +323,17 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $freeCampaignOn = !empty($cfg['freeShippingCampaignEnabled']);
         $freeCampaignScope = (($cfg['freeShippingCampaignScope'] ?? 'pishtaz') === 'all') ? 'all' : 'pishtaz';
 
-        // Support promotional free-shipping campaign, free-shipping items ("ارسال رایگان"), and temporary 2,000-Toman gateway test product
-        $allGatewayTestItems = !empty($validatedItems);
+        // Support promotional free-shipping campaign and products explicitly marked "(ارسال رایگان)" in title
         $allFreeShippingItems = !empty($validatedItems);
         foreach ($validatedItems as $vi) {
-            $viPid = (string)($vi['productId'] ?? '');
             $viTitle = (string)($vi['title'] ?? '');
-            $isTempGatewayTest = ($viPid === 'vrv-prod-1796845673501');
-            $hasFreeShippingBadge = $isTempGatewayTest || (mb_strpos($viTitle, 'ارسال رایگان') !== false);
-            if (!$isTempGatewayTest) {
-                $allGatewayTestItems = false;
-            }
-            if (!$hasFreeShippingBadge) {
+            if (mb_strpos($viTitle, 'ارسال رایگان') === false) {
                 $allFreeShippingItems = false;
+                break;
             }
         }
 
-        if ($allGatewayTestItems) {
-            $shippingCost = 0;
-        } elseif ($freeCampaignOn && ($freeCampaignScope === 'all' || $shippingMethod === 'pishtaz')) {
+        if ($freeCampaignOn && ($freeCampaignScope === 'all' || $shippingMethod === 'pishtaz')) {
             $shippingCost = 0;
         } else {
             $shippingCost = $shippingMethod === 'tipax'

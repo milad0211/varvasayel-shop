@@ -468,6 +468,17 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                 $aStmt = $pdo->prepare($aSql);
                 $aStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
+            $chkRmTestProd = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'cleanup_test_prod_1796845673501_v1' LIMIT 1");
+            $chkRmTestProd->execute();
+            if ($chkRmTestProd->fetchColumn() === false) {
+                $rmSt = $pdo->prepare("DELETE FROM products WHERE id = :pid");
+                $rmSt->execute([':pid' => 'vrv-prod-1796845673501']);
+                $rmSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('cleanup_test_prod_1796845673501_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('cleanup_test_prod_1796845673501_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $rmFlag = $pdo->prepare($rmSql);
+                $rmFlag->execute([':v' => json_encode(['removedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
             return;
         }
 
