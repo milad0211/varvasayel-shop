@@ -240,6 +240,7 @@ export function AdminDashboardView({
     nextScheduledSyncAt: string;
     totalCatalogProducts: number;
     matchedInReference: number;
+    standaloneProductsCount?: number;
     inStockCount: number;
     outOfStockCount: number;
     priceUpdatedCount: number;
@@ -354,37 +355,48 @@ export function AdminDashboardView({
     setActiveSection(initialSection);
   }, [initialSection]);
 
-  // Products Filter & Add Modal State
+  // Products Filter & Dual-Mode Add/Edit Modal State
   const [productQuery, setProductQuery] = useState('');
   const [productCatFilter, setProductCatFilter] = useState<CategoryId>('all');
   const [productStockFilter, setProductStockFilter] = useState<'all' | 'in_stock' | 'out_of_stock'>('all');
+  const [productSourceFilter, setProductSourceFilter] = useState<'all' | 'mihanstore' | 'standalone'>('all');
   const [onlyNeedsReviewFilter, setOnlyNeedsReviewFilter] = useState(false);
   const [adminProdVisibleCount, setAdminProdVisibleCount] = useState<number>(25);
   const [showAddProductModal, setShowAddProductModal] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [newProdMode, setNewProdMode] = useState<'standalone' | 'mihanstore'>('standalone');
   const [newProdTitle, setNewProdTitle] = useState('');
+  const [newProdSku, setNewProdSku] = useState('');
   const [newProdCategory, setNewProdCategory] = useState<string>(
     categories[0]?.id ?? 'home_living'
   );
   const [newProdSubcategory, setNewProdSubcategory] = useState('');
   const [newProdBrand, setNewProdBrand] = useState('وروسایل اورجینال');
-  const [newProdSourceUrl, setNewProdSourceUrl] = useState('https://mihanstore.net/');
-  const [newProdSourcePrice, setNewProdSourcePrice] = useState('1150000');
+  const [newProdWarranty, setNewProdWarranty] = useState(
+    'گارانتی اصالت و سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل'
+  );
+  const [newProdSourceUrl, setNewProdSourceUrl] = useState('');
+  const [newProdSourcePrice, setNewProdSourcePrice] = useState('');
   const [newProdCashMarginPct, setNewProdCashMarginPct] = useState(
     String(config.defaultCashMarginPercent ?? 40)
   );
   const [newProdRoundStep, setNewProdRoundStep] = useState<'10000' | '50000'>(
     String(config.defaultRoundStep ?? 10000) === '50000' ? '50000' : '10000'
   );
-  const [newProdAutoSync, setNewProdAutoSync] = useState(true);
-  const [newProdPrice, setNewProdPrice] = useState('1610000');
+  const [newProdAutoSync, setNewProdAutoSync] = useState(false);
+  const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdComparePrice, setNewProdComparePrice] = useState('');
-  const [newProdStock, setNewProdStock] = useState('15');
-  const [newProdImage, setNewProdImage] = useState(
-    products[0]?.image ?? '/assets/products/prod-01.jpg'
-  );
-  const [newProdDesc, setNewProdDesc] = useState(
-    'طراحی ارگونومیک با کیفیت ساخت ممتاز، گارانتی اصالت و سلامت فیزیکی وروسایل و ارسال سریع به سراسر کشور.'
-  );
+  const [newProdStock, setNewProdStock] = useState('10');
+  const [newProdImage, setNewProdImage] = useState('');
+  const [newProdGallery, setNewProdGallery] = useState<string[]>([]);
+  const [newProdGalleryUrlDraft, setNewProdGalleryUrlDraft] = useState('');
+  const [newProdDesc, setNewProdDesc] = useState('');
+  const [newProdFullDesc, setNewProdFullDesc] = useState('');
+  const [newProdSpecsText, setNewProdSpecsText] = useState('');
+  const [newProdVariantsText, setNewProdVariantsText] = useState('');
+  const [isUploadingProductImage, setIsUploadingProductImage] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const [productFormError, setProductFormError] = useState<string | null>(null);
 
   // Categories / Departments CRUD State
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
@@ -627,6 +639,31 @@ export function AdminDashboardView({
     return d;
   };
 
+  const isValidSupplierProductUrl = (raw?: string): boolean => {
+    const u = (raw ?? '').trim();
+    const low = u.toLowerCase().replace(/\/+$/, '');
+    return (
+      /^https?:\/\/[^/]+\/.+/i.test(u) &&
+      low !== 'https://mihanstore.net' &&
+      low !== 'http://mihanstore.net' &&
+      low !== 'https://www.mihanstore.net' &&
+      low !== 'http://www.mihanstore.net'
+    );
+  };
+
+  const isStandaloneProduct = (p: Product): boolean =>
+    p.autoSync === false || !isValidSupplierProductUrl(p.sourceUrl);
+
+  const standaloneProductsCount = useMemo(
+    () => products.filter((p) => isStandaloneProduct(p)).length,
+    [products]
+  );
+
+  const mihanStoreProductsCount = useMemo(
+    () => products.length - standaloneProductsCount,
+    [products.length, standaloneProductsCount]
+  );
+
   const filteredProducts = useMemo(() => {
     const q = normalizeSearchStr(productQuery);
     return products.filter((p) => {
@@ -635,19 +672,29 @@ export function AdminDashboardView({
       }
       if (productStockFilter === 'in_stock' && (p.stock <= 0 || p.inStock === false)) return false;
       if (productStockFilter === 'out_of_stock' && p.stock > 0 && p.inStock !== false) return false;
+      if (productSourceFilter === 'standalone' && !isStandaloneProduct(p)) return false;
+      if (productSourceFilter === 'mihanstore' && isStandaloneProduct(p)) return false;
       if (productCatFilter !== 'all' && p.category !== productCatFilter) return false;
       if (
         q &&
         !normalizeSearchStr(p.title).includes(q) &&
         !normalizeSearchStr(p.sku).includes(q) &&
         !normalizeSearchStr(p.subcategory).includes(q) &&
+        !normalizeSearchStr(p.brand ?? '').includes(q) &&
         !normalizeSearchStr(p.sourceUrl ?? '').includes(q)
       ) {
         return false;
       }
       return true;
     });
-  }, [products, productQuery, productCatFilter, productStockFilter, onlyNeedsReviewFilter]);
+  }, [
+    products,
+    productQuery,
+    productCatFilter,
+    productStockFilter,
+    productSourceFilter,
+    onlyNeedsReviewFilter,
+  ]);
 
   const pendingCardReceiptsCount = useMemo(
     () =>
@@ -1176,7 +1223,14 @@ export function AdminDashboardView({
   const handleBulkRecalculateAllSmartPrices = () => {
     const defaultMargin = config.defaultCashMarginPercent ?? 40;
     const defaultStep: 10000 | 50000 = config.defaultRoundStep === 50000 ? 50000 : 10000;
+    let updatedCount = 0;
+    let protectedStandaloneCount = 0;
     const updated = products.map((p) => {
+      if (isStandaloneProduct(p)) {
+        protectedStandaloneCount++;
+        return p;
+      }
+      updatedCount++;
       const src =
         p.sourcePrice && p.sourcePrice > 0
           ? p.sourcePrice
@@ -1194,7 +1248,9 @@ export function AdminDashboardView({
     });
     onUpdateProducts(updated);
     showToast(
-      `قیمت فروش نهایی تمامی ${toPersianDigits(updated.length)} محصول بر اساس قیمت خرید و درصد سود هوشمند محاسبه و رند شد ✓`
+      protectedStandaloneCount > 0
+        ? `قیمت هوشمند ${toPersianDigits(updatedCount)} کالای متصل به میهن‌استور محاسبه شد (${toPersianDigits(protectedStandaloneCount)} کالای اختصاصی مستقل بدون تغییر حفظ شدند) ✓`
+        : `قیمت فروش نهایی تمامی ${toPersianDigits(updatedCount)} محصول متصل به میهن‌استور محاسبه و رند شد ✓`
     );
   };
 
@@ -1203,30 +1259,258 @@ export function AdminDashboardView({
     showToast(`محصول «${title}» از کاتالوگ حذف شد.`);
   };
 
-  const handleAddNewProduct = (e: FormEvent) => {
+  const openAddProductModal = (mode: 'standalone' | 'mihanstore' = 'standalone') => {
+    setEditingProductId(null);
+    setNewProdMode(mode);
+    setNewProdTitle('');
+    setNewProdSku('');
+    setNewProdCategory(categories[0]?.id ?? 'home_living');
+    setNewProdSubcategory('');
+    setNewProdBrand('وروسایل اورجینال');
+    setNewProdWarranty('گارانتی اصالت و سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل');
+    setNewProdSourceUrl('');
+    setNewProdSourcePrice('');
+    setNewProdCashMarginPct(String(config.defaultCashMarginPercent ?? 40));
+    setNewProdRoundStep(
+      String(config.defaultRoundStep ?? 10000) === '50000' ? '50000' : '10000'
+    );
+    setNewProdAutoSync(mode === 'mihanstore');
+    setNewProdPrice('');
+    setNewProdComparePrice('');
+    setNewProdStock('10');
+    setNewProdImage('');
+    setNewProdGallery([]);
+    setNewProdGalleryUrlDraft('');
+    setNewProdDesc('');
+    setNewProdFullDesc('');
+    setNewProdSpecsText('');
+    setNewProdVariantsText('');
+    setProductFormError(null);
+    setShowAddProductModal(true);
+  };
+
+  const openEditProductModal = (prod: Product) => {
+    const standalone = isStandaloneProduct(prod);
+    setEditingProductId(prod.id);
+    setNewProdMode(standalone ? 'standalone' : 'mihanstore');
+    setNewProdTitle(prod.title || '');
+    setNewProdSku(prod.sku || '');
+    setNewProdCategory(prod.category || categories[0]?.id || 'home_living');
+    setNewProdSubcategory(prod.subcategory || '');
+    setNewProdBrand(prod.brand || 'وروسایل اورجینال');
+    setNewProdWarranty(
+      prod.warranty || 'گارانتی اصالت و سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل'
+    );
+    setNewProdSourceUrl(standalone ? '' : prod.sourceUrl || '');
+    setNewProdSourcePrice(
+      !standalone && prod.sourcePrice && prod.sourcePrice > 0
+        ? String(prod.sourcePrice)
+        : ''
+    );
+    setNewProdCashMarginPct(
+      String(prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40)
+    );
+    setNewProdRoundStep(prod.roundStep === 50000 ? '50000' : '10000');
+    setNewProdAutoSync(!standalone);
+    setNewProdPrice(String(prod.price || 0));
+    setNewProdComparePrice(
+      prod.compareAtPrice && prod.compareAtPrice > 0 ? String(prod.compareAtPrice) : ''
+    );
+    setNewProdStock(String(prod.stock ?? 0));
+    setNewProdImage(prod.image || '');
+    const extraGallery = (prod.images || []).filter(
+      (img) => Boolean(img) && img !== prod.image
+    );
+    setNewProdGallery(extraGallery);
+    setNewProdGalleryUrlDraft('');
+    setNewProdDesc(prod.shortDescription || '');
+    setNewProdFullDesc(prod.description || '');
+    setNewProdSpecsText(
+      (prod.specs || [])
+        .map((s) => `${s.label}: ${s.value}`)
+        .join('\n')
+    );
+    setNewProdVariantsText(
+      (prod.variants || [])
+        .map((v) => v.name)
+        .filter(Boolean)
+        .join('، ')
+    );
+    setProductFormError(null);
+    setShowAddProductModal(true);
+  };
+
+  const handleUploadProductImage = async (
+    e: ChangeEvent<HTMLInputElement>,
+    target: 'main' | 'gallery'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type.toLowerCase())) {
+      setProductFormError('فقط تصاویر با فرمت JPG، PNG، WebP یا GIF مجاز هستند.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setProductFormError('حجم تصویر انتخاب‌شده نباید بیشتر از ۵ مگابایت باشد.');
+      return;
+    }
+
+    setProductFormError(null);
+    setIsUploadingProductImage(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/store.php?action=upload_image&folder=products', {
+        method: 'POST',
+        headers: {
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && typeof data.url === 'string') {
+        if (target === 'main') {
+          setNewProdImage(data.url);
+        } else {
+          setNewProdGallery((prev) =>
+            prev.includes(data.url) ? prev : [...prev, data.url]
+          );
+        }
+        showToast('تصویر محصول با موفقیت روی سرور آپلود شد ✓');
+      } else {
+        setProductFormError(data?.error || 'آپلود تصویر محصول ناموفق بود.');
+      }
+    } catch {
+      setProductFormError('خطا در ارتباط با سرور جهت آپلود تصویر محصول.');
+    } finally {
+      setIsUploadingProductImage(false);
+    }
+  };
+
+  const parseNumericInput = (raw: string): number => {
+    const cleaned = normalizeSearchStr(raw).replace(/[^0-9.]/g, '');
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const handleSaveProductForm = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newProdTitle.trim()) return;
-    const srcPriceNum = Math.max(0, Number(newProdSourcePrice) || 0);
+    setProductFormError(null);
+    const cleanTitle = newProdTitle.trim();
+    if (!cleanTitle) {
+      setProductFormError('لطفاً نام کامل محصول را وارد کنید.');
+      return;
+    }
+
+    const isStandalone = newProdMode === 'standalone';
+    const trimmedSourceUrl = newProdSourceUrl.trim();
+    if (!isStandalone && !isValidSupplierProductUrl(trimmedSourceUrl)) {
+      setProductFormError(
+        'برای محصول متصل به میهن‌استور باید لینک کامل صفحه محصول را وارد کنید (یا حالت «محصول اختصاصی مستقل» را انتخاب نمایید).'
+      );
+      return;
+    }
+
+    const srcPriceNum = isStandalone ? 0 : Math.max(0, Math.round(parseNumericInput(newProdSourcePrice)));
     const marginNum = Math.max(
       0,
-      Number(newProdCashMarginPct) || (config.defaultCashMarginPercent ?? 40)
+      parseNumericInput(newProdCashMarginPct) || (config.defaultCashMarginPercent ?? 40)
     );
     const stepNum: 10000 | 50000 = Number(newProdRoundStep) === 50000 ? 50000 : 10000;
-    const calculatedFinal =
-      srcPriceNum > 0
+
+    const explicitPriceNum = Math.max(0, Math.round(parseNumericInput(newProdPrice)));
+    const priceNum =
+      !isStandalone && srcPriceNum > 0 && explicitPriceNum <= 0
         ? calculateSmartFinalPrice(srcPriceNum, marginNum, stepNum)
-        : Math.max(10000, Number(newProdPrice) || 950000);
-    const priceNum = calculatedFinal;
-    const compareNum = Number(newProdComparePrice) || undefined;
-    const stockNum = Math.max(0, Number(newProdStock) || 10);
+        : explicitPriceNum;
+
+    if (priceNum < 1000) {
+      setProductFormError('لطفاً قیمت فروش نهایی معتبر (حداقل ۱,۰۰۰ تومان) وارد کنید.');
+      return;
+    }
+
+    const compareRaw = Math.max(0, Math.round(parseNumericInput(newProdComparePrice)));
+    const compareNum = compareRaw > priceNum ? compareRaw : undefined;
+    const stockNum = Math.max(0, Math.round(parseNumericInput(newProdStock)));
     const selectedCatMeta =
       categories.find((c) => c.id === newProdCategory) ?? categories[0];
 
-    const created: Product = {
-      id: `vrv-prod-${Date.now()}`,
-      sku: `VRV-${Math.floor(1000 + Math.random() * 9000)}`,
-      title: newProdTitle.trim(),
-      englishSubtitle: 'Varvasayel Verified Edition',
+    const existingProd = editingProductId
+      ? products.find((p) => p.id === editingProductId)
+      : undefined;
+
+    const mainImageUrl =
+      newProdImage.trim() || existingProd?.image || '/assets/products/prod-01.jpg';
+    const allImages = Array.from(
+      new Set([mainImageUrl, ...newProdGallery.map((g) => g.trim()).filter(Boolean)])
+    );
+
+    const parsedSpecs = newProdSpecsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const sepIdx = line.indexOf(':') >= 0 ? line.indexOf(':') : line.indexOf('：');
+        if (sepIdx > 0) {
+          return {
+            label: line.slice(0, sepIdx).trim(),
+            value: line.slice(sepIdx + 1).trim(),
+          };
+        }
+        return { label: 'ویژگی', value: line };
+      })
+      .filter((s) => s.label && s.value);
+
+    const finalSpecs =
+      parsedSpecs.length > 0
+        ? parsedSpecs
+        : [
+            { label: 'برند و اصالت', value: newProdBrand.trim() || 'وروسایل اورجینال' },
+            {
+              label: 'تامین و موجودی',
+              value: isStandalone ? 'انبار اختصاصی وروسایل' : 'تامین مستقیم مرجع',
+            },
+            { label: 'ضمانت خرید', value: '۷ روز ضمانت بازگشت وجه بی‌قید و شرط' },
+          ];
+
+    const variantPalette = ['#4F46E5', '#0F172A', '#0D9488', '#D97706', '#E11D48', '#6D28D9'];
+    const parsedVariants = newProdVariantsText
+      .split(/[،,\n]+/)
+      .map((v) => v.trim())
+      .filter(Boolean)
+      .map((name, idx) => ({
+        id: `v-${idx + 1}`,
+        name,
+        hex: variantPalette[idx % variantPalette.length],
+      }));
+
+    const finalVariants =
+      parsedVariants.length > 0
+        ? parsedVariants
+        : existingProd?.variants && existingProd.variants.length > 0
+        ? existingProd.variants
+        : [{ id: 'v-default', name: 'نسخه اصلی اورجینال', hex: '#4F46E5' }];
+
+    const shortDescText =
+      newProdDesc.trim() ||
+      'کیفیت ساخت ممتاز با گارانتی اصالت و سلامت فیزیکی وروسایل و ارسال سریع به سراسر ایران.';
+    const fullDescText = newProdFullDesc.trim() || shortDescText;
+
+    const payloadProduct: Product = {
+      ...(existingProd ?? {}),
+      id: existingProd?.id ?? `vrv-prod-${Date.now()}`,
+      sku:
+        newProdSku.trim() ||
+        existingProd?.sku ||
+        `VRV-${isStandalone ? 'OWN' : 'MS'}-${Math.floor(1000 + Math.random() * 9000)}`,
+      title: cleanTitle,
+      englishSubtitle:
+        existingProd?.englishSubtitle ||
+        (isStandalone ? 'Varvasayel Exclusive Product' : 'Varvasayel Verified Edition'),
       category: selectedCatMeta?.id ?? 'home_living',
       subcategory:
         newProdSubcategory.trim() ||
@@ -1234,35 +1518,70 @@ export function AdminDashboardView({
         'کالای منتخب',
       brand: newProdBrand.trim() || 'وروسایل اورجینال',
       price: priceNum,
-      compareAtPrice: compareNum && compareNum > priceNum ? compareNum : undefined,
+      compareAtPrice: compareNum,
       stock: stockNum,
       inStock: stockNum > 0,
-      sourceUrl: newProdSourceUrl.trim() || 'https://mihanstore.net/',
-      sourcePrice: srcPriceNum > 0 ? srcPriceNum : Math.round((priceNum * 0.8) / 5000) * 5000,
-      cashMarginPercent: marginNum,
+      sourceUrl: isStandalone ? '' : trimmedSourceUrl,
+      sourcePrice: isStandalone ? 0 : srcPriceNum,
+      cashMarginPercent: isStandalone ? 0 : marginNum,
       roundStep: stepNum,
-      autoSync: newProdAutoSync,
+      autoSync: isStandalone ? false : newProdAutoSync,
       needsReview: false,
-      featured: true,
-      image: newProdImage.trim() || '/assets/products/prod-01.jpg',
-      shortDescription: newProdDesc.trim(),
-      description: newProdDesc.trim(),
-      warranty: 'گارانتی سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل',
-      specs: [
-        { label: 'برند و اصالت', value: newProdBrand.trim() || 'وروسایل اورجینال' },
-        { label: 'ضمانت خرید', value: '۷ روز ضمانت بازگشت وجه بی‌قید و شرط' },
-        { label: 'شیوه پرداخت', value: 'درگاه آنلاین بانکی شاپرک' },
-      ],
-      variants: [
-        { id: 'v-default', name: 'مدل اصلی استودیویی', hex: '#4F46E5' },
-      ],
+      pendingSourcePrice: null,
+      featured: existingProd?.featured ?? true,
+      image: mainImageUrl,
+      images: allImages,
+      shortDescription: shortDescText,
+      description: fullDescText,
+      warranty:
+        newProdWarranty.trim() || 'گارانتی اصالت و سلامت فیزیکی و ۷ روز ضمانت بازگشت وروسایل',
+      specs: finalSpecs,
+      variants: finalVariants,
     };
 
-    onUpdateProducts([created, ...products]);
-    setNewProdTitle('');
-    setNewProdSubcategory('');
-    setShowAddProductModal(false);
-    showToast(`محصول جدید «${created.title}» با قیمت هوشمند ${formatToman(created.price)} تومان منتشر شد.`);
+    setIsSavingProduct(true);
+    try {
+      const res = await fetch('/api/store.php?action=admin_upsert_product', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ product: payloadProduct }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setProductFormError(
+          data?.error || 'ذخیره محصول در دیتابیس سرور ناموفق بود. لطفاً مجدد تلاش کنید.'
+        );
+        return;
+      }
+
+      const savedCanonical: Product = {
+        ...payloadProduct,
+        ...(data.product && typeof data.product === 'object' ? data.product : {}),
+      };
+
+      const nextList = existingProd
+        ? products.map((p) => (p.id === savedCanonical.id ? savedCanonical : p))
+        : [savedCanonical, ...products];
+
+      onUpdateProducts(nextList);
+      setShowAddProductModal(false);
+      setEditingProductId(null);
+      showToast(
+        existingProd
+          ? `تغییرات محصول «${savedCanonical.title}» با موفقیت ذخیره شد ✓`
+          : isStandalone
+          ? `محصول اختصاصی مستقل «${savedCanonical.title}» با قیمت ${formatToman(savedCanonical.price)} تومان ثبت و منتشر شد (محافظت‌شده در برابر سینک خودکار) ✓`
+          : `محصول متصل به میهن‌استور «${savedCanonical.title}» با قیمت ${formatToman(savedCanonical.price)} تومان ثبت و منتشر شد ✓`
+      );
+    } catch {
+      setProductFormError('خطا در ارتباط با سرور هنگام ذخیره محصول.');
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
   const handleImportWooCsvFile = (e: ChangeEvent<HTMLInputElement>) => {
@@ -2473,7 +2792,7 @@ jobs:
 
                 <button
                   type="button"
-                  onClick={() => setShowAddProductModal(true)}
+                  onClick={() => openAddProductModal('standalone')}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
                 >
                   <PackagePlus className="w-4 h-4" />
@@ -2818,7 +3137,7 @@ jobs:
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
                     <button
                       type="button"
-                      onClick={() => setShowAddProductModal(true)}
+                      onClick={() => openAddProductModal('standalone')}
                       className="rounded-2xl border border-teal-200 bg-[#F0FDFA] hover:bg-[#CCFBF1]/60 p-4 text-right space-y-1.5 transition-all hover:-translate-y-0.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between">
@@ -3969,8 +4288,8 @@ jobs:
 
                     <button
                       type="button"
-                      onClick={() => setShowAddProductModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold transition-colors"
+                      onClick={() => openAddProductModal('standalone')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                       <span>افزودن کالای جدید</span>
@@ -4009,6 +4328,39 @@ jobs:
                       [
                         ['all', `همه (${toPersianDigits(products.length)})`],
                         [
+                          'mihanstore',
+                          `میهن‌استور (${toPersianDigits(mihanStoreProductsCount)})`,
+                        ],
+                        [
+                          'standalone',
+                          `اختصاصی مستقل (${toPersianDigits(standaloneProductsCount)})`,
+                        ],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setProductSourceFilter(key)}
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer ${
+                          productSourceFilter === key
+                            ? key === 'standalone'
+                              ? 'bg-[#6D28D9] text-white'
+                              : key === 'mihanstore'
+                              ? 'bg-teal-600 text-white'
+                              : 'bg-[#141229] text-white'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-[#FAF9F6] p-1 gap-1">
+                    {(
+                      [
+                        ['all', `همه (${toPersianDigits(products.length)})`],
+                        [
                           'in_stock',
                           `موجود (${toPersianDigits(
                             products.filter((p) => p.stock > 0 && p.inStock !== false).length
@@ -4026,7 +4378,7 @@ jobs:
                         key={key}
                         type="button"
                         onClick={() => setProductStockFilter(key)}
-                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-colors ${
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer ${
                           productStockFilter === key
                             ? key === 'out_of_stock'
                               ? 'bg-rose-600 text-white'
@@ -4087,24 +4439,24 @@ jobs:
                       <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
                       <div>
                         <p className="text-xs font-black text-emerald-950">
-                          ارتباط زنده با مرجع میهن‌استور فعال است (بررسی خودکار روزانه هر ۲۴ ساعت + سپر نوسان ۱۵٪)
+                          همگام‌سازی خودکار ۴ نوبت با میهن‌استور فعال است (محصولات اختصاصی فروشگاه کاملاً محافظت‌شده‌اند)
                         </p>
                         <p className="text-[11px] text-emerald-800 mt-0.5">
-                          کالاهای تطبیق‌یافته در مرجع:{' '}
+                          کالاهای متصل به میهن‌استور:{' '}
                           <strong className="font-mono-num">
-                            {toPersianDigits(mihanSyncReport.matchedInReference)}
+                            {toPersianDigits(mihanStoreProductsCount)}
                           </strong>{' '}
-                          از {toPersianDigits(mihanSyncReport.totalCatalogProducts)} کالا · موجود در مرجع:{' '}
+                          · محصولات اختصاصی مستقل:{' '}
+                          <strong className="font-mono-num text-[#6D28D9]">
+                            {toPersianDigits(standaloneProductsCount)}
+                          </strong>{' '}
+                          · کل موجود:{' '}
                           <strong className="font-mono-num">
                             {toPersianDigits(mihanSyncReport.inStockCount)}
                           </strong>{' '}
-                          · ناموجود‌شده در مرجع:{' '}
+                          · ناموجود:{' '}
                           <strong className="font-mono-num">
                             {toPersianDigits(mihanSyncReport.outOfStockCount)}
-                          </strong>{' '}
-                          · هشدار نوسان بالای ۱۵٪:{' '}
-                          <strong className="font-mono-num">
-                            {toPersianDigits(mihanSyncReport.volatilityShieldAlertsCount)}
                           </strong>
                         </p>
                       </div>
@@ -4236,11 +4588,11 @@ jobs:
                         <button
                           type="button"
                           onClick={() => {
+                            openAddProductModal('standalone');
                             setNewProdPrice(String(recommendedSellPrice));
                             setNewProdComparePrice(
                               String(Math.ceil((recommendedSellPrice * 1.18) / 1000) * 1000)
                             );
-                            setShowAddProductModal(true);
                           }}
                           className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2 text-xs font-extrabold transition-colors"
                         >
@@ -4263,8 +4615,9 @@ jobs:
                       prod.cashMarginPercent ?? config.defaultCashMarginPercent ?? 40;
                     const effectiveRoundStep: 10000 | 50000 =
                       prod.roundStep === 50000 ? 50000 : 10000;
-                    const isAutoSyncOn = prod.autoSync !== false;
-                    const isFlaggedReview = Boolean(prod.needsReview);
+                    const isStandalone = isStandaloneProduct(prod);
+                    const isAutoSyncOn = !isStandalone;
+                    const isFlaggedReview = Boolean(prod.needsReview) && !isStandalone;
 
                     return (
                       <div
@@ -4340,12 +4693,14 @@ jobs:
                                 )}
                                 <span
                                   className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
-                                    isAutoSyncOn
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-slate-200 text-slate-600'
+                                    isStandalone
+                                      ? 'bg-[#EDE9FE] text-[#5B21B6] border border-[#DDD6FE]'
+                                      : 'bg-emerald-100 text-emerald-800'
                                   }`}
                                 >
-                                  {isAutoSyncOn ? 'سینک خودکار فعال' : 'سینک دستی'}
+                                  {isStandalone
+                                    ? 'محصول اختصاصی (مستقل)'
+                                    : 'میهن‌استور (سینک ۴ نوبت)'}
                                 </span>
                               </div>
                               <button
@@ -4463,9 +4818,17 @@ jobs:
                             <div className="flex items-center gap-1.5 pt-4">
                               <button
                                 type="button"
+                                onClick={() => openEditProductModal(prod)}
+                                title="ویرایش کامل محصول (تصویر، توضیحات، مشخصات)"
+                                className="p-2 rounded-xl bg-[#F5F3FF] border border-[#DDD6FE] text-[#6D28D9] hover:bg-[#EDE9FE] transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => onSelectProduct(prod)}
                                 title="مشاهده در فروشگاه"
-                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-[#6D28D9]"
+                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-[#6D28D9] cursor-pointer"
                               >
                                 <ExternalLink className="w-4 h-4" />
                               </button>
@@ -4473,7 +4836,7 @@ jobs:
                                 type="button"
                                 onClick={() => handleDeleteProduct(prod.id, prod.title)}
                                 title="حذف کالا"
-                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200"
+                                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -4481,7 +4844,27 @@ jobs:
                           </div>
                         </div>
 
-                        {/* Smart Pricing Engine Row: source_url, source_price, cash_margin_percent, round_step, auto_sync */}
+                        {/* Standalone Product Control Strip vs MihanStore Smart Pricing Engine Row */}
+                        {isStandalone ? (
+                          <div className="pt-3 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2 text-[11px] font-bold text-[#5B21B6]">
+                              <ShieldCheck className="w-4 h-4 text-[#6D28D9] shrink-0" />
+                              <span>
+                                محصول اختصاصی و مستقل از میهن‌استور — قیمت و موجودی این کالا در همگام‌سازی ۴ نوبت تغییر نمی‌کند.
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openEditProductModal(prod)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-[#F5F3FF] border border-[#DDD6FE] text-[#5B21B6] px-3 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>ویرایش تصویر، توضیحات و مشخصات</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
                         <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
                           <div className="lg:col-span-4">
                             <label className="block text-[10px] font-extrabold text-slate-500 mb-1">
@@ -4490,7 +4873,7 @@ jobs:
                             <input
                               type="url"
                               dir="ltr"
-                              value={prod.sourceUrl ?? 'https://mihanstore.net/'}
+                              value={prod.sourceUrl ?? ''}
                               onChange={(e) =>
                                 handleInlineProductChange(
                                   prod.id,
@@ -4498,7 +4881,7 @@ jobs:
                                   e.target.value
                                 )
                               }
-                              placeholder="https://mihanstore.net/..."
+                              placeholder="https://mihanstore.net/product.php?id=..."
                               className="ds-input w-full !bg-white px-2.5 py-1.5 text-[11px] font-mono text-left text-slate-700"
                             />
                           </div>
@@ -4529,7 +4912,7 @@ jobs:
                                 حاشیه سود نقدی (٪)
                               </label>
                               <div className="flex items-center gap-1">
-                                {[15, 25, 35].map((preset) => (
+                                {[15, 25, 40].map((preset) => (
                                   <button
                                     key={preset}
                                     type="button"
@@ -4609,6 +4992,7 @@ jobs:
                             </label>
                           </div>
                         </div>
+                        )}
                       </div>
                     );
                   })}
@@ -7967,7 +8351,7 @@ jobs:
       </div>
 
       {/* =====================================================================
-          ADD NEW PRODUCT MODAL
+          DUAL-MODE ADD / EDIT PRODUCT MODAL (STANDALONE & MIHANSTORE)
          ===================================================================== */}
       <AnimatePresence>
         {showAddProductModal && (
@@ -7976,32 +8360,139 @@ jobs:
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setShowAddProductModal(false)}
+              onClick={() => !isSavingProduct && setShowAddProductModal(false)}
               className="fixed inset-0 bg-[#0F0D26]/75 backdrop-blur-xs"
             />
             <motion.form
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              onSubmit={handleAddNewProduct}
-              className="relative z-10 w-full max-w-xl rounded-[28px] bg-white border border-slate-200 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              onSubmit={handleSaveProductForm}
+              className="relative z-10 w-full max-w-3xl rounded-[28px] bg-white border border-slate-200 p-5 sm:p-7 shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto"
             >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-[#141229]">
-                  افزودن محصول جدید به فروشگاه
-                </h3>
+              {/* Modal Header */}
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-10 h-10 rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                    {editingProductId ? (
+                      <Edit3 className="w-5 h-5" />
+                    ) : (
+                      <PackagePlus className="w-5 h-5" />
+                    )}
+                  </span>
+                  <div>
+                    <h3 className="text-base font-black text-[#141229]">
+                      {editingProductId
+                        ? 'ویرایش کامل محصول در فروشگاه'
+                        : 'افزودن محصول جدید به فروشگاه'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      می‌توانید محصول اختصاصی مستقل از میهن‌استور یا محصول متصل به همگام‌سازی ۴ نوبت ثبت کنید.
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
+                  disabled={isSavingProduct}
                   onClick={() => setShowAddProductModal(false)}
-                  className="text-slate-400 hover:text-slate-700"
+                  className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
+              {/* Dual-Mode Selector Cards: Standalone vs MihanStore */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewProdMode('standalone');
+                    setNewProdAutoSync(false);
+                    setProductFormError(null);
+                  }}
+                  className={`rounded-2xl border-2 p-3.5 text-right transition-all cursor-pointer ${
+                    newProdMode === 'standalone'
+                      ? 'border-[#6D28D9] bg-[#F5F3FF] shadow-xs'
+                      : 'border-slate-200 bg-[#FAF9F6] hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#141229]">
+                      <ShieldCheck
+                        className={`w-4 h-4 ${
+                          newProdMode === 'standalone'
+                            ? 'text-[#6D28D9]'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <span>محصول اختصاصی فروشگاه (مستقل)</span>
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                        newProdMode === 'standalone'
+                          ? 'bg-[#6D28D9] text-white'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      بدون وابستگی به میهن‌استور
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+                    مناسب کالاهای شخصی یا تامین‌کننده دلخواه؛ قیمت و موجودی فقط به دست شما تغییر می‌کند و در سینک ۴ نوبت دست نمی‌خورد.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewProdMode('mihanstore');
+                    setNewProdAutoSync(true);
+                    setProductFormError(null);
+                  }}
+                  className={`rounded-2xl border-2 p-3.5 text-right transition-all cursor-pointer ${
+                    newProdMode === 'mihanstore'
+                      ? 'border-[#0D9488] bg-[#F0FDFA] shadow-xs'
+                      : 'border-slate-200 bg-[#FAF9F6] hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#141229]">
+                      <RefreshCw
+                        className={`w-4 h-4 ${
+                          newProdMode === 'mihanstore'
+                            ? 'text-[#0D9488]'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <span>متصل به میهن‌استور (خودکار)</span>
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                        newProdMode === 'mihanstore'
+                          ? 'bg-[#0D9488] text-white'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      سینک ۴ نوبت روزانه
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+                    با لینک صفحه محصول در میهن‌استور متصل می‌شود و قیمت (با سود دلخواه) و موجودی آن خودکار به‌روز می‌ماند.
+                  </p>
+                </button>
+              </div>
+
+              {productFormError && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-extrabold text-rose-700 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{productFormError}</span>
+                </div>
+              )}
+
+              {/* Section 1: Core Product Identity */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
                     نام کامل محصول *
                   </label>
                   <input
@@ -8015,7 +8506,7 @@ jobs:
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
                     دپارتمان اصلی *
                   </label>
                   <select
@@ -8032,199 +8523,475 @@ jobs:
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
                     زیردسته
                   </label>
                   <input
                     type="text"
+                    list="admin-subcat-suggestions"
                     value={newProdSubcategory}
                     onChange={(e) => setNewProdSubcategory(e.target.value)}
-                    placeholder="مثلاً: نوشیدنی‌ساز"
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
+                    placeholder="مثلاً: نوشیدنی‌ساز یا انتخاب از لیست"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
+                  />
+                  <datalist id="admin-subcat-suggestions">
+                    {(
+                      categories.find((c) => c.id === newProdCategory)?.subcategories ?? []
+                    ).map((sub) => (
+                      <option key={sub} value={sub} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    برند / تولیدکننده
+                  </label>
+                  <input
+                    type="text"
+                    value={newProdBrand}
+                    onChange={(e) => setNewProdBrand(e.target.value)}
+                    placeholder="مثلاً: شیائومی، فیلیپس یا وروسایل اورجینال"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    لینک محصول در مرجع میهن‌استور (source_url)
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    کد کالا / SKU (اختیاری — در صورت خالی بودن خودکار ساخته می‌شود)
                   </label>
                   <input
-                    type="url"
+                    type="text"
                     dir="ltr"
-                    value={newProdSourceUrl}
-                    onChange={(e) => setNewProdSourceUrl(e.target.value)}
-                    placeholder="https://mihanstore.net/..."
+                    value={newProdSku}
+                    onChange={(e) => setNewProdSku(e.target.value)}
+                    placeholder="مثلاً: VRV-OWN-1050"
                     className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono text-left"
                   />
                 </div>
+              </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    قیمت خرید مرجع (تومان - source_price)
-                  </label>
-                  <input
-                    type="number"
-                    dir="ltr"
-                    value={newProdSourcePrice}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNewProdSourcePrice(val);
-                      const srcNum = Math.max(0, Number(val) || 0);
-                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 40);
-                      const stNum: 10000 | 50000 =
-                        Number(newProdRoundStep) === 50000 ? 50000 : 10000;
-                      if (srcNum > 0) {
-                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
-                        setNewProdPrice(String(autoFinal));
-                      }
-                    }}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    درصد سود نقدی (cash_margin_percent ٪)
-                  </label>
-                  <input
-                    type="number"
-                    dir="ltr"
-                    value={newProdCashMarginPct}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNewProdCashMarginPct(val);
-                      const srcNum = Math.max(0, Number(newProdSourcePrice) || 0);
-                      const mNum = Math.max(0, Number(val) || 0);
-                      const stNum: 10000 | 50000 =
-                        Number(newProdRoundStep) === 50000 ? 50000 : 10000;
-                      if (srcNum > 0) {
-                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
-                        setNewProdPrice(String(autoFinal));
-                      }
-                    }}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-emerald-700"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    گام رندسازی (round_step)
-                  </label>
-                  <select
-                    value={newProdRoundStep}
-                    onChange={(e) => {
-                      const val = e.target.value === '50000' ? '50000' : '10000';
-                      setNewProdRoundStep(val);
-                      const srcNum = Math.max(0, Number(newProdSourcePrice) || 0);
-                      const mNum = Math.max(0, Number(newProdCashMarginPct) || 40);
-                      const stNum: 10000 | 50000 = val === '50000' ? 50000 : 10000;
-                      if (srcNum > 0) {
-                        const autoFinal = calculateSmartFinalPrice(srcNum, mNum, stNum);
-                        setNewProdPrice(String(autoFinal));
-                      }
-                    }}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-bold"
-                  >
-                    <option value="10000">رند به بالا تا ۱۰,۰۰۰ تومان</option>
-                    <option value="50000">رند به بالا تا ۵۰,۰۰۰ تومان</option>
-                  </select>
-                </div>
-
-                <div className="flex items-center pt-5">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newProdAutoSync}
-                      onChange={(e) => setNewProdAutoSync(e.target.checked)}
-                      className="w-4 h-4 rounded accent-[#6D28D9]"
-                    />
-                    <span className="text-xs font-extrabold text-slate-700">
-                      همگام‌سازی خودکار روزانه با میهن‌استور (auto_sync)
+              {/* Section 2: MihanStore Sync Fields (ONLY shown in MihanStore mode!) */}
+              {newProdMode === 'mihanstore' && (
+                <div className="rounded-2xl border border-teal-200 bg-[#F0FDFA]/70 p-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[#0F766E] flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      تنظیمات اتصال و همگام‌سازی خودکار با میهن‌استور
                     </span>
-                  </label>
-                </div>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newProdAutoSync}
+                        onChange={(e) => setNewProdAutoSync(e.target.checked)}
+                        className="w-4 h-4 rounded accent-[#0D9488]"
+                      />
+                      <span className="text-[11px] font-extrabold text-[#0F766E]">
+                        همگام‌سازی ۴ نوبت فعال باشد
+                      </span>
+                    </label>
+                  </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        لینک صفحه محصول در میهن‌استور (source_url) *
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        required
+                        value={newProdSourceUrl}
+                        onChange={(e) => setNewProdSourceUrl(e.target.value)}
+                        placeholder="https://mihanstore.net/product.php?id=12345"
+                        className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        قیمت خرید مرجع (تومان)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        dir="ltr"
+                        value={newProdSourcePrice}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewProdSourcePrice(val);
+                          const srcNum = Math.max(0, Math.round(parseNumericInput(val)));
+                          const mNum = Math.max(
+                            0,
+                            parseNumericInput(newProdCashMarginPct) || 40
+                          );
+                          const stNum: 10000 | 50000 =
+                            Number(newProdRoundStep) === 50000 ? 50000 : 10000;
+                          if (srcNum > 0) {
+                            setNewProdPrice(
+                              String(calculateSmartFinalPrice(srcNum, mNum, stNum))
+                            );
+                          }
+                        }}
+                        placeholder="مثلاً: 1150000"
+                        className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          سود نقدی (٪)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={newProdCashMarginPct}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setNewProdCashMarginPct(val);
+                            const srcNum = Math.max(
+                              0,
+                              Math.round(parseNumericInput(newProdSourcePrice))
+                            );
+                            const mNum = Math.max(0, parseNumericInput(val));
+                            const stNum: 10000 | 50000 =
+                              Number(newProdRoundStep) === 50000 ? 50000 : 10000;
+                            if (srcNum > 0) {
+                              setNewProdPrice(
+                                String(calculateSmartFinalPrice(srcNum, mNum, stNum))
+                              );
+                            }
+                          }}
+                          className="ds-input w-full !bg-white px-3 py-2.5 text-xs font-mono-num font-bold text-emerald-700 text-left"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          گام رندسازی
+                        </label>
+                        <select
+                          value={newProdRoundStep}
+                          onChange={(e) => {
+                            const val = e.target.value === '50000' ? '50000' : '10000';
+                            setNewProdRoundStep(val);
+                            const srcNum = Math.max(
+                              0,
+                              Math.round(parseNumericInput(newProdSourcePrice))
+                            );
+                            const mNum = Math.max(
+                              0,
+                              parseNumericInput(newProdCashMarginPct) || 40
+                            );
+                            const stNum: 10000 | 50000 = val === '50000' ? 50000 : 10000;
+                            if (srcNum > 0) {
+                              setNewProdPrice(
+                                String(calculateSmartFinalPrice(srcNum, mNum, stNum))
+                              );
+                            }
+                          }}
+                          className="ds-input w-full !bg-white px-2.5 py-2.5 text-xs font-bold"
+                        >
+                          <option value="10000">۱۰,۰۰۰ ت</option>
+                          <option value="50000">۵۰,۰۰۰ ت</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Section 3: Pricing & Stock */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    قیمت فروش نهایی محاسبه‌شده (تومان) *
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    قیمت فروش نهایی (تومان) *
                   </label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
                     required
                     value={newProdPrice}
                     onChange={(e) => setNewProdPrice(e.target.value)}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-[#6D28D9]"
+                    placeholder="مثلاً: 1450000"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-[#6D28D9] text-left"
                   />
+                  {parseNumericInput(newProdPrice) > 0 && (
+                    <span className="block text-[10.5px] font-bold text-[#6D28D9] mt-1 tabular-nums">
+                      {formatToman(Math.round(parseNumericInput(newProdPrice)))} تومان
+                    </span>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    قیمت قبل از تخفیف (تومان)
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    قیمت قبل از تخفیف (اختیاری)
                   </label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
                     value={newProdComparePrice}
                     onChange={(e) => setNewProdComparePrice(e.target.value)}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num"
+                    placeholder="برای نمایش درصد تخفیف"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num text-left"
                   />
+                  {(() => {
+                    const pNum = Math.round(parseNumericInput(newProdPrice));
+                    const cNum = Math.round(parseNumericInput(newProdComparePrice));
+                    const discPct = calculateDiscountPercent(pNum, cNum);
+                    return discPct ? (
+                      <span className="inline-block rounded-md bg-rose-100 text-rose-700 px-2 py-0.5 text-[10px] font-black mt-1">
+                        {toPersianDigits(discPct)}٪ تخفیف نمایش داده می‌شود
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    موجودی اولیه انبار
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    موجودی انبار (عدد) *
                   </label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    required
                     value={newProdStock}
                     onChange={(e) => setNewProdStock(e.target.value)}
-                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num"
+                    placeholder="مثلاً: 10"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
+                  />
+                </div>
+              </div>
+
+              {/* Section 4: Real Product Image Upload + URL + Gallery */}
+              <div className="rounded-2xl border border-slate-200 bg-[#FAF9F6] p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-[#141229] flex items-center gap-1.5">
+                    <ImagePlus className="w-4 h-4 text-[#6D28D9]" />
+                    <span>تصویر اصلی و گالری تصاویر محصول</span>
+                  </span>
+                  <span className="text-[10.5px] text-slate-500">
+                    JPG / PNG / WebP — حداکثر ۵ مگابایت
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3.5">
+                  <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white border border-slate-200 flex items-center justify-center shrink-0 shadow-2xs">
+                    {newProdImage.trim() ? (
+                      <SafeImage
+                        src={newProdImage.trim()}
+                        alt="پیش‌نمایش تصویر اصلی"
+                        compact
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImagePlus className="w-6 h-6 text-slate-300" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 w-full space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold transition-colors shadow-2xs">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {isUploadingProductImage
+                            ? 'در حال آپلود روی سرور...'
+                            : 'آپلود تصویر اصلی از سیستم'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          disabled={isUploadingProductImage}
+                          onChange={(e) => handleUploadProductImage(e, 'main')}
+                          className="hidden"
+                        />
+                      </label>
+
+                      <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 px-3 py-2 text-xs font-extrabold transition-colors">
+                        <Plus className="w-3.5 h-3.5 text-[#0D9488]" />
+                        <span>افزودن عکس به گالری</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          disabled={isUploadingProductImage}
+                          onChange={(e) => handleUploadProductImage(e, 'gallery')}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newProdImage}
+                      onChange={(e) => setNewProdImage(e.target.value)}
+                      placeholder="یا آدرس مستقیم تصویر (https://... یا /uploads/products/...)"
+                      className="ds-input w-full !bg-white px-3 py-2 text-[11px] font-mono text-left"
+                    />
+                  </div>
+                </div>
+
+                {/* Optional Gallery Thumbnails & Quick URL Add */}
+                <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newProdGalleryUrlDraft}
+                      onChange={(e) => setNewProdGalleryUrlDraft(e.target.value)}
+                      placeholder="افزودن لینک تصویر اضافه به گالری (اختیاری)"
+                      className="ds-input flex-1 !bg-white px-3 py-1.5 text-[11px] font-mono text-left"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const u = newProdGalleryUrlDraft.trim();
+                        if (!u) return;
+                        setNewProdGallery((prev) => (prev.includes(u) ? prev : [...prev, u]));
+                        setNewProdGalleryUrlDraft('');
+                      }}
+                      className="rounded-xl bg-slate-800 hover:bg-slate-900 text-white px-3 py-1.5 text-[11px] font-extrabold shrink-0 cursor-pointer"
+                    >
+                      + افزودن
+                    </button>
+                  </div>
+
+                  {newProdGallery.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {newProdGallery.map((gUrl, idx) => (
+                        <div
+                          key={`${gUrl}-${idx}`}
+                          className="relative w-14 h-14 rounded-xl overflow-hidden bg-white border border-slate-200 group"
+                        >
+                          <SafeImage
+                            src={gUrl}
+                            alt={`گالری ${idx + 1}`}
+                            compact
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewProdGallery((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="حذف عکس گالری"
+                            className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center opacity-90 hover:opacity-100 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Section 5: Descriptions, Warranty, Variants & Specs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    گارانتی و اصالت
+                  </label>
+                  <input
+                    type="text"
+                    value={newProdWarranty}
+                    onChange={(e) => setNewProdWarranty(e.target.value)}
+                    placeholder="گارانتی اصالت و سلامت فیزیکی وروسایل"
+                    className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    تصویر محصول
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    رنگ‌ها / مدل‌های قابل انتخاب (با ویرگول جدا کنید — اختیاری)
                   </label>
-                  <select
-                    value={newProdImage}
-                    onChange={(e) => setNewProdImage(e.target.value)}
+                  <input
+                    type="text"
+                    value={newProdVariantsText}
+                    onChange={(e) => setNewProdVariantsText(e.target.value)}
+                    placeholder="مثلاً: مشکی مات، نقره‌ای، سفید"
                     className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
-                  >
-                    {products.slice(0, 12).map((p, idx) => (
-                      <option key={p.id} value={p.image}>
-                        تصویر استودیویی شماره {toPersianDigits(idx + 1)} ({p.subcategory})
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    توضیح کوتاه محصول
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    توضیح کوتاه (نمایش در کارت و بالای صفحه محصول)
                   </label>
                   <textarea
                     rows={2}
                     value={newProdDesc}
                     onChange={(e) => setNewProdDesc(e.target.value)}
+                    placeholder="خلاصه جذاب از ویژگی‌های کلیدی این محصول..."
+                    className="ds-input w-full !bg-[#FAF9F6] p-3 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    توضیحات کامل محصول (اختیاری)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={newProdFullDesc}
+                    onChange={(e) => setNewProdFullDesc(e.target.value)}
+                    placeholder="توضیحات تخصصی و کاربردی محصول برای صفحه جزئیات..."
+                    className="ds-input w-full !bg-[#FAF9F6] p-3 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    مشخصات فنی (هر خط یک ویژگی به فرمت عنوان: مقدار — اختیاری)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={newProdSpecsText}
+                    onChange={(e) => setNewProdSpecsText(e.target.value)}
+                    placeholder={"جنس بدنه: استیل ضدزنگ\nتوان مصرفی: ۱۲۰۰ وات\nوزن: ۱.۴ کیلوگرم"}
                     className="ds-input w-full !bg-[#FAF9F6] p-3 text-xs"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddProductModal(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
-                >
-                  انصراف
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2 text-xs font-extrabold"
-                >
-                  ثبت و انتشار محصول در فروشگاه
-                </button>
+              {/* Modal Footer Buttons */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                <span className="text-[11px] font-bold text-slate-500">
+                  {newProdMode === 'standalone'
+                    ? '✓ ثبت به عنوان محصول اختصاصی (بدون تغییر در همگام‌سازی ۴ نوبت)'
+                    : '✓ ثبت با اتصال مستقیم به همگام‌سازی خودکار میهن‌استور'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingProduct}
+                    onClick={() => setShowAddProductModal(false)}
+                    className="rounded-xl border border-slate-200 hover:bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-600 cursor-pointer"
+                  >
+                    انصراف
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProduct || isUploadingProductImage}
+                    className={`rounded-xl px-5 py-2.5 text-xs font-black text-white shadow-sm transition-colors cursor-pointer disabled:opacity-60 ${
+                      newProdMode === 'standalone'
+                        ? 'bg-[#6D28D9] hover:bg-[#5B21B6]'
+                        : 'bg-[#0D9488] hover:bg-[#0F766E]'
+                    }`}
+                  >
+                    {isSavingProduct
+                      ? 'در حال ذخیره در دیتابیس...'
+                      : editingProductId
+                      ? 'ذخیره تغییرات محصول'
+                      : newProdMode === 'standalone'
+                      ? 'ثبت و انتشار محصول اختصاصی'
+                      : 'ثبت و اتصال به میهن‌استور'}
+                  </button>
+                </div>
               </div>
             </motion.form>
           </div>

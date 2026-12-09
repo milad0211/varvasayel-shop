@@ -974,6 +974,15 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'sync_mihanstore.php') {
             WHERE auto_sync = 1
               AND source_url IS NOT NULL
               AND TRIM(source_url) != ''
+              AND LOWER(TRIM(source_url)) NOT IN (
+                  'https://mihanstore.net',
+                  'https://mihanstore.net/',
+                  'http://mihanstore.net',
+                  'http://mihanstore.net/',
+                  'https://www.mihanstore.net',
+                  'https://www.mihanstore.net/'
+              )
+              AND LOWER(TRIM(source_url)) LIKE 'http%://%/%'
             ORDER BY updated_at ASC
             LIMIT :lim
         ");
@@ -989,8 +998,17 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'sync_mihanstore.php') {
         $details = [];
 
         foreach ($products as $idx => $prod) {
+            if ((int)($prod['auto_sync'] ?? 0) !== 1) {
+                continue;
+            }
             $sourceUrl = trim((string)($prod['source_url'] ?? ''));
-            if ($sourceUrl === '' || strpos($sourceUrl, 'http') !== 0) {
+            $normLower = strtolower(rtrim($sourceUrl, '/'));
+            if (
+                $sourceUrl === ''
+                || preg_match('/^https?:\/\/[^\/]+\/.+/i', $sourceUrl) !== 1
+                || $normLower === 'https://mihanstore.net'
+                || $normLower === 'http://mihanstore.net'
+            ) {
                 continue;
             }
 

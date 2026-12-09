@@ -1044,21 +1044,46 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
                 : (isset($p['cash_margin_percent']) ? (float)$p['cash_margin_percent'] : 40.00);
             $roundStep = max(100, (int)($p['roundStep'] ?? $p['round_step'] ?? 10000));
 
+            $rawSourceUrl = trim((string)($p['sourceUrl'] ?? $p['source_url'] ?? ''));
+            $normalizedSourceLower = strtolower(rtrim($rawSourceUrl, '/'));
+            $hasRealSupplierUrl = (
+                $rawSourceUrl !== ''
+                && preg_match('/^https?:\/\/[^\/]+\/.+/i', $rawSourceUrl) === 1
+                && $normalizedSourceLower !== 'https://mihanstore.net'
+                && $normalizedSourceLower !== 'http://mihanstore.net'
+                && $normalizedSourceLower !== 'https://www.mihanstore.net'
+                && $normalizedSourceLower !== 'http://www.mihanstore.net'
+            );
+
+            $autoSyncVal = array_key_exists('autoSync', $p)
+                ? ((int)(bool)$p['autoSync'])
+                : (array_key_exists('auto_sync', $p) ? ((int)(bool)$p['auto_sync']) : ($hasRealSupplierUrl ? 1 : 0));
+
+            // Strict isolation: standalone products (autoSync=0 or empty/root URL) NEVER get fabricated MihanStore links
+            if (!$hasRealSupplierUrl) {
+                $autoSyncVal = 0;
+                $cleanSourceUrl = '';
+            } else {
+                $cleanSourceUrl = $rawSourceUrl;
+            }
+
             $explicitSourcePrice = isset($p['sourcePrice'])
                 ? (int)$p['sourcePrice']
                 : (isset($p['source_price']) ? (int)$p['source_price'] : 0);
 
-            if ($explicitSourcePrice > 0 && !empty($p['recalculateFromSource'])) {
+            if ($autoSyncVal === 1 && $explicitSourcePrice > 0 && !empty($p['recalculateFromSource'])) {
                 $sourcePrice = $explicitSourcePrice;
                 $finalPrice = (int)(ceil(($sourcePrice * (1.0 + ($cashMarginPercent / 100.0))) / $roundStep) * $roundStep);
-            } elseif ($explicitSourcePrice > 0 && $rawIncomingPrice <= 0) {
+            } elseif ($autoSyncVal === 1 && $explicitSourcePrice > 0 && $rawIncomingPrice <= 0) {
                 $sourcePrice = $explicitSourcePrice;
                 $finalPrice = (int)(ceil(($sourcePrice * (1.0 + ($cashMarginPercent / 100.0))) / $roundStep) * $roundStep);
             } else {
                 $finalPrice = $rawIncomingPrice;
                 $sourcePrice = $explicitSourcePrice > 0
                     ? $explicitSourcePrice
-                    : (int)(round(($finalPrice / (1.0 + ($cashMarginPercent / 100.0))) / 1000) * 1000);
+                    : ($autoSyncVal === 1
+                        ? (int)(round(($finalPrice / (1.0 + ($cashMarginPercent / 100.0))) / 1000) * 1000)
+                        : 0);
             }
 
             $pendingSourcePrice = array_key_exists('pendingSourcePrice', $p)
@@ -1067,14 +1092,15 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
 
             $stockQty = max(0, (int)($p['stock'] ?? $p['stock_qty'] ?? 0));
             $imageUrl = (string)($p['image'] ?? $p['image_url'] ?? '');
-            $imagesArr = isset($p['images']) && is_array($p['images']) ? $p['images'] : [$imageUrl];
+            $imagesArr = isset($p['images']) && is_array($p['images']) && count($p['images']) > 0
+                ? array_values(array_filter(array_map(fn($u) => trim((string)$u), $p['images'])))
+                : ($imageUrl !== '' ? [$imageUrl] : []);
 
-            $autoSyncVal = array_key_exists('autoSync', $p)
-                ? ((int)(bool)$p['autoSync'])
-                : (array_key_exists('auto_sync', $p) ? ((int)(bool)$p['auto_sync']) : 1);
-            $needsReviewVal = array_key_exists('needsReview', $p)
-                ? ((int)(bool)$p['needsReview'])
-                : (!empty($p['needs_review']) ? 1 : 0);
+            $needsReviewVal = $autoSyncVal === 0
+                ? 0
+                : (array_key_exists('needsReview', $p)
+                    ? ((int)(bool)$p['needsReview'])
+                    : (!empty($p['needs_review']) ? 1 : 0));
 
             $slug = buildProductUniqueSlug($pid, $sku, $title);
             $prodStmt->execute([
@@ -1090,9 +1116,9 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
                 ':description'          => (string)($p['description'] ?? ''),
                 ':image_url'            => $imageUrl,
                 ':images_json'          => json_encode($imagesArr, JSON_UNESCAPED_UNICODE),
-                ':source_url'           => (string)($p['sourceUrl'] ?? $p['source_url'] ?? ('https://mihanstore.net/product/' . $slug)),
+                ':source_url'           => $cleanSourceUrl,
                 ':source_price'         => $sourcePrice,
-                ':pending_source_price' => $pendingSourcePrice,
+                ':pending_source_price' => $autoSyncVal === 0 ? null : $pendingSourcePrice,
                 ':cash_margin_percent'  => $cashMarginPercent,
                 ':round_step'           => $roundStep,
                 ':final_price'          => $finalPrice,

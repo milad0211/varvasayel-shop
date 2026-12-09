@@ -1464,21 +1464,46 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
 
     $now = time();
     $products = loadAllProductsFromPdo($pdo);
-    $autoSyncProds = array_filter($products, fn($p) => ($p['autoSync'] ?? true) !== false && !empty($p['sourceUrl']));
+    $isMihanSyncedProduct = static function (array $p): bool {
+        if (($p['autoSync'] ?? false) === false) {
+            return false;
+        }
+        $u = trim((string)($p['sourceUrl'] ?? ''));
+        $low = strtolower(rtrim($u, '/'));
+        return $u !== ''
+            && preg_match('/^https?:\/\/[^\/]+\/.+/i', $u) === 1
+            && $low !== 'https://mihanstore.net'
+            && $low !== 'http://mihanstore.net'
+            && $low !== 'https://www.mihanstore.net'
+            && $low !== 'http://www.mihanstore.net';
+    };
+    $autoSyncProds = array_filter($products, $isMihanSyncedProduct);
+    $standaloneProductsCount = count($products) - count($autoSyncProds);
     $inStockCount = count(array_filter($products, fn($p) => (int)($p['stock'] ?? 0) > 0 && ($p['inStock'] ?? true) !== false));
     $outOfStockCount = count($products) - $inStockCount;
     $needsReviewCount = count(array_filter($products, fn($p) => !empty($p['needsReview']) && (int)($p['stock'] ?? 0) > 0));
 
     $directSyncSummary = null;
     if ($forceSync) {
-        // Execute our real MihanStore sync engine (batch of up to 25 items per interactive HTTP call to stay inside PHP timeout)
+        // Execute our real MihanStore sync engine (strictly skips standalone products with auto_sync=0 or empty/root URL)
         require_once __DIR__ . '/sync_mihanstore.php';
         $batchLimit = max(5, min(50, (int)($_GET['limit'] ?? 25)));
         $syncRows = $pdo->query("
             SELECT id, sku, slug, title, source_url, source_price, pending_source_price,
                    cash_margin_percent, round_step, final_price, stock_qty, in_stock, auto_sync, needs_review
             FROM products
-            WHERE auto_sync = 1 AND source_url IS NOT NULL AND TRIM(source_url) != ''
+            WHERE auto_sync = 1
+              AND source_url IS NOT NULL
+              AND TRIM(source_url) != ''
+              AND LOWER(TRIM(source_url)) NOT IN (
+                  'https://mihanstore.net',
+                  'https://mihanstore.net/',
+                  'http://mihanstore.net',
+                  'http://mihanstore.net/',
+                  'https://www.mihanstore.net',
+                  'https://www.mihanstore.net/'
+              )
+              AND LOWER(TRIM(source_url)) LIKE 'http%://%/%'
             ORDER BY updated_at ASC, id ASC
             LIMIT {$batchLimit}
         ")->fetchAll(PDO::FETCH_ASSOC);
@@ -1567,15 +1592,16 @@ if ($action === 'mihanstore_sync_status' || $action === 'sync_mihanstore' || $ac
 
     $report = [
         'autoDailySyncEnabled'          => true,
-        'syncIntervalHours'             => 8,
-        'scheduleDescription'           => '۳ نوبت در شبانه‌روز (۰۴:۰۰، ۱۲:۰۰ و ۲۰:۰۰ به وقت تهران)',
+        'syncIntervalHours'             => 6,
+        'scheduleDescription'           => '۴ نوبت در شبانه‌روز (۰۳:۵۳، ۰۹:۵۳، ۱۵:۵۳ و ۱۹:۵۳ به وقت تهران)',
         'lastSyncAt'                    => $lastSyncIso,
         'lastSyncAtFa'                  => formatMysqlTimestampToJalaliTehran($lastSyncIso, true),
         'lastSyncEpoch'                 => strtotime($lastSyncIso) ?: $now,
-        'nextScheduledSyncAt'           => date('c', $now + 28800),
+        'nextScheduledSyncAt'           => date('c', $now + 21600),
         'totalCatalogProducts'          => count($products),
         'matchedInReference'            => count($autoSyncProds),
-        'unmatchedDiscontinuedCount'    => count($products) - count($autoSyncProds),
+        'standaloneProductsCount'       => $standaloneProductsCount,
+        'unmatchedDiscontinuedCount'    => $standaloneProductsCount,
         'inStockCount'                  => $inStockCount,
         'outOfStockCount'               => $outOfStockCount,
         'priceUpdatedCount'             => $directSyncSummary ? $directSyncSummary['updatedCount'] : (int)($lastMeta['updatedCount'] ?? 0),
@@ -4134,6 +4160,73 @@ if ($method === 'POST') {
         echo json_encode([
             'ok'  => true,
             'sms' => $smsSvc->getStatusSummary(),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7H-4) ADMIN-ONLY ATOMIC SINGLE-PRODUCT UPSERT (?action=admin_upsert_product)
+    // Creates or updates ONE product (standalone or MihanStore-linked) directly in MySQL
+    // without touching or risking any other product row in the catalog.
+    if ($action === 'admin_upsert_product') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $prodIn = isset($body['product']) && is_array($body['product']) ? $body['product'] : null;
+        if (!$prodIn || trim((string)($prodIn['title'] ?? '')) === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'اطلاعات محصول (از جمله نام کالا) ناقص است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $pid = trim((string)($prodIn['id'] ?? ''));
+        if ($pid === '') {
+            $pid = 'vrv-prod-' . time() . '-' . random_int(100, 999);
+        }
+        $prodIn['id'] = $pid;
+
+        // Enforce strict standalone isolation when mode is standalone / autoSync=false / sourceUrl empty
+        $rawSrc = trim((string)($prodIn['sourceUrl'] ?? ''));
+        $lowSrc = strtolower(rtrim($rawSrc, '/'));
+        $validSupplier = (
+            $rawSrc !== ''
+            && preg_match('/^https?:\/\/[^\/]+\/.+/i', $rawSrc) === 1
+            && $lowSrc !== 'https://mihanstore.net'
+            && $lowSrc !== 'http://mihanstore.net'
+            && $lowSrc !== 'https://www.mihanstore.net'
+            && $lowSrc !== 'http://www.mihanstore.net'
+        );
+        $autoSyncFlag = !empty($prodIn['autoSync']) && $validSupplier;
+        $prodIn['autoSync'] = $autoSyncFlag;
+        $prodIn['sourceUrl'] = $autoSyncFlag ? $rawSrc : '';
+        if (!$autoSyncFlag) {
+            $prodIn['needsReview'] = false;
+            $prodIn['pendingSourcePrice'] = null;
+        }
+
+        $priceInt = max(1000, (int)($prodIn['price'] ?? 0));
+        $prodIn['price'] = $priceInt;
+        $stockInt = max(0, (int)($prodIn['stock'] ?? 0));
+        $prodIn['stock'] = $stockInt;
+        $prodIn['inStock'] = $stockInt > 0;
+
+        runIdempotentJsonToMysqlMigration($pdo, $dbDriver, ['products' => [$prodIn]]);
+
+        // Reload canonical persisted product row from MySQL
+        $allReloaded = loadAllProductsFromPdo($pdo);
+        $savedProd = null;
+        foreach ($allReloaded as $rp) {
+            if (($rp['id'] ?? '') === $pid) {
+                $savedProd = $rp;
+                break;
+            }
+        }
+
+        echo json_encode([
+            'ok'      => true,
+            'product' => $savedProd ?? $prodIn,
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
