@@ -455,6 +455,95 @@ export function AdminDashboardView({
   const [gwDraft, setGwDraft] = useState<PaymentGatewayConfig>(gatewayConfig);
   const [gwDraftDirty, setGwDraftDirty] = useState(false);
   const [isSavingGateway, setIsSavingGateway] = useState(false);
+
+  // Isolated Local Draft for Promotional Free-Shipping Campaign & Base Shipping Settings
+  const [shippingDraft, setShippingDraft] = useState(() => ({
+    enabled: Boolean(config.freeShippingCampaignEnabled),
+    scope: (config.freeShippingCampaignScope === 'all' ? 'all' : 'pishtaz') as 'pishtaz' | 'all',
+    label: config.freeShippingCampaignLabel || 'جشنواره ارسال رایگان وروسایل',
+    threshold: String(config.freeShippingThreshold ?? 3500000),
+    baseCost: String(config.baseShippingCost ?? 65000),
+  }));
+  const [shippingDraftDirty, setShippingDraftDirty] = useState(false);
+  const [isSavingShippingConfig, setIsSavingShippingConfig] = useState(false);
+
+  useEffect(() => {
+    if (shippingDraftDirty) return;
+    setShippingDraft({
+      enabled: Boolean(config.freeShippingCampaignEnabled),
+      scope: config.freeShippingCampaignScope === 'all' ? 'all' : 'pishtaz',
+      label: config.freeShippingCampaignLabel || 'جشنواره ارسال رایگان وروسایل',
+      threshold: String(config.freeShippingThreshold ?? 3500000),
+      baseCost: String(config.baseShippingCost ?? 65000),
+    });
+  }, [
+    config.freeShippingCampaignEnabled,
+    config.freeShippingCampaignScope,
+    config.freeShippingCampaignLabel,
+    config.freeShippingThreshold,
+    config.baseShippingCost,
+    shippingDraftDirty,
+  ]);
+
+  const handleSaveShippingConfig = async (
+    overridePatch?: Partial<{
+      enabled: boolean;
+      scope: 'pishtaz' | 'all';
+      label: string;
+      threshold: string;
+      baseCost: string;
+    }>
+  ) => {
+    const nextDraft = { ...shippingDraft, ...(overridePatch ?? {}) };
+    setShippingDraft(nextDraft);
+    setIsSavingShippingConfig(true);
+    try {
+      const thresholdNum = Math.max(0, Math.round(parseNumericInput(nextDraft.threshold)));
+      const baseCostNum = Math.max(0, Math.round(parseNumericInput(nextDraft.baseCost)));
+      const cleanLabel = nextDraft.label.trim() || 'جشنواره ارسال رایگان وروسایل';
+
+      const res = await fetch('/api/store.php?action=admin_save_shipping_config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          freeShippingCampaignEnabled: nextDraft.enabled,
+          freeShippingCampaignScope: nextDraft.scope,
+          freeShippingCampaignLabel: cleanLabel,
+          freeShippingThreshold: thresholdNum,
+          baseShippingCost: baseCostNum,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        setShippingDraftDirty(false);
+        onUpdateConfig({
+          ...config,
+          freeShippingCampaignEnabled: nextDraft.enabled,
+          freeShippingCampaignScope: nextDraft.scope,
+          freeShippingCampaignLabel: cleanLabel,
+          freeShippingThreshold: thresholdNum,
+          baseShippingCost: baseCostNum,
+        });
+        showToast(
+          nextDraft.enabled
+            ? `کمپین ارسال رایگان (${
+                nextDraft.scope === 'all' ? 'پست پیشتاز + تیپاکس' : 'پست پیشتاز'
+              }) فعال و روی سایت زنده اعمال شد ✓`
+            : 'تنظیمات ارسال ذخیره شد (حالت عادی بدون کمپین ارسال رایگان فعال است) ✓'
+        );
+      } else {
+        showToast(data?.error || 'خطا در ذخیره تنظیمات ارسال روی سرور.');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور جهت ذخیره تنظیمات ارسال.');
+    } finally {
+      setIsSavingShippingConfig(false);
+    }
+  };
   const [isTestingGateway, setIsTestingGateway] = useState(false);
 
   useEffect(() => {
@@ -2829,6 +2918,19 @@ jobs:
 
               {/* Left Side (RTL End): Calm, Focused Daily Store Actions */}
               <div className="flex items-center gap-2 flex-wrap">
+                {config.freeShippingCampaignEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('marketing')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 px-3 py-2 text-xs font-black transition-colors cursor-pointer"
+                    title="کلیک برای مدیریت یا خاموش کردن آفر ارسال رایگان"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <Truck className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>آفر ارسال رایگان فعال است</span>
+                  </button>
+                )}
+
                 {totalActionAlerts > 0 && (
                   <button
                     type="button"
@@ -6953,6 +7055,179 @@ jobs:
                ================================================================= */}
             {activeSection === 'marketing' && (
               <div className="space-y-6">
+                {/* Promotional Free-Shipping Offer Control (Special Campaigns & Offers Only) */}
+                <div
+                  className={`rounded-[28px] border-2 p-5 sm:p-7 space-y-5 shadow-2xs transition-colors ${
+                    shippingDraft.enabled
+                      ? 'bg-emerald-50/50 border-emerald-300'
+                      : 'bg-white border-[#E2E8F0]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200/70 pb-4">
+                    <div className="flex items-start gap-3">
+                      <span
+                        className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                          shippingDraft.enabled
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-[#F5F3FF] text-[#6D28D9]'
+                        }`}
+                      >
+                        <Truck className="w-5 h-5" />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base sm:text-lg font-black text-[#141229]">
+                            آفر و کمپین ارسال رایگان سراسری (شرایط ویژه)
+                          </h2>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${
+                              shippingDraft.enabled
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {shippingDraft.enabled
+                              ? 'فعال — ارسال رایگان روی سایت روشن است'
+                              : 'غیرفعال (حالت عادی فروشگاه)'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                          این قابلیت مخصوص جشنواره‌ها و آفرهای زمان‌دار است. هر زمان روشن کنید، هزینه پست در سبد خرید و درگاه بانکی شاپرک به‌صورت خودکار ۰ تومان می‌شود و با خاموش کردن، تعرفه عادی برمی‌گردد.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Prominent 1-Click Campaign Toggle Switch */}
+                    <button
+                      type="button"
+                      disabled={isSavingShippingConfig}
+                      onClick={() =>
+                        handleSaveShippingConfig({ enabled: !shippingDraft.enabled })
+                      }
+                      className={`inline-flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-xs font-black transition-all shadow-xs cursor-pointer disabled:opacity-60 shrink-0 ${
+                        shippingDraft.enabled
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          shippingDraft.enabled
+                            ? 'bg-white'
+                            : 'bg-emerald-200 animate-pulse'
+                        }`}
+                      />
+                      <span>
+                        {isSavingShippingConfig
+                          ? 'در حال اعمال روی سرور...'
+                          : shippingDraft.enabled
+                          ? 'خاموش کردن ارسال رایگان (بازگشت به حالت عادی)'
+                          : 'فعال‌سازی آفر ارسال رایگان'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Scope & Campaign Details + Normal Mode Threshold */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div className="lg:col-span-4 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-700">
+                        دامنه رایگان شدن هنگام فعال بودن آفر
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShippingDraftDirty(true);
+                            setShippingDraft((prev) => ({ ...prev, scope: 'pishtaz' }));
+                          }}
+                          className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-all cursor-pointer ${
+                            shippingDraft.scope === 'pishtaz'
+                              ? 'border-[#6D28D9] bg-[#F5F3FF] text-[#5B21B6]'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          فقط پست پیشتاز
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShippingDraftDirty(true);
+                            setShippingDraft((prev) => ({ ...prev, scope: 'all' }));
+                          }}
+                          className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-all cursor-pointer ${
+                            shippingDraft.scope === 'all'
+                              ? 'border-[#6D28D9] bg-[#F5F3FF] text-[#5B21B6]'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          پیشتاز + تیپاکس
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-3 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-700">
+                        عنوان نمایشی آفر در سبد خرید
+                      </label>
+                      <input
+                        type="text"
+                        value={shippingDraft.label}
+                        onChange={(e) => {
+                          setShippingDraftDirty(true);
+                          setShippingDraft((prev) => ({ ...prev, label: e.target.value }));
+                        }}
+                        placeholder="مثلاً: جشنواره ارسال رایگان شب یلدا"
+                        className="ds-input w-full !bg-white px-3 py-2 text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-2 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-700">
+                        تعرفه عادی پیشتاز (تومان)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        dir="ltr"
+                        value={shippingDraft.baseCost}
+                        onChange={(e) => {
+                          setShippingDraftDirty(true);
+                          setShippingDraft((prev) => ({ ...prev, baseCost: e.target.value }));
+                        }}
+                        className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold text-left"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-2 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-700">
+                        سقف ارسال رایگان عادی (تومان)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        dir="ltr"
+                        value={shippingDraft.threshold}
+                        onChange={(e) => {
+                          setShippingDraftDirty(true);
+                          setShippingDraft((prev) => ({ ...prev, threshold: e.target.value }));
+                        }}
+                        className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold text-left"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-1">
+                      <button
+                        type="button"
+                        disabled={isSavingShippingConfig}
+                        onClick={() => handleSaveShippingConfig()}
+                        className="w-full rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3 py-2.5 text-xs font-black transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        ذخیره
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Discount Coupons Manager with Global/Per-Customer Limits & Live Usage Analytics */}
                 <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-3">

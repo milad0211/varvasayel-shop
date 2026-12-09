@@ -320,8 +320,10 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $tipaxCost = (int)($appConfig['commerce']['tipax_shipping_cost_toman'] ?? 95000);
 
         $shippingMethod = ((string)($body['shippingMethod'] ?? 'pishtaz')) === 'tipax' ? 'tipax' : 'pishtaz';
+        $freeCampaignOn = !empty($cfg['freeShippingCampaignEnabled']);
+        $freeCampaignScope = (($cfg['freeShippingCampaignScope'] ?? 'pishtaz') === 'all') ? 'all' : 'pishtaz';
 
-        // Support free-shipping products (explicitly marked "(ارسال رایگان)" in title) and temporary 2,000-Toman gateway test product
+        // Support promotional free-shipping campaign, free-shipping items ("ارسال رایگان"), and temporary 2,000-Toman gateway test product
         $allGatewayTestItems = !empty($validatedItems);
         $allFreeShippingItems = !empty($validatedItems);
         foreach ($validatedItems as $vi) {
@@ -338,6 +340,8 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         }
 
         if ($allGatewayTestItems) {
+            $shippingCost = 0;
+        } elseif ($freeCampaignOn && ($freeCampaignScope === 'all' || $shippingMethod === 'pishtaz')) {
             $shippingCost = 0;
         } else {
             $shippingCost = $shippingMethod === 'tipax'

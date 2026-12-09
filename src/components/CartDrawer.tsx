@@ -349,6 +349,12 @@ export function CartDrawer({
   const threshold = Number(config?.freeShippingThreshold) || 3500000;
   const baseCost = Number(config?.baseShippingCost) || 65000;
 
+  const freeCampaignOn = Boolean(config?.freeShippingCampaignEnabled);
+  const freeCampaignScope: 'pishtaz' | 'all' =
+    config?.freeShippingCampaignScope === 'all' ? 'all' : 'pishtaz';
+  const freeCampaignLabel =
+    (config?.freeShippingCampaignLabel || '').trim() || 'جشنواره ارسال رایگان وروسایل';
+
   const allGatewayTestItems =
     resolvedItems.length > 0 &&
     resolvedItems.every((it) => it.product.id === 'vrv-prod-1796845673501');
@@ -361,26 +367,34 @@ export function CartDrawer({
     );
 
   const freeShippingRemaining =
-    allFreeShippingItems ? 0 : Math.max(0, threshold - afterDiscount);
+    freeCampaignOn || allFreeShippingItems
+      ? 0
+      : Math.max(0, threshold - afterDiscount);
 
   const basePishtazCost =
     resolvedItems.length === 0 || freeShippingRemaining === 0
       ? 0
       : baseCost;
+  const baseTipaxCost =
+    resolvedItems.length === 0 ||
+    allGatewayTestItems ||
+    (freeCampaignOn && freeCampaignScope === 'all')
+      ? 0
+      : 95000;
   const shippingCost =
     resolvedItems.length === 0 || allGatewayTestItems
       ? 0
       : shippingMethod === 'tipax'
-      ? 95000
+      ? baseTipaxCost
       : basePishtazCost;
 
   const total = Math.max(0, afterDiscount + shippingCost);
   const totalRials = total * 10; // Official Iranian Banking unit (IRR)
 
-  const progressPct = Math.min(
-    100,
-    Math.round((afterDiscount / Math.max(1, threshold)) * 100)
-  );
+  const progressPct =
+    freeShippingRemaining === 0
+      ? 100
+      : Math.min(100, Math.round((afterDiscount / Math.max(1, threshold)) * 100));
 
   const normalizeCouponInput = (raw: string) =>
     raw
@@ -1025,9 +1039,25 @@ export function CartDrawer({
                    STEP 1: CART ITEMS, STOCK CHECK & COUPON
                   ============================================================= */
                 <div className="space-y-4">
-                  <div className="rounded-2xl border border-slate-200 bg-[#FAF9F6] p-3.5">
-                    <p className="text-xs font-extrabold text-slate-700 tabular-nums">
-                      {freeShippingRemaining === 0
+                  <div
+                    className={`rounded-2xl border p-3.5 ${
+                      freeCampaignOn
+                        ? 'border-emerald-300 bg-emerald-50/80'
+                        : 'border-slate-200 bg-[#FAF9F6]'
+                    }`}
+                  >
+                    <p
+                      className={`text-xs font-extrabold tabular-nums ${
+                        freeCampaignOn ? 'text-emerald-900' : 'text-slate-700'
+                      }`}
+                    >
+                      {freeCampaignOn
+                        ? `🎉 ${freeCampaignLabel} فعال است — ${
+                            freeCampaignScope === 'all'
+                              ? 'ارسال پست پیشتاز و تیپاکس برای شما کاملاً رایگان شد!'
+                              : 'ارسال پست پیشتاز این سفارش برای شما کاملاً رایگان شد!'
+                          }`
+                        : freeShippingRemaining === 0
                         ? '✓ ارسال پستی این سفارش برای شما کاملاً رایگان شد!'
                         : `با افزودن ${formatToman(freeShippingRemaining)} تومان دیگر، ارسال پست پیشتاز رایگان می‌شود.`}
                     </p>
@@ -1370,7 +1400,9 @@ export function CartDrawer({
                         </div>
                         <span className="text-xs font-black text-[#0D9488] tabular-nums">
                           {basePishtazCost === 0
-                            ? 'رایگان'
+                            ? freeCampaignOn
+                              ? 'رایگان (آفر ویژه)'
+                              : 'رایگان'
                             : `${formatToman(basePishtazCost)} تومان`}
                         </span>
                       </label>
@@ -1398,8 +1430,16 @@ export function CartDrawer({
                             </span>
                           </div>
                         </div>
-                        <span className="text-xs font-black text-[#141229] tabular-nums">
-                          {formatToman(95000)} تومان
+                        <span
+                          className={`text-xs font-black tabular-nums ${
+                            baseTipaxCost === 0 ? 'text-[#0D9488]' : 'text-[#141229]'
+                          }`}
+                        >
+                          {baseTipaxCost === 0
+                            ? freeCampaignOn
+                              ? 'رایگان (آفر ویژه)'
+                              : 'رایگان'
+                            : `${formatToman(baseTipaxCost)} تومان`}
                         </span>
                       </label>
                     </div>

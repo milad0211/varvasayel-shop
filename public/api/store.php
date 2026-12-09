@@ -4568,6 +4568,47 @@ if ($method === 'POST') {
         exit;
     }
 
+    // 7H-6) ADMIN-ONLY ATOMIC SHIPPING & FREE-SHIPPING CAMPAIGN CONFIG (?action=admin_save_shipping_config)
+    if ($action === 'admin_save_shipping_config') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $existingCfg = pdoGetSetting($pdo, 'config', []);
+        if (!is_array($existingCfg)) {
+            $existingCfg = [];
+        }
+
+        $campaignEnabled = !empty($body['freeShippingCampaignEnabled']);
+        $campaignScope = (($body['freeShippingCampaignScope'] ?? 'pishtaz') === 'all') ? 'all' : 'pishtaz';
+        $campaignLabel = mb_substr(trim(strip_tags((string)($body['freeShippingCampaignLabel'] ?? ''))), 0, 120);
+        if ($campaignLabel === '') {
+            $campaignLabel = 'جشنواره ارسال رایگان وروسایل';
+        }
+        $threshold = isset($body['freeShippingThreshold'])
+            ? max(0, (int)$body['freeShippingThreshold'])
+            : (int)($existingCfg['freeShippingThreshold'] ?? 3500000);
+        $baseCost = isset($body['baseShippingCost'])
+            ? max(0, (int)$body['baseShippingCost'])
+            : (int)($existingCfg['baseShippingCost'] ?? 65000);
+
+        $existingCfg['freeShippingCampaignEnabled'] = $campaignEnabled;
+        $existingCfg['freeShippingCampaignScope'] = $campaignScope;
+        $existingCfg['freeShippingCampaignLabel'] = $campaignLabel;
+        $existingCfg['freeShippingThreshold'] = $threshold;
+        $existingCfg['baseShippingCost'] = $baseCost;
+
+        pdoSetSetting($pdo, $dbDriver, 'config', $existingCfg);
+
+        echo json_encode([
+            'ok'     => true,
+            'config' => $existingCfg,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
     // 7I. STATE SYNCHRONIZATION IN PDO (?action=save)
     $token = getRequestAdminToken($body);
     $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $token, true);

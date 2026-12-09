@@ -294,6 +294,9 @@ export interface ThemeConfig {
   cityLabel: string;
   freeShippingThreshold: number;
   baseShippingCost: number;
+  freeShippingCampaignEnabled?: boolean;
+  freeShippingCampaignScope?: 'pishtaz' | 'all';
+  freeShippingCampaignLabel?: string;
   showTorobSyncBadge: boolean;
   // Smart Pricing Engine Global Defaults
   defaultCashMarginPercent?: number;
