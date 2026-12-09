@@ -348,16 +348,124 @@ class VarvasayelSmsService
     }
 
     /**
-     * Compatibility alias for order status / tracking notifications via template 316905.
+     * Sends a plain Persian SMS via SMS.ir dedicated line (/v1/send/bulk) for rich order status updates.
+     */
+    private function sendPlainTextSmsIr(string $apiKey, string $receptor, string $messageText): array
+    {
+        $lineRaw = trim((string)($this->config['sender'] ?? $this->config['line_number'] ?? '500033243106671'));
+        $lineDigits = preg_replace('/[^0-9]/', '', $lineRaw) ?? '';
+        if ($lineDigits === '') {
+            $lineDigits = '500033243106671';
+        }
+        $url = 'https://api.sms.ir/v1/send/bulk';
+        $headers = [
+            'x-api-key: ' . $apiKey,
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ];
+        $payload = [
+            'lineNumber'  => (int)$lineDigits,
+            'messageText' => $messageText,
+            'mobiles'     => [$receptor],
+        ];
+        $res = $this->postJson($url, $payload, $headers);
+        if ($res['ok']) {
+            return [
+                'ok'       => true,
+                'provider' => 'smsir',
+                'channel'  => 'bulk_line',
+                'status'   => $res['status'],
+                'packId'   => $res['json']['data']['packId'] ?? null,
+            ];
+        }
+        $smsStatus = (int)($res['json']['status'] ?? 0);
+        $msg = trim((string)($res['json']['message'] ?? ''));
+        return [
+            'ok'        => false,
+            'provider'  => 'smsir',
+            'channel'   => 'bulk_line',
+            'status'    => $res['status'],
+            'smsStatus' => $smsStatus,
+            'error'     => $msg !== '' ? $msg : 'ارسال پیامک از خط اختصاصی SMS.ir ناموفق بود.',
+        ];
+    }
+
+    /**
+     * Dispatches a customer SMS whenever Admin changes an order status (pending / processing / shipped / delivered)
+     * or saves a postal tracking code. Uses dual-layer delivery (Verify Service Template + Dedicated Line fallback)
+     * so every status change reliably reaches the customer.
      */
     public function sendOrderStatusUpdate(
         string $receptorMobile,
         string $orderCode,
-        string $statusLabel,
+        string $statusKey,
         string $postalTrackingCode = ''
     ): array {
-        $trackingValue = trim($postalTrackingCode) !== '' ? trim($postalTrackingCode) : $orderCode;
-        return $this->sendShippingNotification($receptorMobile, $orderCode, $trackingValue);
+        $receptor = self::normalizeIranMobile($receptorMobile);
+        if (!preg_match('/^09\d{9}$/', $receptor)) {
+            return ['ok' => false, 'code' => 'INVALID_MOBILE', 'error' => 'شماره موبایل مشتری معتبر نیست.'];
+        }
+        if (!$this->isEnabled()) {
+            return ['ok' => false, 'mode' => 'disabled', 'error' => 'سرویس پیامک فعال نیست.'];
+        }
+
+        $cleanOrderCode = trim($orderCode);
+        $cleanPostal = trim($postalTrackingCode);
+        $hasSeparatePostal = ($cleanPostal !== '' && strcasecmp($cleanPostal, $cleanOrderCode) !== 0);
+
+        $statusMessages = [
+            'pending'    => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} در وضعیت «ثبت اولیه و بررسی» قرار گرفت.\nپیگیری: https://varvasayel.ir",
+            'processing' => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} وارد مرحله «در حال بسته‌بندی و آماده‌سازی» شد.\nپیگیری: https://varvasayel.ir",
+            'shipped'    => $hasSeparatePostal
+                ? "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} تحویل پست شد.\nکد رهگیری پستی: {$cleanPostal}\nپیگیری: https://varvasayel.ir"
+                : "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} «تحویل پست شد» و در مسیر ارسال است.\nپیگیری: https://varvasayel.ir",
+            'delivered'  => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} با موفقیت «تحویل داده شد».\nاز خرید و اعتماد شما سپاسگزاریم! https://varvasayel.ir",
+        ];
+        $shortStatusToken = [
+            'pending'    => 'ثبت-اولیه',
+            'processing' => 'درحال-بسته‌بندی',
+            'shipped'    => 'ارسال-شده-با-پست',
+            'delivered'  => 'تحویل-داده-شد',
+        ][$statusKey] ?? 'بروزرسانی-شد';
+
+        $messageText = $statusMessages[$statusKey]
+            ?? "مشتری گرامی وروسایل، وضعیت سفارش شما با کد {$cleanOrderCode} بروزرسانی شد. پیگیری: https://varvasayel.ir";
+
+        $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        $apiKey   = trim((string)($this->config['api_key'] ?? ''));
+
+        if ($provider === 'smsir' || $provider === 'sms.ir') {
+            // 1. If shipped with a real postal tracking code, prioritize Verify Service Template 316905 (bypasses DND blacklist)
+            if ($statusKey === 'shipped' && $hasSeparatePostal) {
+                $verifyRes = $this->sendShippingNotification($receptor, $cleanOrderCode, $cleanPostal);
+                if (!empty($verifyRes['ok'])) {
+                    $verifyRes['channel'] = 'verify_template';
+                    return $verifyRes;
+                }
+                // Fallback to dedicated bulk line if verify template rejected
+                return $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
+            }
+
+            // 2. For all status changes (processing / shipped / delivered / pending), send full clear Persian status report via line
+            $bulkRes = $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
+            if (!empty($bulkRes['ok'])) {
+                return $bulkRes;
+            }
+
+            // 3. Automatic fallback to approved Verify Service Template 316905 if bulk line is unavailable on plan
+            $fallbackValue = $hasSeparatePostal ? $cleanPostal : $shortStatusToken;
+            $verifyFallback = $this->sendShippingNotification($receptor, $cleanOrderCode, $fallbackValue);
+            if (!empty($verifyFallback['ok'])) {
+                $verifyFallback['channel'] = 'verify_template_fallback';
+                return $verifyFallback;
+            }
+
+            return $bulkRes;
+        }
+
+        // Non-SMS.ir fallback
+        $trackingValue = $hasSeparatePostal ? $cleanPostal : $cleanOrderCode;
+        return $this->sendShippingNotification($receptor, $cleanOrderCode, $trackingValue);
     }
 
     /**

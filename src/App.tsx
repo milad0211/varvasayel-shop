@@ -819,67 +819,94 @@ export default function App() {
     }
   }, [wishlistIds, isCustomerLoggedIn, customerProfile]);
 
-  // Hydrate authoritative customer orders, tickets, wishlist & profile from MySQL
-  // Runs on initial mount when logged in, immediately after login, and whenever opening Account/Tracking
+  // Authoritative live hydration of logged-in customer's orders, tickets, wishlist & profile from MySQL
+  const refreshCustomerDataNow = useCallback(async () => {
+    if (!isCustomerLoggedIn) return;
+    const serverData = await fetchAuthenticatedCustomerData();
+    if (!serverData) return;
+
+    if (Array.isArray(serverData.orders)) {
+      setOrders((prev) => {
+        const next = isAdminSessionActive()
+          ? mergeOrdersByTrackingCode(serverData.orders!, prev)
+          : mergeOrdersByTrackingCode(serverData.orders!, []);
+        try {
+          window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+    }
+
+    if (Array.isArray(serverData.tickets)) {
+      setAllTickets((prev) => mergeTicketsById(serverData.tickets!, prev));
+    }
+
+    if (Array.isArray(serverData.wishlistIds)) {
+      const cleanServerIds = sanitizeWishlistIds(serverData.wishlistIds, true);
+      setWishlistIds(cleanServerIds);
+    }
+
+    setCustomerProfile((prev) => ({
+      ...prev,
+      ...(serverData.profile
+        ? {
+            id: serverData.profile.id || prev.id,
+            fullName: serverData.profile.fullName || prev.fullName,
+            phone: serverData.profile.phone || prev.phone,
+            email: serverData.profile.email || prev.email,
+            city: serverData.profile.city || prev.city,
+            nationalCode: serverData.profile.nationalCode || prev.nationalCode,
+            memberSince: serverData.profile.memberSince || prev.memberSince,
+            loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
+            addresses:
+              serverData.profile.addresses && serverData.profile.addresses.length > 0
+                ? serverData.profile.addresses
+                : prev.addresses,
+          }
+        : {}),
+      ...(Array.isArray(serverData.tickets)
+        ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
+        : {}),
+      ...(Array.isArray(serverData.wishlistIds)
+        ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
+        : {}),
+    }));
+  }, [isCustomerLoggedIn]);
+
+  // Re-hydrate immediately on login, view change, or customer tab switch (e.g. Overview -> Orders)
   useEffect(() => {
     if (!isCustomerLoggedIn) return;
-    let cancelled = false;
-    fetchAuthenticatedCustomerData().then((serverData) => {
-      if (cancelled || !serverData) return;
+    refreshCustomerDataNow();
+  }, [isCustomerLoggedIn, activeView, customerTab, refreshCustomerDataNow]);
 
-      if (Array.isArray(serverData.orders)) {
-        setOrders((prev) => {
-          const next = isAdminSessionActive()
-            ? mergeOrdersByTrackingCode(serverData.orders!, prev)
-            : mergeOrdersByTrackingCode(serverData.orders!, []);
-          try {
-            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
-          } catch {
-            // Ignore quota errors
-          }
-          return next;
-        });
-      }
+  // Live 6-second polling + instant window focus/visibility refresh while viewing Customer Panel or Tracking
+  useEffect(() => {
+    if (!isCustomerLoggedIn) return;
+    if (activeView !== 'account' && activeView !== 'tracking') return;
 
-      if (Array.isArray(serverData.tickets)) {
-        setAllTickets((prev) => mergeTicketsById(serverData.tickets!, prev));
-      }
+    const interval = window.setInterval(() => {
+      refreshCustomerDataNow();
+    }, 6000);
 
-      if (Array.isArray(serverData.wishlistIds)) {
-        const cleanServerIds = sanitizeWishlistIds(serverData.wishlistIds, true);
-        setWishlistIds(cleanServerIds);
-      }
-
-      setCustomerProfile((prev) => ({
-        ...prev,
-        ...(serverData.profile
-          ? {
-              id: serverData.profile.id || prev.id,
-              fullName: serverData.profile.fullName || prev.fullName,
-              phone: serverData.profile.phone || prev.phone,
-              email: serverData.profile.email || prev.email,
-              city: serverData.profile.city || prev.city,
-              nationalCode: serverData.profile.nationalCode || prev.nationalCode,
-              memberSince: serverData.profile.memberSince || prev.memberSince,
-              loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
-              addresses:
-                serverData.profile.addresses && serverData.profile.addresses.length > 0
-                  ? serverData.profile.addresses
-                  : prev.addresses,
-            }
-          : {}),
-        ...(Array.isArray(serverData.tickets)
-          ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
-          : {}),
-        ...(Array.isArray(serverData.wishlistIds)
-          ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
-          : {}),
-      }));
-    });
-    return () => {
-      cancelled = true;
+    const handleWindowFocus = () => {
+      refreshCustomerDataNow();
     };
-  }, [isCustomerLoggedIn, activeView]);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCustomerDataNow();
+      }
+    };
+
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isCustomerLoggedIn, activeView, refreshCustomerDataNow]);
 
   useEffect(() => {
     try {
@@ -1582,12 +1609,19 @@ export default function App() {
                       }}
                       onUpdateCustomer={handleUpdateCustomerProfile}
                       onOrderReceiptUpdated={(updatedOrderCode, patch) => {
-                        setOrders((prev) =>
-                          prev.map((o) =>
+                        setOrders((prev) => {
+                          const next = prev.map((o) =>
                             o.trackingCode === updatedOrderCode ? { ...o, ...patch } : o
-                          )
-                        );
+                          );
+                          try {
+                            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
+                          } catch {
+                            // Ignore
+                          }
+                          return next;
+                        });
                       }}
+                      onRefreshCustomerOrders={refreshCustomerDataNow}
                       onSelectProduct={handleOpenProduct}
                       onQuickAdd={(p, variantId) => {
                         handleAddToCart(p, variantId, 1);

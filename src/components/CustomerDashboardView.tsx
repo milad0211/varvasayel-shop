@@ -20,6 +20,7 @@ import {
   PhoneCall,
   Plus,
   Printer,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -68,6 +69,7 @@ interface CustomerDashboardViewProps {
   onTabChange?: (tab: CustomerTab) => void;
   onUpdateCustomer: (updated: CustomerProfile) => void;
   onOrderReceiptUpdated?: (orderCode: string, patch: Partial<Order>) => void;
+  onRefreshCustomerOrders?: () => Promise<void> | void;
   onSelectProduct: (product: Product) => void;
   onQuickAdd: (product: Product, variantId: string) => void;
   onToggleWishlist: (productId: string) => void;
@@ -114,6 +116,7 @@ export function CustomerDashboardView({
   onTabChange,
   onUpdateCustomer,
   onOrderReceiptUpdated,
+  onRefreshCustomerOrders,
   onSelectProduct,
   onQuickAdd,
   onToggleWishlist,
@@ -127,6 +130,17 @@ export function CustomerDashboardView({
   const [receiptRefDrafts, setReceiptRefDrafts] = useState<Record<string, string>>({});
   const [uploadingReceiptOrderCode, setUploadingReceiptOrderCode] = useState<string | null>(null);
   const [receiptFeedback, setReceiptFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+
+  const handleManualRefreshOrders = async () => {
+    if (!onRefreshCustomerOrders || isRefreshingOrders) return;
+    setIsRefreshingOrders(true);
+    try {
+      await onRefreshCustomerOrders();
+    } finally {
+      setIsRefreshingOrders(false);
+    }
+  };
 
   const handleUploadReceiptForOrder = async (
     order: Order,
@@ -470,7 +484,18 @@ export function CustomerDashboardView({
       });
       const data = await res.json();
       if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
-        setLookedUpOrder(data.orders[0] as Order);
+        const freshOrder = data.orders[0] as Order;
+        setLookedUpOrder(freshOrder);
+        // Immediately mirror fresh live status & tracking code into the customer's Orders list too
+        onOrderReceiptUpdated?.(freshOrder.trackingCode, {
+          status: freshOrder.status,
+          postalTrackingCode: freshOrder.postalTrackingCode,
+          paymentStatus: freshOrder.paymentStatus,
+          paymentRefId: freshOrder.paymentRefId,
+          receiptImageUrl: freshOrder.receiptImageUrl,
+          receiptRef: freshOrder.receiptRef,
+          receiptNote: freshOrder.receiptNote,
+        });
       } else {
         // Also check local orders state with strict 11-digit phone match
         const localMatch = orders.find(
@@ -1221,20 +1246,37 @@ export function CustomerDashboardView({
                ----------------------------------------------------------------- */}
             {activeTab === 'orders' && (
               <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-5 shadow-2xs">
-                <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-black text-[#141229]">
                         سفارش‌ها، پیگیری مرسولات پستی و فاکتورهای من
                       </h2>
-                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-emerald-700">
-                        اختصاصی حساب {customer.fullName}
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-emerald-700 inline-flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        <span>همگام‌سازی زنده · {customer.fullName}</span>
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
                       رهگیری لحظه‌ای ۴ مرحله‌ای مرسولات پستی، شماره تراکنش بانکی شاپرک (RefID) و دریافت فاکتور رسمی
                     </p>
                   </div>
+
+                  {onRefreshCustomerOrders && (
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshOrders}
+                      disabled={isRefreshingOrders}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F3FF] hover:bg-[#EDE9FE] border border-[#DDD6FE] text-[#5B21B6] px-3.5 py-2 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isRefreshingOrders ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {isRefreshingOrders ? 'در حال بروزرسانی...' : 'بروزرسانی لحظه‌ای وضعیت'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="space-y-5">

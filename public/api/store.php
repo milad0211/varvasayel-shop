@@ -4074,11 +4074,14 @@ if ($method === 'POST') {
             : null;
         $postalCodeTrack = trim((string)($body['postalTrackingCode'] ?? ''));
         $shippingSmsSent = false;
+        $smsChannel = null;
+        $smsError = null;
 
         if ($orderCode !== '') {
-            $prevStmt = $pdo->prepare("SELECT phone, tracking_code FROM orders WHERE order_code = :code LIMIT 1");
+            $prevStmt = $pdo->prepare("SELECT status, phone, tracking_code FROM orders WHERE order_code = :code LIMIT 1");
             $prevStmt->execute([':code' => $orderCode]);
             $prevOrderRow = $prevStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            $prevStatus = trim((string)($prevOrderRow['status'] ?? ''));
             $prevTrackingCode = trim((string)($prevOrderRow['tracking_code'] ?? ''));
             $custPhone = trim((string)($prevOrderRow['phone'] ?? ''));
 
@@ -4093,15 +4096,29 @@ if ($method === 'POST') {
                 $stmt->execute([':tc' => $postalCodeTrack, ':code' => $orderCode]);
             }
 
-            // Dispatch shipping tracking SMS (template 316905) only when a new or updated postal tracking code is saved
-            if ($postalCodeTrack !== '' && $postalCodeTrack !== $prevTrackingCode && $custPhone !== '') {
+            $statusChanged = ($status !== null && $status !== $prevStatus);
+            $trackingChanged = ($postalCodeTrack !== '' && $postalCodeTrack !== $prevTrackingCode);
+            $effectiveStatus = $status ?? ($prevStatus !== '' ? $prevStatus : 'shipped');
+            $effectivePostal = $postalCodeTrack !== '' ? $postalCodeTrack : $prevTrackingCode;
+
+            // Dispatch customer SMS whenever Admin changes order status OR saves/updates a postal tracking code
+            if (($statusChanged || $trackingChanged) && $custPhone !== '') {
                 try {
                     require_once __DIR__ . '/sms_service.php';
                     $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
-                    $smsRes = $smsSvc->sendShippingNotification($custPhone, $orderCode, $postalCodeTrack);
+                    $smsRes = $smsSvc->sendOrderStatusUpdate(
+                        $custPhone,
+                        $orderCode,
+                        $effectiveStatus,
+                        $effectivePostal
+                    );
                     $shippingSmsSent = !empty($smsRes['ok']);
+                    $smsChannel = $smsRes['channel'] ?? null;
+                    if (!$shippingSmsSent && !empty($smsRes['error'])) {
+                        $smsError = (string)$smsRes['error'];
+                    }
                 } catch (Throwable $eTrackSms) {
-                    // Suppress network SMS failure to prevent blocking API response
+                    $smsError = 'خطا در اتصال به سرویس پیامک';
                 }
             }
         }
@@ -4113,6 +4130,8 @@ if ($method === 'POST') {
             'postalTrackingCode' => $postalCodeTrack,
             'shippingSmsSent'    => $shippingSmsSent,
             'smsNotified'        => $shippingSmsSent,
+            'smsChannel'         => $smsChannel,
+            'smsError'           => $smsError,
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }

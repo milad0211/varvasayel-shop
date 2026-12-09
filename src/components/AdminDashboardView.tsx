@@ -1698,6 +1698,7 @@ export function AdminDashboardView({
     const postalCodeVal =
       postalTrackingDrafts[trackingCode] ?? targetOrder?.postalTrackingCode ?? '';
     let smsSent = false;
+    let smsErrorText = '';
     try {
       const res = await fetch('/api/store.php?action=update_order_tracking', {
         method: 'POST',
@@ -1714,6 +1715,9 @@ export function AdminDashboardView({
       });
       const data = await res.json().catch(() => null);
       smsSent = Boolean(data?.smsNotified);
+      if (!smsSent && typeof data?.smsError === 'string' && data.smsError.trim()) {
+        smsErrorText = data.smsError.trim();
+      }
     } catch {
       // fallback to local update
     }
@@ -1731,7 +1735,11 @@ export function AdminDashboardView({
     }
     showToast(
       `وضعیت سفارش ${trackingCode} به «${ORDER_STATUS_META[nextStatus].label}» تغییر یافت${
-        smsSent ? ' و پیامک اطلاع‌رسانی برای مشتری ارسال شد ✓' : '.'
+        smsSent
+          ? ' و پیامک گزارش وضعیت برای مشتری ارسال شد ✓'
+          : smsErrorText
+          ? ` (پیامک ارسال نشد: ${smsErrorText})`
+          : '.'
       }`
     );
   };
