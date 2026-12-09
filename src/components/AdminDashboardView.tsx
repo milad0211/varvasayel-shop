@@ -74,6 +74,7 @@ import {
   saveAdminCredentials,
 } from './AdminSecurityGate';
 import { loadRegisteredAccounts } from './CustomerAuthView';
+import { PasargadBankCard } from './PasargadBankCard';
 import { RelationalDbExplorer } from './RelationalDbExplorer';
 import { SafeImage } from './SafeImage';
 import {
@@ -6643,7 +6644,21 @@ jobs:
                       </label>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                      <div className="lg:col-span-5">
+                        <PasargadBankCard
+                          cardNumber={gwDraft.cardToCardNumber}
+                          cardHolder={gwDraft.cardToCardHolder}
+                          bankName={gwDraft.cardToCardBank || 'بانک پاسارگاد'}
+                          sheba={gwDraft.cardToCardSheba}
+                          compact
+                        />
+                        <p className="text-[10.5px] font-bold text-slate-500 text-center mt-2">
+                          پیش‌نمایش زنده کارت نمایش‌داده‌شده به مشتری هنگام انتخاب «کارت‌به‌کارت»
+                        </p>
+                      </div>
+
+                      <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="block text-xs font-extrabold text-slate-700">
@@ -6714,7 +6729,7 @@ jobs:
                               cardToCardBank: e.target.value,
                             })
                           }
-                          placeholder="مثلاً: بانک ملت / بانک سامان / بانک ملی"
+                          placeholder="مثلاً: بانک پاسارگاد"
                           className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-bold"
                         />
                       </div>
@@ -6736,6 +6751,7 @@ jobs:
                           placeholder="IR000000000000000000000000"
                           className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left"
                         />
+                      </div>
                       </div>
                     </div>
                   </div>

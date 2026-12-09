@@ -1,9 +1,7 @@
 import {
   AlertCircle,
   ArrowRight,
-  Check,
   CheckCircle2,
-  Copy,
   CreditCard,
   ImagePlus,
   Lock,
@@ -46,6 +44,7 @@ import {
   normalizeIranPhone,
   saveRegisteredAccounts,
 } from './CustomerAuthView';
+import { PasargadBankCard } from './PasargadBankCard';
 import { SafeImage } from './SafeImage';
 
 interface CartDrawerProps {
@@ -116,7 +115,6 @@ export function CartDrawer({
   const [receiptImageUrl, setReceiptImageUrl] = useState('');
   const [receiptRef, setReceiptRef] = useState('');
   const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
-  const [copiedCardFlag, setCopiedCardFlag] = useState(false);
 
   const [formError, setFormError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
@@ -538,12 +536,6 @@ export function CartDrawer({
       },
     ]);
     return newProfile;
-  };
-
-  const formatCardNumberDisplay = (raw?: string) => {
-    const digits = (raw || '').replace(/\D/g, '').slice(0, 16);
-    if (!digits) return '';
-    return toPersianDigits(digits.replace(/(\d{4})(?=\d)/g, '$1 - '));
   };
 
   const handleUploadCheckoutReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1429,73 +1421,26 @@ export function CartDrawer({
                         </label>
 
                         {paymentMethod === 'card_to_card' && (
-                          <div className="rounded-xl bg-white border border-teal-200/80 p-3.5 space-y-3 text-xs">
-                            {/* Bank Card Details */}
-                            <div className="rounded-xl bg-[#FAF9F6] border border-slate-200 p-3 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold text-slate-500">
-                                  شماره کارت جهت واریز:
-                                </span>
-                                {gatewayConfig.cardToCardBank && (
-                                  <span className="rounded-md bg-teal-50 text-teal-800 px-2 py-0.5 text-[10.5px] font-extrabold">
-                                    {gatewayConfig.cardToCardBank}
-                                  </span>
-                                )}
-                              </div>
-                              {gatewayConfig.cardToCardNumber ? (
-                                <div className="flex items-center justify-between gap-2">
-                                  <span
-                                    dir="ltr"
-                                    className="font-mono-num text-sm sm:text-base font-black text-[#141229] tracking-wider"
-                                  >
-                                    {formatCardNumberDisplay(gatewayConfig.cardToCardNumber)}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      navigator.clipboard?.writeText(
-                                        (gatewayConfig.cardToCardNumber || '').replace(/\D/g, '')
-                                      );
-                                      setCopiedCardFlag(true);
-                                      window.setTimeout(() => setCopiedCardFlag(false), 2000);
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white px-2.5 py-1.5 text-[11px] font-extrabold transition-colors shrink-0"
-                                  >
-                                    {copiedCardFlag ? (
-                                      <>
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>کپی شد</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3.5 h-3.5" />
-                                        <span>کپی کارت</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-                              ) : (
-                                <p className="text-[11px] font-bold text-amber-700">
-                                  شماره کارت فروشگاه از طریق پشتیبانی ({config.supportPhone || '۰۹۲۰-۶۰۰-۵۳۷۳'}) یا پنل کاربری قابل دریافت است.
-                                </p>
-                              )}
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
-                                <span>
-                                  به‌نام:{' '}
-                                  <strong className="text-[#141229]">
-                                    {gatewayConfig.cardToCardHolder || 'فروشگاه اینترنتی وروسایل'}
-                                  </strong>
-                                </span>
-                                <span className="font-black text-[#0D9488] tabular-nums">
-                                  مبلغ واریزی: {formatToman(total)} تومان
-                                </span>
-                              </div>
-                              {gatewayConfig.cardToCardSheba && (
-                                <p dir="ltr" className="text-[10.5px] font-mono text-slate-500 text-left">
-                                  شبا: {gatewayConfig.cardToCardSheba}
-                                </p>
-                              )}
-                            </div>
+                          <motion.div
+                            initial={{ opacity: 0, y: -6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.2 }}
+                            className="rounded-xl bg-white border border-teal-200/80 p-3.5 space-y-3.5 text-xs"
+                          >
+                            {/* Luxury Visual Bank Pasargad Card */}
+                            <PasargadBankCard
+                              cardNumber={gatewayConfig.cardToCardNumber}
+                              cardHolder={gatewayConfig.cardToCardHolder}
+                              bankName={gatewayConfig.cardToCardBank || 'بانک پاسارگاد'}
+                              sheba={gatewayConfig.cardToCardSheba}
+                              amountToman={total}
+                              compact
+                            />
+                            {!gatewayConfig.cardToCardNumber && (
+                              <p className="text-[11px] font-bold text-amber-700 text-center">
+                                شماره کارت فروشگاه از طریق پشتیبانی ({config.supportPhone || '۰۹۲۰-۶۰۰-۵۳۷۳'}) نیز قابل دریافت است.
+                              </p>
+                            )}
 
                             {/* Receipt Upload & Ref Input */}
                             <div className="space-y-2">
@@ -1563,7 +1508,7 @@ export function CartDrawer({
                                 className="ds-input w-full !bg-[#FAF9F6] px-3 py-2 text-[11px] font-mono text-left"
                               />
                             </div>
-                          </div>
+                          </motion.div>
                         )}
                       </div>
                     )}

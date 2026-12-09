@@ -51,6 +51,7 @@ import {
   normalizeIranPhone,
   updateCustomerAccountPassword,
 } from './CustomerAuthView';
+import { PasargadBankCard } from './PasargadBankCard';
 import { SafeImage } from './SafeImage';
 
 export type CustomerTab = 'overview' | 'orders' | 'addresses' | 'wishlist' | 'tickets';
@@ -126,7 +127,6 @@ export function CustomerDashboardView({
   const [receiptRefDrafts, setReceiptRefDrafts] = useState<Record<string, string>>({});
   const [uploadingReceiptOrderCode, setUploadingReceiptOrderCode] = useState<string | null>(null);
   const [receiptFeedback, setReceiptFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [copiedCardCode, setCopiedCardCode] = useState<string | null>(null);
 
   const handleUploadReceiptForOrder = async (
     order: Order,
@@ -1422,49 +1422,17 @@ export function CustomerDashboardView({
                               </div>
                             )}
 
-                            {/* Show Store Bank Card Details if not yet paid */}
-                            {order.paymentStatus !== 'paid' && gatewayConfig?.cardToCardNumber && (
-                              <div className="rounded-xl bg-white border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <div className="space-y-0.5">
-                                  <span className="block text-[10.5px] font-bold text-slate-500">
-                                    شماره کارت فروشگاه ({gatewayConfig.cardToCardBank || 'کارت بانکی'} — به‌نام {gatewayConfig.cardToCardHolder || 'فروشگاه وروسایل'}):
-                                  </span>
-                                  <span dir="ltr" className="font-mono-num text-sm font-black text-[#141229]">
-                                    {toPersianDigits(
-                                      gatewayConfig.cardToCardNumber
-                                        .replace(/\D/g, '')
-                                        .replace(/(\d{4})(?=\d)/g, '$1 - ')
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs font-black text-[#0D9488] tabular-nums">
-                                    مبلغ: {formatToman(order.total)} تومان
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      navigator.clipboard?.writeText(
-                                        (gatewayConfig.cardToCardNumber || '').replace(/\D/g, '')
-                                      );
-                                      setCopiedCardCode(order.trackingCode);
-                                      window.setTimeout(() => setCopiedCardCode(null), 2000);
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white px-2.5 py-1.5 text-[11px] font-extrabold transition-colors"
-                                  >
-                                    {copiedCardCode === order.trackingCode ? (
-                                      <>
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>کپی شد</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3.5 h-3.5" />
-                                        <span>کپی کارت</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
+                            {/* Show Luxury Bank Pasargad Card if not yet paid */}
+                            {order.paymentStatus !== 'paid' && (
+                              <div className="max-w-md">
+                                <PasargadBankCard
+                                  cardNumber={gatewayConfig?.cardToCardNumber}
+                                  cardHolder={gatewayConfig?.cardToCardHolder}
+                                  bankName={gatewayConfig?.cardToCardBank || 'بانک پاسارگاد'}
+                                  sheba={gatewayConfig?.cardToCardSheba}
+                                  amountToman={order.total}
+                                  compact
+                                />
                               </div>
                             )}
 
