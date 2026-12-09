@@ -1803,26 +1803,70 @@ export function AdminDashboardView({
     }
   };
 
-  const handleSendTicketReply = (ticketId: string, customText?: string) => {
+  const handleSendTicketReply = async (ticketId: string, customText?: string) => {
     const textToSend = (customText ?? replyDrafts[ticketId] ?? '').trim();
     if (!textToSend) return;
-    onUpdateTickets(
-      tickets.map((t) =>
-        t.id === ticketId
-          ? {
-              ...t,
-              status: 'answered',
-              adminReply: textToSend,
-            }
-          : t
-      )
-    );
-    setReplyDrafts((prev) => ({ ...prev, [ticketId]: '' }));
-    showToast(`پاسخ رسمی برای تیکت #${ticketId} ثبت و برای مشتری ارسال شد.`);
+    const targetTicket = tickets.find((t) => t.id === ticketId);
+
+    try {
+      const res = await fetch('/api/store.php?action=admin_reply_ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          ticketId,
+          mode: 'reply',
+          adminReply: textToSend,
+          status: 'answered',
+          ticket: targetTicket,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.tickets)) {
+        onUpdateTickets(data.tickets);
+        setReplyDrafts((prev) => ({ ...prev, [ticketId]: '' }));
+        showToast(`پاسخ رسمی برای تیکت #${ticketId} در سرور ثبت و برای مشتری ارسال شد ✓`);
+        return;
+      }
+      showToast(data?.error || 'خطا در ذخیره پاسخ تیکت روی سرور. لطفاً مجدد تلاش کنید.');
+    } catch {
+      showToast('خطا در ارتباط با سرور هنگام ارسال پاسخ تیکت.');
+    }
   };
 
-  const handleToggleTicketStatus = (ticket: SupportTicket) => {
+  const handleToggleTicketStatus = async (ticket: SupportTicket) => {
     const nextStatus = ticket.status === 'answered' ? 'pending' : 'answered';
+    try {
+      const res = await fetch('/api/store.php?action=admin_reply_ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          ticketId: ticket.id,
+          mode: 'status',
+          status: nextStatus,
+          ticket,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.tickets)) {
+        onUpdateTickets(data.tickets);
+        showToast(
+          `وضعیت تیکت #${ticket.id} به «${
+            nextStatus === 'answered' ? 'پاسخ داده شده' : 'در انتظار پاسخ'
+          }» تغییر کرد ✓`
+        );
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
     onUpdateTickets(
       tickets.map((t) => (t.id === ticket.id ? { ...t, status: nextStatus } : t))
     );
@@ -1833,7 +1877,29 @@ export function AdminDashboardView({
     );
   };
 
-  const handleDeleteTicket = (ticketId: string) => {
+  const handleDeleteTicket = async (ticketId: string) => {
+    try {
+      const res = await fetch('/api/store.php?action=admin_reply_ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          ticketId,
+          mode: 'delete',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.tickets)) {
+        onUpdateTickets(data.tickets);
+        showToast(`تیکت #${ticketId} از سرور حذف شد ✓`);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
     onUpdateTickets(tickets.filter((t) => t.id !== ticketId));
     showToast(`تیکت #${ticketId} حذف شد.`);
   };

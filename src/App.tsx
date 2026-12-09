@@ -154,15 +154,30 @@ function mergeTicketsById(
   primary: SupportTicket[],
   secondary: SupportTicket[]
 ): SupportTicket[] {
-  const seen = new Set<string>();
-  const merged: SupportTicket[] = [];
-  for (const tck of [...sanitizeTicketsList(primary), ...sanitizeTicketsList(secondary)]) {
-    if (tck && tck.id && !seen.has(tck.id)) {
-      seen.add(tck.id);
-      merged.push(tck);
+  const byId = new Map<string, SupportTicket>();
+  const orderedIds: string[] = [];
+
+  for (const tck of sanitizeTicketsList(primary)) {
+    if (!byId.has(tck.id)) {
+      byId.set(tck.id, tck);
+      orderedIds.push(tck.id);
     }
   }
-  return merged;
+  for (const tck of sanitizeTicketsList(secondary)) {
+    const existing = byId.get(tck.id);
+    if (!existing) {
+      byId.set(tck.id, tck);
+      orderedIds.push(tck.id);
+    } else if (!existing.adminReply && tck.adminReply) {
+      // Never drop an existing admin reply when merging with a stale local ticket copy
+      byId.set(tck.id, {
+        ...existing,
+        adminReply: tck.adminReply,
+        status: tck.status === 'answered' ? 'answered' : existing.status,
+      });
+    }
+  }
+  return orderedIds.map((id) => byId.get(id)!).filter(Boolean);
 }
 
 function sanitizeCustomerProfileState(profile: CustomerProfile): CustomerProfile {
@@ -840,7 +855,17 @@ export default function App() {
     }
 
     if (Array.isArray(serverData.tickets)) {
-      setAllTickets((prev) => mergeTicketsById(serverData.tickets!, prev));
+      setAllTickets((prev) => {
+        const next = isAdminSessionActive()
+          ? mergeTicketsById(serverData.tickets!, prev)
+          : mergeTicketsById(serverData.tickets!, []);
+        try {
+          window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
     }
 
     if (Array.isArray(serverData.wishlistIds)) {
@@ -1079,20 +1104,26 @@ export default function App() {
   };
 
   const handleUpdateCustomerProfile = (updated: CustomerProfile) => {
-    setCustomerProfile(updated);
-    syncUpdatedProfileToAccount(updated);
+    const syncedTickets = Array.isArray(updated.tickets)
+      ? mergeTicketsById(allTickets, updated.tickets)
+      : allTickets;
+    const normalizedUpdated: CustomerProfile = {
+      ...updated,
+      tickets: syncedTickets,
+    };
+    setCustomerProfile(normalizedUpdated);
+    syncUpdatedProfileToAccount(normalizedUpdated);
     if (Array.isArray(updated.tickets) && updated.tickets.length > 0) {
-      const mergedTickets = mergeTicketsById(updated.tickets, allTickets);
-      setAllTickets(mergedTickets);
+      setAllTickets(syncedTickets);
       try {
         window.localStorage.setItem(
           STORAGE_KEYS.tickets,
-          JSON.stringify(mergedTickets)
+          JSON.stringify(syncedTickets)
         );
       } catch {
         // Ignore
       }
-      pushStateToServerNow({ tickets: mergedTickets });
+      pushStateToServerNow({ tickets: syncedTickets });
     }
   };
 
@@ -1385,6 +1416,7 @@ export default function App() {
   };
 
   const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {
+    lastLocalMutationRef.current = Date.now();
     setAllTickets(updatedTickets);
     try {
       window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(updatedTickets));
@@ -1601,7 +1633,7 @@ export default function App() {
                       gatewayConfig={gatewayConfig}
                       customer={{
                         ...customerProfile,
-                        tickets: mergeTicketsById(customerProfile.tickets, allTickets),
+                        tickets: mergeTicketsById(allTickets, customerProfile.tickets),
                       }}
                       orders={orders}
                       products={products}

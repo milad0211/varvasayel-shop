@@ -4500,6 +4500,74 @@ if ($method === 'POST') {
         exit;
     }
 
+    // 7H-5) ADMIN-ONLY ATOMIC TICKET REPLY / STATUS / DELETE (?action=admin_reply_ticket)
+    if ($action === 'admin_reply_ticket') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $ticketId = trim((string)($body['ticketId'] ?? ''));
+        $mode = trim((string)($body['mode'] ?? 'reply'));
+        $replyText = trim((string)($body['adminReply'] ?? ''));
+        $nextStatus = in_array($body['status'] ?? '', ['pending', 'answered'], true)
+            ? (string)$body['status']
+            : ($replyText !== '' ? 'answered' : 'pending');
+
+        if ($ticketId === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'شناسه تیکت مشخص نشده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $existingTickets = pdoGetSetting($pdo, 'tickets', []);
+        if (!is_array($existingTickets)) {
+            $existingTickets = [];
+        }
+
+        $found = false;
+        $updatedTickets = [];
+        foreach ($existingTickets as $tck) {
+            if (!is_array($tck) || empty($tck['id'])) continue;
+            if ((string)$tck['id'] === $ticketId) {
+                $found = true;
+                if ($mode === 'delete') {
+                    continue;
+                }
+                if ($mode === 'reply') {
+                    $tck['adminReply'] = $replyText;
+                    $tck['status'] = 'answered';
+                    $tck['repliedAt'] = formatMysqlTimestampToJalaliTehran(date('Y-m-d H:i:s'), true);
+                } elseif ($mode === 'status') {
+                    $tck['status'] = $nextStatus;
+                }
+            }
+            $updatedTickets[] = $tck;
+        }
+
+        // If ticket existed only in admin memory (e.g. submitted just now), upsert full ticket payload if supplied
+        if (!$found && $mode !== 'delete' && isset($body['ticket']) && is_array($body['ticket']) && !empty($body['ticket']['id'])) {
+            $incomingTck = $body['ticket'];
+            if ($mode === 'reply') {
+                $incomingTck['adminReply'] = $replyText;
+                $incomingTck['status'] = 'answered';
+                $incomingTck['repliedAt'] = formatMysqlTimestampToJalaliTehran(date('Y-m-d H:i:s'), true);
+            } elseif ($mode === 'status') {
+                $incomingTck['status'] = $nextStatus;
+            }
+            array_unshift($updatedTickets, $incomingTck);
+        }
+
+        pdoSetSetting($pdo, $dbDriver, 'tickets', $updatedTickets);
+
+        echo json_encode([
+            'ok'      => true,
+            'tickets' => $updatedTickets,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
     // 7I. STATE SYNCHRONIZATION IN PDO (?action=save)
     $token = getRequestAdminToken($body);
     $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $token, true);
@@ -4561,25 +4629,53 @@ if ($method === 'POST') {
             }
         }
     } else {
-        // Non-admin customer sessions can NEVER mutate products, prices, stock, config, or gatewayConfig
+        // Non-admin customer sessions can NEVER mutate products, prices, stock, config, gatewayConfig,
+        // or overwrite adminReply/status on existing tickets, reviews, or questions!
         $safeKeys = ['tickets', 'reviews', 'questions', 'registeredAccounts'];
         foreach ($safeKeys as $sKey) {
             if (isset($body[$sKey]) && is_array($body[$sKey])) {
                 $existingList = pdoGetSetting($pdo, $sKey, []);
                 if (!is_array($existingList)) $existingList = [];
                 $idField = ($sKey === 'registeredAccounts') ? 'phone' : 'id';
-                $seen = [];
-                $merged = [];
-                foreach (array_merge($body[$sKey], $existingList) as $item) {
-                    if (is_array($item) && !empty($item[$idField])) {
-                        $val = (string)$item[$idField];
-                        if (!isset($seen[$val])) {
-                            $seen[$val] = true;
-                            $merged[] = $item;
+
+                if ($sKey === 'tickets' || $sKey === 'reviews' || $sKey === 'questions') {
+                    // Server-authoritative preservation: NEVER let customer stale localStorage overwrite adminReply/status
+                    $existingIds = [];
+                    foreach ($existingList as $exItem) {
+                        if (is_array($exItem) && !empty($exItem[$idField])) {
+                            $existingIds[(string)$exItem[$idField]] = true;
                         }
                     }
+                    $newCustomerItems = [];
+                    foreach ($body[$sKey] as $inItem) {
+                        if (!is_array($inItem) || empty($inItem[$idField])) continue;
+                        $val = (string)$inItem[$idField];
+                        if (!isset($existingIds[$val])) {
+                            $existingIds[$val] = true;
+                            // Strip forged adminReply on brand-new customer-submitted items
+                            unset($inItem['adminReply']);
+                            if ($sKey === 'tickets') {
+                                $inItem['status'] = 'pending';
+                            }
+                            $newCustomerItems[] = $inItem;
+                        }
+                    }
+                    $merged = array_merge($newCustomerItems, $existingList);
+                    pdoSetSetting($pdo, $dbDriver, $sKey, $merged);
+                } else {
+                    $seen = [];
+                    $merged = [];
+                    foreach (array_merge($body[$sKey], $existingList) as $item) {
+                        if (is_array($item) && !empty($item[$idField])) {
+                            $val = (string)$item[$idField];
+                            if (!isset($seen[$val])) {
+                                $seen[$val] = true;
+                                $merged[] = $item;
+                            }
+                        }
+                    }
+                    pdoSetSetting($pdo, $dbDriver, $sKey, $merged);
                 }
-                pdoSetSetting($pdo, $dbDriver, $sKey, $merged);
             }
         }
     }

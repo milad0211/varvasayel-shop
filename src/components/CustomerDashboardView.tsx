@@ -2303,15 +2303,18 @@ export function CustomerDashboardView({
                       </p>
 
                       {tck.adminReply ? (
-                        <div className="rounded-xl bg-white border border-teal-200/80 p-3 text-xs text-slate-700 leading-relaxed">
-                          <strong className="text-[#0D9488] block mb-1">
-                            پاسخ واحد پشتیبانی {config.storeName} ({toPersianDigits(config.supportPhone)}):
+                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5 text-xs text-slate-800 leading-relaxed space-y-1">
+                          <strong className="text-[#0F766E] flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>
+                              پاسخ واحد پشتیبانی {config.storeName} ({toPersianDigits(config.supportPhone)}):
+                            </span>
                           </strong>
-                          {tck.adminReply}
+                          <p className="whitespace-pre-line">{tck.adminReply}</p>
                         </div>
                       ) : (
                         <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-2.5 text-[11px] font-medium text-amber-900">
-                          این تیکت در صف بررسی واحد پشتیبانی قرار دارد و از طریق پنل مدیریت پاسخ داده می‌شود.
+                          این تیکت در صف بررسی واحد پشتیبانی قرار دارد و پاسخ کارشناس به‌صورت لحظه‌ای در همین بخش نمایش داده می‌شود.
                         </div>
                       )}
                     </div>
