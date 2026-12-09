@@ -2224,11 +2224,11 @@ jobs:
       )}
 
       {/* Grouped Navigation List */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+      <nav className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar px-3 py-3 space-y-3.5">
         {sidebarGroups.map((group) => {
           const items = sidebarItems.filter((it) => it.group === group.key);
           return (
-            <div key={group.key} className="space-y-1">
+            <div key={group.key} className="space-y-0.5">
               {!collapsed ? (
                 <div className="px-2.5 pb-1 text-[10.5px] font-extrabold text-slate-400/80 tracking-wide">
                   {group.label}
@@ -2253,7 +2253,7 @@ jobs:
                     className={`group relative w-full text-right rounded-2xl transition-all flex items-center cursor-pointer ${
                       collapsed
                         ? 'justify-center p-2.5'
-                        : 'justify-between gap-2.5 px-3 py-2.5'
+                        : 'justify-between gap-2.5 px-3 py-2'
                     } ${
                       active
                         ? 'bg-gradient-to-l from-[#6D28D9] to-[#7C3AED] text-white shadow-[0_8px_22px_-6px_rgba(109,40,217,0.75)] ring-1 ring-white/15'
@@ -2266,7 +2266,7 @@ jobs:
                       }`}
                     >
                       <div
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        className={`w-7.5 h-7.5 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                           active
                             ? 'bg-white/20 text-white'
                             : 'bg-white/[0.06] text-slate-300 group-hover:bg-white/[0.11] group-hover:text-white'
