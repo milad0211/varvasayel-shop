@@ -280,6 +280,24 @@ export function Navbar({
                 <span className="relative z-10">مجله</span>
               </a>
 
+              <a
+                href="/yalda"
+                onClick={(e) => {
+                  if (shouldHandleSpaClick(e)) {
+                    e.preventDefault();
+                    handleNavClick('yalda');
+                  }
+                }}
+                className={`relative inline-flex items-center gap-1 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap shrink-0 transition-all ${
+                  activeView === 'yalda'
+                    ? 'bg-gradient-to-l from-rose-600 to-pink-600 text-white shadow-xs'
+                    : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/80'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>جشنواره یلدا</span>
+              </a>
+
               {isCustomerLoggedIn && (
                 <button
                   type="button"

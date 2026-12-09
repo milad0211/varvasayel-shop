@@ -23,6 +23,7 @@ $today = date('Y-m-d');
 $staticRoutes = [
     ['loc' => $baseUrl . '/',                      'changefreq' => 'daily',   'priority' => '1.0'],
     ['loc' => $baseUrl . '/shop/all',              'changefreq' => 'daily',   'priority' => '0.95'],
+    ['loc' => $baseUrl . '/yalda',                 'changefreq' => 'daily',   'priority' => '0.95'],
     ['loc' => $baseUrl . '/shop/home_living',      'changefreq' => 'daily',   'priority' => '0.9'],
     ['loc' => $baseUrl . '/shop/digital',          'changefreq' => 'daily',   'priority' => '0.9'],
     ['loc' => $baseUrl . '/shop/personal_care',    'changefreq' => 'daily',   'priority' => '0.9'],

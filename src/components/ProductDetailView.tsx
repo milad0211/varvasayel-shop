@@ -1142,12 +1142,57 @@ export function ProductDetailView({
             </div>
           </div>
 
-          {/* Comprehensive Editorial Paragraphs */}
+          {/* Comprehensive Structured Editorial Paragraphs (SEO + Buyer Guide + FAQs) */}
           <div className="space-y-4 text-xs sm:text-sm leading-8 text-slate-700">
-            <p>{product.description}</p>
+            {(product.description || '')
+              .split(/\n{2,}/)
+              .map((block) => block.trim())
+              .filter(Boolean)
+              .map((block, bIdx) => {
+                const lines = block
+                  .split('\n')
+                  .map((l) => l.trim())
+                  .filter(Boolean);
+                const firstLine = lines[0] || '';
+                const hasHeading = firstLine.startsWith('## ');
+                const headingText = hasHeading ? firstLine.replace(/^##\s+/, '') : '';
+                const bodyLines = hasHeading ? lines.slice(1) : lines;
+                const bulletLines = bodyLines.filter((l) => l.startsWith('• '));
+                const plainLines = bodyLines.filter((l) => !l.startsWith('• '));
+
+                return (
+                  <div key={bIdx} className="space-y-2.5">
+                    {hasHeading && (
+                      <h3 className="text-sm sm:text-base font-black text-[#141229] flex items-center gap-2 pt-1">
+                        <span className="w-1.5 h-5 rounded-full bg-gradient-to-b from-[#6D28D9] to-[#0D9488] shrink-0" />
+                        <span>{headingText}</span>
+                      </h3>
+                    )}
+                    {plainLines.map((pl, pIdx) => (
+                      <p key={pIdx} className="leading-8 text-slate-700">
+                        {pl}
+                      </p>
+                    ))}
+                    {bulletLines.length > 0 && (
+                      <ul className="space-y-2 rounded-2xl bg-[#FAF9F6] border border-slate-200/80 p-4">
+                        {bulletLines.map((bl, lIdx) => (
+                          <li
+                            key={lIdx}
+                            className="flex items-start gap-2 text-xs sm:text-[13.5px] leading-7 text-slate-700"
+                          >
+                            <span className="mt-2.5 w-1.5 h-1.5 rounded-full bg-[#6D28D9] shrink-0" />
+                            <span>{bl.replace(/^•\s+/, '')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
             <p>
-              در طراحی و ساخت <strong>{product.title}</strong> از متریال استاندارد و مقاوم استفاده شده است تا در استفاده مداوم روزمره بالاترین راندمان و دوام را ارائه دهد. واحد کنترل کیفیت فروشگاه اینترنتی{' '}
-              <strong>{config.storeName}</strong> پیش از بسته‌بندی هر سفارش، سلامت فیزیکی بدنه، عملکرد صحیح قطعات و کامل بودن اقلام همراه را به صورت دقیق بررسی می‌کند.
+              واحد کنترل کیفیت فروشگاه اینترنتی{' '}
+              <strong>{config.storeName}</strong> پیش از بسته‌بندی هر سفارش، سلامت فیزیکی بدنه، عملکرد صحیح قطعات و کامل بودن اقلام همراه{' '}
+              <strong>{product.title}</strong> را به صورت دقیق بررسی می‌کند.
             </p>
           </div>
 

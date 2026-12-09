@@ -317,6 +317,36 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
         $meta['title'] = 'مقاله یافت نشد | وروسایل';
         $meta['robots'] = 'noindex, follow';
     }
+} elseif ($cleanPath === '/yalda' || $cleanPath === '/campaign/yalda') {
+    $yaldaUrl = $baseUrl . '/yalda';
+    $meta['title'] = 'جشنواره فروش ویژه شب یلدا ۱۴۰۵ | تخفیف و ارسال سریع — وروسایل';
+    $meta['description'] = 'منتخب پرفروش‌ترین هدایای شب یلدا، لوازم گرمایشی و زمستانی، گجت‌های کاربردی و تجهیزات سلامت در جشنواره ویژه وروسایل با کد تخفیف، پرداخت امن شاپرک و ۷ روز ضمانت بازگشت.';
+    $meta['canonical'] = $yaldaUrl;
+    $meta['json_ld'] = [
+        '@context' => 'https://schema.org',
+        '@graph'   => [
+            [
+                '@type'       => 'CollectionPage',
+                'name'        => 'جشنواره فروش ویژه شب یلدا ۱۴۰۵ وروسایل',
+                'description' => $meta['description'],
+                'url'         => $yaldaUrl,
+                'inLanguage'  => 'fa-IR',
+            ],
+            [
+                '@type'           => 'BreadcrumbList',
+                'itemListElement' => [
+                    ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
+                    ['@type' => 'ListItem', 'position' => 2, 'name' => 'جشنواره شب یلدا ۱۴۰۵', 'item' => $yaldaUrl],
+                ],
+            ],
+        ],
+    ];
+    $meta['noscript_seo'] =
+        '<main style="max-width:960px;margin:24px auto;padding:16px">' .
+        '<h1>جشنواره فروش ویژه شب یلدا ۱۴۰۵ — فروشگاه اینترنتی وروسایل</h1>' .
+        '<p>' . $esc($meta['description']) . '</p>' .
+        '<p><a href="' . $baseUrl . '/shop/all">مشاهده تمام محصولات موجود فروشگاه وروسایل</a></p>' .
+        '</main>';
 } elseif ($cleanPath === '/shop' || preg_match('#^/(?:shop|category)/([a-z0-9_-]+)(?:/.*)?$#i', $cleanPath, $m)) {
     $catKey = isset($m[1]) ? strtolower($m[1]) : 'all';
     if (isset($categories[$catKey])) {
@@ -438,42 +468,80 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
                 '    <meta name="availability" content="' . ($pInStock ? 'instock' : 'outofstock') . '" />' . "\n" .
                 '    <meta name="guarantee" content="' . $esc($pWarranty) . '" />' . "\n";
 
-            $meta['json_ld'] = [
-                '@context' => 'https://schema.org',
-                '@graph'   => [
-                    [
-                        '@type'       => 'Product',
-                        '@id'         => $canonicalUrl . '#product',
-                        'name'        => $pTitle,
-                        'sku'         => (string)($prod['sku'] ?: $prod['id']),
-                        'mpn'         => (string)($prod['sku'] ?: $prod['id']),
-                        'category'    => $catName,
-                        'image'       => [$pImage],
-                        'description' => $pDescMeta,
-                        'brand'       => ['@type' => 'Brand', 'name' => (string)($prod['brand'] ?: 'وروسایل')],
-                        'offers'      => [
-                            '@type'                   => 'Offer',
-                            'url'                     => $canonicalUrl,
-                            'priceCurrency'           => 'IRR',
-                            'price'                   => $pPrice * 10,
-                            'priceValidUntil'         => $priceValidUntil,
-                            'availability'            => $pInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-                            'itemCondition'           => 'https://schema.org/NewCondition',
-                            'shippingDetails'         => $merchantShippingDetails,
-                            'hasMerchantReturnPolicy' => $merchantReturnPolicy,
-                            'seller'                  => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
-                        ],
+            $graphNodes = [
+                [
+                    '@type'       => 'Product',
+                    '@id'         => $canonicalUrl . '#product',
+                    'name'        => $pTitle,
+                    'sku'         => (string)($prod['sku'] ?: $prod['id']),
+                    'mpn'         => (string)($prod['sku'] ?: $prod['id']),
+                    'category'    => $catName,
+                    'image'       => [$pImage],
+                    'description' => $pDescMeta,
+                    'brand'       => ['@type' => 'Brand', 'name' => (string)($prod['brand'] ?: 'وروسایل')],
+                    'offers'      => [
+                        '@type'                   => 'Offer',
+                        'url'                     => $canonicalUrl,
+                        'priceCurrency'           => 'IRR',
+                        'price'                   => $pPrice * 10,
+                        'priceValidUntil'         => $priceValidUntil,
+                        'availability'            => $pInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+                        'itemCondition'           => 'https://schema.org/NewCondition',
+                        'shippingDetails'         => $merchantShippingDetails,
+                        'hasMerchantReturnPolicy' => $merchantReturnPolicy,
+                        'seller'                  => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
                     ],
-                    [
-                        '@type'           => 'BreadcrumbList',
-                        'itemListElement' => [
-                            ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
-                            ['@type' => 'ListItem', 'position' => 2, 'name' => $catName, 'item' => $baseUrl . '/shop/' . $catKey],
-                            ['@type' => 'ListItem', 'position' => 3, 'name' => $pTitle, 'item' => $canonicalUrl],
-                        ],
+                ],
+                [
+                    '@type'           => 'BreadcrumbList',
+                    'itemListElement' => [
+                        ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
+                        ['@type' => 'ListItem', 'position' => 2, 'name' => $catName, 'item' => $baseUrl . '/shop/' . $catKey],
+                        ['@type' => 'ListItem', 'position' => 3, 'name' => $pTitle, 'item' => $canonicalUrl],
                     ],
                 ],
             ];
+
+            // Attach product-specific FAQPage JSON-LD for Google Rich Results if available
+            $seoFaqFile = __DIR__ . '/api/seo_product_copy_v1.json';
+            $faqHtml = '';
+            if (is_file($seoFaqFile)) {
+                $seoMapRaw = @file_get_contents($seoFaqFile);
+                $seoMapDec = is_string($seoMapRaw) ? json_decode($seoMapRaw, true) : null;
+                $pidLookup = (string)($prod['id'] ?? '');
+                if (is_array($seoMapDec) && isset($seoMapDec[$pidLookup]['faqs']) && is_array($seoMapDec[$pidLookup]['faqs'])) {
+                    $faqEntities = [];
+                    foreach ($seoMapDec[$pidLookup]['faqs'] as $fq) {
+                        if (!empty($fq['q']) && !empty($fq['a'])) {
+                            $faqEntities[] = [
+                                '@type'          => 'Question',
+                                'name'           => (string)$fq['q'],
+                                'acceptedAnswer' => [
+                                    '@type' => 'Answer',
+                                    'text'  => (string)$fq['a'],
+                                ],
+                            ];
+                            $faqHtml .= '<h3>' . $esc((string)$fq['q']) . '</h3><p>' . $esc((string)$fq['a']) . '</p>';
+                        }
+                    }
+                    if (!empty($faqEntities)) {
+                        $graphNodes[] = [
+                            '@type'      => 'FAQPage',
+                            'mainEntity' => $faqEntities,
+                        ];
+                    }
+                }
+            }
+
+            $meta['json_ld'] = [
+                '@context' => 'https://schema.org',
+                '@graph'   => $graphNodes,
+            ];
+
+            $fullDescClean = trim((string)($prod['description'] ?? ''));
+            $fullDescHtml = $fullDescClean !== ''
+                ? nl2br($esc(str_replace(['## ', '• '], ['', '- '], $fullDescClean)))
+                : $esc($pDescMeta);
 
             $statusFa = $pInStock ? 'موجود در انبار' : 'ناموجود';
             $meta['noscript_seo'] =
@@ -481,7 +549,8 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
                 '<nav><a href="' . $baseUrl . '/">صفحه اصلی</a> / <a href="' . $esc($baseUrl . '/shop/' . $catKey) . '">' . $esc($catName) . '</a></nav>' .
                 '<h1>' . $esc($pTitle) . '</h1>' .
                 '<p>قیمت: ' . number_format($pPrice) . ' تومان | وضعیت: ' . $statusFa . '</p>' .
-                '<p>' . $esc($pDescMeta) . '</p>' .
+                '<div>' . $fullDescHtml . '</div>' .
+                ($faqHtml !== '' ? '<section><h2>سوالات پرتکرار</h2>' . $faqHtml . '</section>' : '') .
                 '</article>';
         } else {
             http_response_code(404);

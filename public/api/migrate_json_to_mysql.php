@@ -479,6 +479,36 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                 $rmFlag = $pdo->prepare($rmSql);
                 $rmFlag->execute([':v' => json_encode(['removedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
+            $chkSeoCopy = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'seo_unique_copy_v1' LIMIT 1");
+            $chkSeoCopy->execute();
+            if ($chkSeoCopy->fetchColumn() === false) {
+                $seoFile = __DIR__ . '/seo_product_copy_v1.json';
+                $seoUpdated = 0;
+                if (is_file($seoFile)) {
+                    $seoRaw = @file_get_contents($seoFile);
+                    $seoMap = is_string($seoRaw) ? json_decode($seoRaw, true) : null;
+                    if (is_array($seoMap) && !empty($seoMap)) {
+                        $updSeo = $pdo->prepare("UPDATE products SET short_description = :sd, description = :desc WHERE id = :pid");
+                        foreach ($seoMap as $spid => $scopy) {
+                            if (!is_array($scopy)) continue;
+                            $sdTxt = trim((string)($scopy['shortDescription'] ?? ''));
+                            $descTxt = trim((string)($scopy['description'] ?? ''));
+                            if ($sdTxt === '' || $descTxt === '') continue;
+                            $updSeo->execute([
+                                ':sd'   => $sdTxt,
+                                ':desc' => $descTxt,
+                                ':pid'  => (string)$spid,
+                            ]);
+                            $seoUpdated += $updSeo->rowCount();
+                        }
+                    }
+                }
+                $seoSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('seo_unique_copy_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('seo_unique_copy_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $seoFlag = $pdo->prepare($seoSql);
+                $seoFlag->execute([':v' => json_encode(['migratedAt' => date('c'), 'updatedRows' => $seoUpdated], JSON_UNESCAPED_UNICODE)]);
+            }
             return;
         }
 

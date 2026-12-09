@@ -56,6 +56,11 @@ const StaticPagesView = lazy(() =>
     default: m.StaticPagesView,
   }))
 );
+const YaldaCampaignView = lazy(() =>
+  import('./components/YaldaCampaignView').then((m) => ({
+    default: m.YaldaCampaignView,
+  }))
+);
 import {
   CATEGORIES_META,
   INITIAL_BLOG_POSTS,
@@ -1795,6 +1800,19 @@ export default function App() {
                     activePage={activeStaticPage}
                     onSelectPage={setActiveStaticPage}
                     onBackToStore={() => handleNavigate('store')}
+                  />
+                )}
+
+                {activeView === 'yalda' && (
+                  <YaldaCampaignView
+                    config={config}
+                    products={products}
+                    coupons={coupons}
+                    wishlistIds={wishlistIds}
+                    onSelectProduct={handleOpenProduct}
+                    onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
+                    onToggleWishlist={handleToggleWishlist}
+                    onBrowseShop={() => handleBrowseCategory('all')}
                   />
                 )}
               </Suspense>

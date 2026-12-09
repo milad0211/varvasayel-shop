@@ -188,6 +188,9 @@ export function buildRoutePath(
     case 'pages':
       return `/${encodeURIComponent(state.activeStaticPage || 'about')}`;
 
+    case 'yalda':
+      return '/yalda';
+
     case 'admin':
       return '/admin-portal';
 
@@ -224,6 +227,15 @@ export function parseUrlToRouteState(
     cleanHash === 'admin-portal'
   ) {
     return { activeView: 'admin' };
+  }
+
+  // 1B. Dedicated Yalda Campaign Landing Page (/yalda or /campaign/yalda)
+  if (
+    cleanPath.toLowerCase() === '/yalda' ||
+    cleanPath.toLowerCase() === '/campaign/yalda' ||
+    cleanHash === 'yalda'
+  ) {
+    return { activeView: 'yalda' };
   }
 
   // 2. Query Parameter Fallbacks (?product=...)

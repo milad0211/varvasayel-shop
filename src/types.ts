@@ -16,6 +16,7 @@ export type AppView =
   | 'compare'
   | 'tracking'
   | 'pages'
+  | 'yalda'
   | 'account'
   | 'admin';
 
