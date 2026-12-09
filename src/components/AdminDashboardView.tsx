@@ -599,8 +599,24 @@ export function AdminDashboardView({
     [products]
   );
 
+  const normalizeSearchStr = (raw: string) =>
+    (raw || '')
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .trim()
+      .toLowerCase();
+
+  const normalizePhoneDigits = (raw: string) => {
+    let d = normalizeSearchStr(raw).replace(/[^0-9]/g, '');
+    if (d.startsWith('0098') && d.length >= 14) d = '0' + d.slice(4);
+    else if (d.startsWith('98') && d.length === 12) d = '0' + d.slice(2);
+    return d;
+  };
+
   const filteredProducts = useMemo(() => {
-    const q = productQuery.trim().toLowerCase();
+    const q = normalizeSearchStr(productQuery);
     return products.filter((p) => {
       if (onlyNeedsReviewFilter && !(Boolean(p.needsReview) && p.stock > 0 && p.inStock !== false)) {
         return false;
@@ -610,10 +626,10 @@ export function AdminDashboardView({
       if (productCatFilter !== 'all' && p.category !== productCatFilter) return false;
       if (
         q &&
-        !p.title.toLowerCase().includes(q) &&
-        !p.sku.toLowerCase().includes(q) &&
-        !p.subcategory.toLowerCase().includes(q) &&
-        !(p.sourceUrl ?? '').toLowerCase().includes(q)
+        !normalizeSearchStr(p.title).includes(q) &&
+        !normalizeSearchStr(p.sku).includes(q) &&
+        !normalizeSearchStr(p.subcategory).includes(q) &&
+        !normalizeSearchStr(p.sourceUrl ?? '').includes(q)
       ) {
         return false;
       }
@@ -633,7 +649,8 @@ export function AdminDashboardView({
   );
 
   const filteredOrders = useMemo(() => {
-    const q = orderSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchStr(orderSearchQuery);
+    const qDigits = normalizePhoneDigits(orderSearchQuery);
     return orders.filter((o) => {
       if (orderStatusFilter === 'pending_receipt') {
         if (
@@ -649,15 +666,30 @@ export function AdminDashboardView({
         return false;
       }
       if (!q) return true;
+      const phoneNorm = normalizePhoneDigits(o.customerPhone || '');
+      const postalNorm = normalizePhoneDigits(o.postalCode || '');
+      const trackNorm = normalizeSearchStr(o.trackingCode || '');
+      const postTrackNorm = normalizeSearchStr(o.postalTrackingCode ?? '');
+      const receiptNorm = normalizeSearchStr(o.receiptRef ?? '');
+
+      const matchesDigits =
+        qDigits.length >= 2 &&
+        (phoneNorm.includes(qDigits) ||
+          postalNorm.includes(qDigits) ||
+          trackNorm.replace(/[^0-9]/g, '').includes(qDigits) ||
+          postTrackNorm.replace(/[^0-9]/g, '').includes(qDigits) ||
+          receiptNorm.replace(/[^0-9]/g, '').includes(qDigits));
+
       const matchesHeader =
-        o.trackingCode.toLowerCase().includes(q) ||
-        (o.postalTrackingCode ?? '').toLowerCase().includes(q) ||
-        (o.receiptRef ?? '').toLowerCase().includes(q) ||
-        o.customerName.toLowerCase().includes(q) ||
-        o.customerPhone.toLowerCase().includes(q) ||
-        o.city.toLowerCase().includes(q) ||
-        o.address.toLowerCase().includes(q) ||
-        o.items.some((it) => it.title.toLowerCase().includes(q));
+        matchesDigits ||
+        trackNorm.includes(q) ||
+        postTrackNorm.includes(q) ||
+        receiptNorm.includes(q) ||
+        normalizeSearchStr(o.customerName).includes(q) ||
+        normalizeSearchStr(o.customerPhone).includes(q) ||
+        normalizeSearchStr(o.city).includes(q) ||
+        normalizeSearchStr(o.address).includes(q) ||
+        o.items.some((it) => normalizeSearchStr(it.title).includes(q));
       return matchesHeader;
     });
   }, [orders, orderStatusFilter, orderSearchQuery]);
@@ -4434,13 +4466,28 @@ jobs:
 
                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                           {registeredCustomersList.map((acc) => {
+                            const accPhoneNorm = normalizePhoneDigits(acc.phone);
                             const custOrderCount = orders.filter(
-                              (o) => o.customerPhone === acc.phone
+                              (o) => normalizePhoneDigits(o.customerPhone) === accPhoneNorm
                             ).length;
+                            const isFilteredByThisCustomer =
+                              normalizePhoneDigits(orderSearchQuery) === accPhoneNorm && accPhoneNorm !== '';
                             return (
-                              <div
+                              <button
                                 key={acc.phone}
-                                className="rounded-2xl bg-white border border-[#DDD6FE] p-3.5 space-y-1.5 text-xs"
+                                type="button"
+                                onClick={() => {
+                                  setOrderStatusFilter('all');
+                                  setOrderSearchQuery(
+                                    isFilteredByThisCustomer ? '' : acc.phone
+                                  );
+                                }}
+                                title="برای فیلتر سفارش‌های این مشتری کلیک کنید"
+                                className={`text-right rounded-2xl bg-white border-2 p-3.5 space-y-1.5 text-xs transition-all cursor-pointer ${
+                                  isFilteredByThisCustomer
+                                    ? 'border-[#6D28D9] ring-2 ring-[#6D28D9]/20 bg-[#F5F3FF]/40'
+                                    : 'border-[#DDD6FE] hover:border-[#6D28D9]'
+                                }`}
                               >
                                 <div className="flex items-center justify-between">
                                   <span className="font-black text-[#141229]">
@@ -4456,11 +4503,13 @@ jobs:
                                 </div>
                                 <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100">
                                   <span>عضویت: {acc.profile.memberSince}</span>
-                                  <span>
-                                    امتیاز باشگاه: {toPersianDigits(acc.profile.loyaltyPoints)}
+                                  <span className="text-[#6D28D9] font-bold">
+                                    {isFilteredByThisCustomer
+                                      ? 'حذف فیلتر ×'
+                                      : 'مشاهده سفارش‌ها ←'}
                                   </span>
                                 </div>
-                              </div>
+                              </button>
                             );
                           })}
                         </div>
