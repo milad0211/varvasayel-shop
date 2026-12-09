@@ -348,14 +348,27 @@ export function CartDrawer({
   const afterDiscount = Math.max(0, subtotal - discountAmount);
   const threshold = Number(config?.freeShippingThreshold) || 3500000;
   const baseCost = Number(config?.baseShippingCost) || 65000;
-  const freeShippingRemaining = Math.max(0, threshold - afterDiscount);
+
+  const allGatewayTestItems =
+    resolvedItems.length > 0 &&
+    resolvedItems.every((it) => it.product.id === 'vrv-prod-1796845673501');
+  const allFreeShippingItems =
+    resolvedItems.length > 0 &&
+    resolvedItems.every(
+      (it) =>
+        it.product.id === 'vrv-prod-1796845673501' ||
+        (it.product.title || '').includes('ارسال رایگان')
+    );
+
+  const freeShippingRemaining =
+    allFreeShippingItems ? 0 : Math.max(0, threshold - afterDiscount);
 
   const basePishtazCost =
     resolvedItems.length === 0 || freeShippingRemaining === 0
       ? 0
       : baseCost;
   const shippingCost =
-    resolvedItems.length === 0
+    resolvedItems.length === 0 || allGatewayTestItems
       ? 0
       : shippingMethod === 'tipax'
       ? 95000

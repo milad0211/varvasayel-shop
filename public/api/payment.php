@@ -320,9 +320,30 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $tipaxCost = (int)($appConfig['commerce']['tipax_shipping_cost_toman'] ?? 95000);
 
         $shippingMethod = ((string)($body['shippingMethod'] ?? 'pishtaz')) === 'tipax' ? 'tipax' : 'pishtaz';
-        $shippingCost = $shippingMethod === 'tipax'
-            ? $tipaxCost
-            : ($afterDiscount >= $freeThreshold ? 0 : $basePishtaz);
+
+        // Support free-shipping products (explicitly marked "(ارسال رایگان)" in title) and temporary 2,000-Toman gateway test product
+        $allGatewayTestItems = !empty($validatedItems);
+        $allFreeShippingItems = !empty($validatedItems);
+        foreach ($validatedItems as $vi) {
+            $viPid = (string)($vi['productId'] ?? '');
+            $viTitle = (string)($vi['title'] ?? '');
+            $isTempGatewayTest = ($viPid === 'vrv-prod-1796845673501');
+            $hasFreeShippingBadge = $isTempGatewayTest || (mb_strpos($viTitle, 'ارسال رایگان') !== false);
+            if (!$isTempGatewayTest) {
+                $allGatewayTestItems = false;
+            }
+            if (!$hasFreeShippingBadge) {
+                $allFreeShippingItems = false;
+            }
+        }
+
+        if ($allGatewayTestItems) {
+            $shippingCost = 0;
+        } else {
+            $shippingCost = $shippingMethod === 'tipax'
+                ? $tipaxCost
+                : (($afterDiscount >= $freeThreshold || $allFreeShippingItems) ? 0 : $basePishtaz);
+        }
 
         $totalAmountToman = max(1000, $afterDiscount + $shippingCost);
 
