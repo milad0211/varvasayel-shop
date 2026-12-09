@@ -624,6 +624,282 @@ function normalizeCouponCodePhp(?string $raw): string {
 }
 
 /**
+ * Sanitizes a single coupon definition with full usage limits & financial guardrails.
+ */
+function sanitizeCouponConfigItemPhp(array $c): ?array {
+    $normCode = normalizeCouponCodePhp((string)($c['code'] ?? ''));
+    if ($normCode === '') {
+        return null;
+    }
+    $pct = max(1, min(90, (int)($c['percent'] ?? 10)));
+    $lbl = mb_substr(trim((string)($c['label'] ?? '')), 0, 120);
+    if ($lbl === '') {
+        $lbl = 'کد تخفیف ' . toPersianDigitsPhp((string)$pct) . ' درصدی ویژه';
+    }
+    $active = array_key_exists('active', $c) ? (bool)$c['active'] : true;
+
+    $rawMaxTotal = isset($c['maxTotalUses']) && $c['maxTotalUses'] !== '' && $c['maxTotalUses'] !== null
+        ? (int)$c['maxTotalUses']
+        : 0;
+    $maxTotalUses = $rawMaxTotal > 0 ? min(1000000, $rawMaxTotal) : null;
+
+    $rawMaxPerCust = isset($c['maxUsesPerCustomer']) && $c['maxUsesPerCustomer'] !== '' && $c['maxUsesPerCustomer'] !== null
+        ? (int)$c['maxUsesPerCustomer']
+        : 0;
+    $maxUsesPerCustomer = $rawMaxPerCust > 0 ? min(1000, $rawMaxPerCust) : null;
+
+    $rawMinOrder = isset($c['minOrderAmount']) && $c['minOrderAmount'] !== '' && $c['minOrderAmount'] !== null
+        ? (int)$c['minOrderAmount']
+        : 0;
+    $minOrderAmount = $rawMinOrder > 0 ? $rawMinOrder : null;
+
+    $rawMaxDisc = isset($c['maxDiscountAmount']) && $c['maxDiscountAmount'] !== '' && $c['maxDiscountAmount'] !== null
+        ? (int)$c['maxDiscountAmount']
+        : 0;
+    $maxDiscountAmount = $rawMaxDisc > 0 ? $rawMaxDisc : null;
+
+    $rawExp = trim(toEnglishDigitsPhp((string)($c['expiresAt'] ?? '')));
+    $expiresAt = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawExp) ? $rawExp : null;
+
+    return [
+        'code'               => $normCode,
+        'percent'            => $pct,
+        'label'              => $lbl,
+        'active'             => $active,
+        'maxTotalUses'       => $maxTotalUses,
+        'maxUsesPerCustomer' => $maxUsesPerCustomer,
+        'minOrderAmount'     => $minOrderAmount,
+        'maxDiscountAmount'  => $maxDiscountAmount,
+        'expiresAt'          => $expiresAt,
+    ];
+}
+
+/**
+ * Determines whether an order row in MySQL should count toward active coupon usage limits.
+ * - Counts paid, pending_receipt_review, awaiting_receipt, pending_cod, pending_cheque_verification
+ * - Counts pending_payment ONLY if initiated within the last 15 minutes (active gateway attempt)
+ * - Never counts failed, refunded, or receipt_rejected orders
+ */
+function isOrderCountingTowardCouponUsagePhp(array $row, int $nowTs): bool {
+    $ps = strtolower(trim((string)($row['payment_status'] ?? '')));
+    if (in_array($ps, ['failed', 'refunded', 'receipt_rejected', 'cancelled'], true)) {
+        return false;
+    }
+    if ($ps === 'pending_payment') {
+        $rawCreated = trim((string)($row['created_at'] ?? ''));
+        $createdTs = $rawCreated !== '' ? strtotime($rawCreated) : false;
+        if ($createdTs === false) {
+            return false;
+        }
+        return ($nowTs - $createdTs) <= 900; // 15-minute active checkout lock
+    }
+    return true;
+}
+
+/**
+ * Computes authoritative live usage statistics for all coupons directly from MySQL `orders`.
+ */
+function computeCouponUsageStatsPdo(PDO $pdo, string $excludeOrderCode = ''): array {
+    $stats = [];
+    $nowTs = time();
+    try {
+        $stmt = $pdo->query("
+            SELECT order_code, customer_name, phone, coupon_code, discount_amount,
+                   total_amount, payment_status, status, created_at, created_at_label
+            FROM orders
+            WHERE coupon_code IS NOT NULL AND TRIM(coupon_code) != ''
+            ORDER BY id DESC
+        ");
+        $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+    } catch (Throwable $e) {
+        return $stats;
+    }
+
+    foreach ($rows as $r) {
+        $ordCode = trim((string)($r['order_code'] ?? ''));
+        if ($excludeOrderCode !== '' && $ordCode === $excludeOrderCode) {
+            continue;
+        }
+        if (!isOrderCountingTowardCouponUsagePhp($r, $nowTs)) {
+            continue;
+        }
+        $code = normalizeCouponCodePhp((string)($r['coupon_code'] ?? ''));
+        if ($code === '') {
+            continue;
+        }
+        if (!isset($stats[$code])) {
+            $stats[$code] = [
+                'usedCount'            => 0,
+                'uniqueCustomersCount' => 0,
+                'totalDiscountGiven'   => 0,
+                'totalSalesGenerated'  => 0,
+                'byPhone'              => [],
+                'recentUsages'         => [],
+            ];
+        }
+        $normPhone = normalizeIranPhonePhp((string)($r['phone'] ?? ''));
+        $stats[$code]['usedCount']++;
+        $stats[$code]['totalDiscountGiven'] += max(0, (int)($r['discount_amount'] ?? 0));
+        $stats[$code]['totalSalesGenerated'] += max(0, (int)($r['total_amount'] ?? 0));
+
+        if ($normPhone !== '') {
+            if (!isset($stats[$code]['byPhone'][$normPhone])) {
+                $stats[$code]['byPhone'][$normPhone] = 0;
+                $stats[$code]['uniqueCustomersCount']++;
+            }
+            $stats[$code]['byPhone'][$normPhone]++;
+        } else {
+            $stats[$code]['uniqueCustomersCount']++;
+        }
+
+        if (count($stats[$code]['recentUsages']) < 50) {
+            $createdFa = !isPlaceholderNowLabel($r['created_at_label'] ?? null)
+                ? (string)$r['created_at_label']
+                : formatMysqlTimestampToJalaliTehran((string)($r['created_at'] ?? ''), true);
+            $stats[$code]['recentUsages'][] = [
+                'orderCode'      => $ordCode,
+                'customerName'   => (string)($r['customer_name'] ?? 'خریدار'),
+                'customerPhone'  => $normPhone !== '' ? $normPhone : (string)($r['phone'] ?? ''),
+                'discountAmount' => max(0, (int)($r['discount_amount'] ?? 0)),
+                'total'          => max(0, (int)($r['total_amount'] ?? 0)),
+                'paymentStatus'  => (string)($r['payment_status'] ?? 'paid'),
+                'createdAt'      => $createdFa,
+            ];
+        }
+    }
+
+    return $stats;
+}
+
+/**
+ * Single authoritative server-side coupon evaluator used by CartDrawer validation,
+ * Zibal/ZarinPal checkout, Card-to-Card checkout, and place_order.
+ */
+function evaluateCouponForOrderPdo(
+    PDO $pdo,
+    string $rawCode,
+    ?string $rawPhone = null,
+    int $subtotalToman = 0,
+    string $excludeOrderCode = ''
+): array {
+    $code = normalizeCouponCodePhp($rawCode);
+    if ($code === '') {
+        return ['ok' => true, 'valid' => false, 'code' => 'EMPTY_CODE', 'error' => 'لطفاً کد تخفیف را وارد نمایید.', 'discountAmount' => 0];
+    }
+
+    $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'coupons' LIMIT 1");
+    $stmt->execute();
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    $coupons = ($row && isset($row['setting_value'])) ? json_decode((string)$row['setting_value'], true) : [];
+    if (!is_array($coupons)) {
+        $coupons = [];
+    }
+
+    $matched = null;
+    foreach ($coupons as $c) {
+        if (!is_array($c)) continue;
+        $cleanC = sanitizeCouponConfigItemPhp($c);
+        if ($cleanC && $cleanC['code'] === $code) {
+            $matched = $cleanC;
+            break;
+        }
+    }
+
+    if (!$matched) {
+        return ['ok' => true, 'valid' => false, 'code' => 'NOT_FOUND', 'error' => 'کد تخفیف واردشده معتبر نیست.', 'discountAmount' => 0];
+    }
+
+    if (!$matched['active']) {
+        return ['ok' => true, 'valid' => false, 'code' => 'INACTIVE', 'error' => 'این کد تخفیف در حال حاضر توسط مدیریت غیرفعال شده است.', 'discountAmount' => 0];
+    }
+
+    if (!empty($matched['expiresAt'])) {
+        try {
+            $todayTehran = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
+            if ($todayTehran > $matched['expiresAt']) {
+                return ['ok' => true, 'valid' => false, 'code' => 'EXPIRED', 'error' => 'مهلت استفاده از این کد تخفیف به پایان رسیده است.', 'discountAmount' => 0];
+            }
+        } catch (Throwable $eDate) {
+            // Ignore date error
+        }
+    }
+
+    if (!empty($matched['minOrderAmount']) && $subtotalToman > 0 && $subtotalToman < (int)$matched['minOrderAmount']) {
+        $minFa = toPersianDigitsPhp(number_format((int)$matched['minOrderAmount']));
+        return [
+            'ok'             => true,
+            'valid'          => false,
+            'code'           => 'MIN_ORDER_NOT_MET',
+            'error'          => "حداقل مبلغ سبد خرید برای استفاده از این کد تخفیف {$minFa} تومان است.",
+            'discountAmount' => 0,
+        ];
+    }
+
+    $allStats = computeCouponUsageStatsPdo($pdo, $excludeOrderCode);
+    $cStat = $allStats[$code] ?? [
+        'usedCount'            => 0,
+        'uniqueCustomersCount' => 0,
+        'totalDiscountGiven'   => 0,
+        'totalSalesGenerated'  => 0,
+        'byPhone'              => [],
+    ];
+    $usedCount = (int)$cStat['usedCount'];
+
+    if (!empty($matched['maxTotalUses']) && $usedCount >= (int)$matched['maxTotalUses']) {
+        $limFa = toPersianDigitsPhp((string)$matched['maxTotalUses']);
+        return [
+            'ok'             => true,
+            'valid'          => false,
+            'code'           => 'GLOBAL_LIMIT_REACHED',
+            'error'          => "ظرفیت کل استفاده از این کد تخفیف ({$limFa} مرتبه) تکمیل شده است.",
+            'discountAmount' => 0,
+        ];
+    }
+
+    $normPhone = normalizeIranPhonePhp($rawPhone);
+    $customerUsed = ($normPhone !== '' && isset($cStat['byPhone'][$normPhone]))
+        ? (int)$cStat['byPhone'][$normPhone]
+        : 0;
+
+    if (!empty($matched['maxUsesPerCustomer']) && $normPhone !== '' && $customerUsed >= (int)$matched['maxUsesPerCustomer']) {
+        $perFa = toPersianDigitsPhp((string)$matched['maxUsesPerCustomer']);
+        return [
+            'ok'             => true,
+            'valid'          => false,
+            'code'           => 'CUSTOMER_LIMIT_REACHED',
+            'error'          => "شما قبلاً به سقف مجاز ({$perFa} بار برای هر مشتری) از این کد تخفیف استفاده کرده‌اید.",
+            'discountAmount' => 0,
+        ];
+    }
+
+    $discountAmount = 0;
+    if ($subtotalToman > 0) {
+        $discountAmount = (int)round(($subtotalToman * (int)$matched['percent']) / 100);
+        if (!empty($matched['maxDiscountAmount'])) {
+            $discountAmount = min($discountAmount, (int)$matched['maxDiscountAmount']);
+        }
+        $discountAmount = max(0, min($subtotalToman, $discountAmount));
+    }
+
+    $remainingTotal = !empty($matched['maxTotalUses'])
+        ? max(0, (int)$matched['maxTotalUses'] - $usedCount)
+        : null;
+    $remainingCustomer = !empty($matched['maxUsesPerCustomer'])
+        ? max(0, (int)$matched['maxUsesPerCustomer'] - $customerUsed)
+        : null;
+
+    return [
+        'ok'                    => true,
+        'valid'                 => true,
+        'coupon'                => $matched,
+        'discountAmount'        => $discountAmount,
+        'usedCount'             => $usedCount,
+        'remainingTotalUses'    => $remainingTotal,
+        'remainingCustomerUses' => $remainingCustomer,
+    ];
+}
+
+/**
  * Generates a URL-safe unique slug for a product.
  */
 function buildProductUniqueSlug(string $id, string $sku, string $title): string {

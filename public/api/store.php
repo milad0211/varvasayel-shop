@@ -667,6 +667,25 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
         }
     }
 
+    // Attach authoritative live coupon usage analytics directly from MySQL `orders`
+    $rawCoupons = pdoGetSetting($pdo, 'coupons', []);
+    $couponUsageMap = computeCouponUsageStatsPdo($pdo);
+    $enrichedCoupons = [];
+    if (is_array($rawCoupons)) {
+        foreach ($rawCoupons as $rc) {
+            if (!is_array($rc)) continue;
+            $cleanC = sanitizeCouponConfigItemPhp($rc);
+            if (!$cleanC) continue;
+            $cStat = $couponUsageMap[$cleanC['code']] ?? null;
+            $cleanC['usedCount'] = $cStat ? (int)$cStat['usedCount'] : 0;
+            $cleanC['uniqueCustomersCount'] = $cStat ? (int)$cStat['uniqueCustomersCount'] : 0;
+            $cleanC['totalDiscountGiven'] = $cStat ? (int)$cStat['totalDiscountGiven'] : 0;
+            $cleanC['totalSalesGenerated'] = $cStat ? (int)$cStat['totalSalesGenerated'] : 0;
+            $cleanC['recentUsages'] = $cStat ? $cStat['recentUsages'] : [];
+            $enrichedCoupons[] = $cleanC;
+        }
+    }
+
     return [
         'config'              => $mergedConfig,
         'gatewayConfig'       => $mergedGw,
@@ -675,7 +694,7 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
         'installmentRequests' => loadAllInstallmentRequestsFromPdo($pdo, $orders),
         'syncLogs'            => loadRecentSyncLogsFromPdo($pdo),
         'categories'          => pdoGetSetting($pdo, 'categories', []),
-        'coupons'             => pdoGetSetting($pdo, 'coupons', []),
+        'coupons'             => $enrichedCoupons,
         'tickets'             => pdoGetSetting($pdo, 'tickets', []),
         'reviews'             => pdoGetSetting($pdo, 'reviews', []),
         'questions'           => pdoGetSetting($pdo, 'questions', []),
@@ -823,19 +842,18 @@ function executeOrderTransactionPdo(
             return ['ok' => false, 'error' => 'اقلام سفارش معتبر نیستند.'];
         }
 
-        // Coupon validation from settings
+        // Coupon validation with full global & per-customer limits from MySQL
         $couponCode = normalizeCouponCodePhp((string)($incomingOrder['couponCode'] ?? ''));
         $discountAmount = 0;
         if ($couponCode !== '') {
-            $coupons = pdoGetSetting($pdo, 'coupons', []);
-            if (is_array($coupons)) {
-                foreach ($coupons as $c) {
-                    if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $couponCode) {
-                        $pct = max(0, min(90, (int)($c['percent'] ?? 0)));
-                        $discountAmount = (int)round(($computedSubtotal * $pct) / 100);
-                        break;
-                    }
-                }
+            $cPhoneForCoupon = normalizeIranPhonePhp((string)($incomingOrder['customerPhone'] ?? $incomingOrder['phone'] ?? ''));
+            $cCodeForExcl = trim((string)($incomingOrder['trackingCode'] ?? $incomingOrder['orderCode'] ?? ''));
+            $evalCoupon = evaluateCouponForOrderPdo($pdo, $couponCode, $cPhoneForCoupon, $computedSubtotal, $cCodeForExcl);
+            if (!empty($evalCoupon['valid'])) {
+                $discountAmount = (int)($evalCoupon['discountAmount'] ?? 0);
+            } else {
+                $couponCode = '';
+                $discountAmount = 0;
             }
         }
 
@@ -1221,12 +1239,23 @@ function buildPublicStoreResponse(array $state): array {
         'idpayApiKey'          => '',
     ];
 
+    $publicCoupons = [];
+    if (isset($state['coupons']) && is_array($state['coupons'])) {
+        foreach ($state['coupons'] as $c) {
+            if (!is_array($c)) continue;
+            // Strip customer PII (recentUsages) from public store response
+            $pubC = $c;
+            unset($pubC['recentUsages']);
+            $publicCoupons[] = $pubC;
+        }
+    }
+
     return [
         'config'        => $state['config'] ?? null,
         'gatewayConfig' => $publicGateway,
         'products'      => $state['products'] ?? [],
         'categories'    => $state['categories'] ?? [],
-        'coupons'       => $state['coupons'] ?? [],
+        'coupons'       => $publicCoupons,
         'reviews'       => $state['reviews'] ?? [],
         'questions'     => $state['questions'] ?? [],
     ];
@@ -1764,33 +1793,23 @@ if ($method === 'GET') {
     exit;
 }
 
-// 6E. LIVE PUBLIC COUPON VALIDATION (GET ?action=validate_coupon&code=...)
+// 6E. LIVE PUBLIC COUPON VALIDATION WITH USAGE LIMITS (GET ?action=validate_coupon&code=...)
 if ($method === 'GET' && $action === 'validate_coupon') {
-    $code = normalizeCouponCodePhp((string)($_GET['code'] ?? ''));
-    if ($code === '') {
-        echo json_encode(['ok' => true, 'valid' => false, 'error' => 'لطفاً کد تخفیف را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-    $coupons = pdoGetSetting($pdo, 'coupons', []);
-    $found = null;
-    if (is_array($coupons)) {
-        foreach ($coupons as $c) {
-            if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $code) {
-                $pct = max(1, min(90, (int)($c['percent'] ?? 0)));
-                $found = [
-                    'code'    => $code,
-                    'percent' => $pct,
-                    'label'   => trim((string)($c['label'] ?? ('کد تخفیف ' . $pct . ' درصدی'))),
-                ];
-                break;
+    $code = (string)($_GET['code'] ?? '');
+    $subtotalToman = max(0, (int)($_GET['subtotalToman'] ?? 0));
+    $custPhone = normalizeIranPhonePhp((string)($_GET['customerPhone'] ?? ''));
+    if ($custPhone === '' && !empty($_COOKIE['vrv_customer_session']) && strpos((string)$_COOKIE['vrv_customer_session'], '.') !== false) {
+        [$pB64, $sig] = explode('.', (string)$_COOKIE['vrv_customer_session'], 2);
+        $cSecret = getCustomerJwtSecret($appConfig);
+        if (hash_equals(hash_hmac('sha256', $pB64, $cSecret), $sig)) {
+            $decC = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+            if (is_array($decC) && !empty($decC['phone']) && (int)($decC['exp'] ?? 0) >= time()) {
+                $custPhone = normalizeIranPhonePhp((string)$decC['phone']);
             }
         }
     }
-    if ($found) {
-        echo json_encode(['ok' => true, 'valid' => true, 'coupon' => $found], JSON_UNESCAPED_UNICODE);
-    } else {
-        echo json_encode(['ok' => true, 'valid' => false, 'error' => 'کد تخفیف واردشده معتبر نیست.'], JSON_UNESCAPED_UNICODE);
-    }
+    $eval = evaluateCouponForOrderPdo($pdo, $code, $custPhone, $subtotalToman);
+    echo json_encode($eval, JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -3706,37 +3725,32 @@ if ($method === 'POST') {
         exit;
     }
 
-    // 7H-1C. PUBLIC LIVE COUPON VALIDATION (POST ?action=validate_coupon)
+    // 7H-1C. PUBLIC LIVE COUPON VALIDATION WITH USAGE LIMITS (POST ?action=validate_coupon)
     if ($action === 'validate_coupon') {
-        $code = normalizeCouponCodePhp((string)($body['code'] ?? ''));
-        if ($code === '') {
-            echo json_encode(['ok' => true, 'valid' => false, 'error' => 'لطفاً کد تخفیف را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-        $coupons = pdoGetSetting($pdo, 'coupons', []);
-        $found = null;
-        if (is_array($coupons)) {
-            foreach ($coupons as $c) {
-                if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $code) {
-                    $pct = max(1, min(90, (int)($c['percent'] ?? 0)));
-                    $found = [
-                        'code'    => $code,
-                        'percent' => $pct,
-                        'label'   => trim((string)($c['label'] ?? ('کد تخفیف ' . $pct . ' درصدی'))),
-                    ];
-                    break;
+        $code = (string)($body['code'] ?? '');
+        $subtotalToman = max(0, (int)($body['subtotalToman'] ?? 0));
+        $custPhone = normalizeIranPhonePhp((string)($body['customerPhone'] ?? $body['phone'] ?? ''));
+        if ($custPhone === '') {
+            $cSecret = getCustomerJwtSecret($appConfig);
+            $authH = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+            $bTok = stripos($authH, 'Bearer ') === 0 ? trim(substr($authH, 7)) : '';
+            $cTok = $bTok !== '' ? $bTok : trim((string)($_COOKIE['vrv_customer_session'] ?? ''));
+            if ($cTok !== '' && strpos($cTok, '.') !== false) {
+                [$pB64, $sig] = explode('.', $cTok, 2);
+                if (hash_equals(hash_hmac('sha256', $pB64, $cSecret), $sig)) {
+                    $decC = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+                    if (is_array($decC) && !empty($decC['phone']) && (int)($decC['exp'] ?? 0) >= time()) {
+                        $custPhone = normalizeIranPhonePhp((string)$decC['phone']);
+                    }
                 }
             }
         }
-        if ($found) {
-            echo json_encode(['ok' => true, 'valid' => true, 'coupon' => $found], JSON_UNESCAPED_UNICODE);
-        } else {
-            echo json_encode(['ok' => true, 'valid' => false, 'error' => 'کد تخفیف واردشده معتبر نیست.'], JSON_UNESCAPED_UNICODE);
-        }
+        $eval = evaluateCouponForOrderPdo($pdo, $code, $custPhone, $subtotalToman);
+        echo json_encode($eval, JSON_UNESCAPED_UNICODE);
         exit;
     }
 
-    // 7H-1D. DEDICATED ATOMIC ADMIN COUPONS SAVE (?action=admin_save_coupons)
+    // 7H-1D. DEDICATED ATOMIC ADMIN COUPONS SAVE WITH LIMITS & LIVE STATS (?action=admin_save_coupons)
     if ($action === 'admin_save_coupons') {
         $token = getRequestAdminToken($body);
         if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
@@ -3749,22 +3763,26 @@ if ($method === 'POST') {
         $seenCodes = [];
         foreach ($rawList as $c) {
             if (!is_array($c)) continue;
-            $normCode = normalizeCouponCodePhp((string)($c['code'] ?? ''));
-            if ($normCode === '' || isset($seenCodes[$normCode])) continue;
-            $seenCodes[$normCode] = true;
-            $pct = max(1, min(90, (int)($c['percent'] ?? 10)));
-            $lbl = mb_substr(trim((string)($c['label'] ?? '')), 0, 120);
-            if ($lbl === '') {
-                $lbl = 'کد تخفیف ' . toPersianDigitsPhp((string)$pct) . ' درصدی ویژه';
-            }
-            $cleanList[] = [
-                'code'    => $normCode,
-                'percent' => $pct,
-                'label'   => $lbl,
-            ];
+            $cleanItem = sanitizeCouponConfigItemPhp($c);
+            if (!$cleanItem || isset($seenCodes[$cleanItem['code']])) continue;
+            $seenCodes[$cleanItem['code']] = true;
+            $cleanList[] = $cleanItem;
         }
         pdoSetSetting($pdo, $dbDriver, 'coupons', $cleanList);
-        echo json_encode(['ok' => true, 'coupons' => $cleanList, 'count' => count($cleanList)], JSON_UNESCAPED_UNICODE);
+
+        // Return saved coupons enriched with real live MySQL usage analytics
+        $usageMap = computeCouponUsageStatsPdo($pdo);
+        $outList = [];
+        foreach ($cleanList as $item) {
+            $st = $usageMap[$item['code']] ?? null;
+            $item['usedCount'] = $st ? (int)$st['usedCount'] : 0;
+            $item['uniqueCustomersCount'] = $st ? (int)$st['uniqueCustomersCount'] : 0;
+            $item['totalDiscountGiven'] = $st ? (int)$st['totalDiscountGiven'] : 0;
+            $item['totalSalesGenerated'] = $st ? (int)$st['totalSalesGenerated'] : 0;
+            $item['recentUsages'] = $st ? $st['recentUsages'] : [];
+            $outList[] = $item;
+        }
+        echo json_encode(['ok' => true, 'coupons' => $outList, 'count' => count($outList)], JSON_UNESCAPED_UNICODE);
         exit;
     }
 

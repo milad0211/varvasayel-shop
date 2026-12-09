@@ -281,20 +281,34 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             return ['ok' => false, 'error' => 'هیچ کالای معتبری در سبد خرید یافت نشد.'];
         }
 
-        // 2. Recalculate coupon discount from MySQL `settings`
+        // 2. Resolve customer mobile FIRST so coupon per-customer limits are strictly enforced
+        $customerName = mb_substr(trim(strip_tags((string)($body['customerName'] ?? 'خریدار وروسایل'))), 0, 120);
+        $mobile = normalizeIranPhonePhp((string)($body['mobile'] ?? $body['phone'] ?? ''));
+        if ($mobile === '' && !empty($_COOKIE['vrv_customer_session']) && strpos((string)$_COOKIE['vrv_customer_session'], '.') !== false) {
+            [$pB64, $sig] = explode('.', (string)$_COOKIE['vrv_customer_session'], 2);
+            $custSecret = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? $appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
+            if ($custSecret !== '' && hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
+                $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+                if (is_array($decSess) && !empty($decSess['phone']) && (int)($decSess['exp'] ?? 0) >= time()) {
+                    $mobile = normalizeIranPhonePhp((string)$decSess['phone']);
+                }
+            }
+        }
+
+        // 2B. Authoritative coupon validation with global capacity, per-customer limit, min order & max discount cap
         $couponCode = normalizeCouponCodePhp((string)($body['couponCode'] ?? ''));
         $couponDiscountAmount = 0;
         if ($couponCode !== '') {
-            $coupons = paymentGetSettingPdo($pdo, 'coupons', []);
-            if (is_array($coupons)) {
-                foreach ($coupons as $c) {
-                    if (is_array($c) && normalizeCouponCodePhp((string)($c['code'] ?? '')) === $couponCode) {
-                        $pct = max(0, min(90, (int)($c['percent'] ?? 0)));
-                        $couponDiscountAmount = (int)round(($subtotal * $pct) / 100);
-                        break;
-                    }
-                }
+            $couponEval = evaluateCouponForOrderPdo($pdo, $couponCode, $mobile, $subtotal, $orderCode);
+            if (empty($couponEval['valid'])) {
+                $pdo->rollBack();
+                return [
+                    'ok'    => false,
+                    'code'  => (string)($couponEval['code'] ?? 'COUPON_INVALID'),
+                    'error' => (string)($couponEval['error'] ?? 'کد تخفیف واردشده معتبر نیست یا ظرفیت آن تکمیل شده است.'),
+                ];
             }
+            $couponDiscountAmount = max(0, (int)($couponEval['discountAmount'] ?? 0));
         }
 
         // Pricing strictly preserves the exact configured 40% catalog margin (only valid coupons apply)
@@ -339,19 +353,6 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         $chkOrd->execute([':code' => $orderCode]);
         $existingOrder = $chkOrd->fetch();
 
-        $customerName = mb_substr(trim(strip_tags((string)($body['customerName'] ?? 'خریدار وروسایل'))), 0, 120);
-        $mobile = normalizeIranPhonePhp((string)($body['mobile'] ?? $body['phone'] ?? ''));
-        // If checkout mobile was empty, recover verified phone from logged-in customer session cookie
-        if ($mobile === '' && !empty($_COOKIE['vrv_customer_session']) && strpos((string)$_COOKIE['vrv_customer_session'], '.') !== false) {
-            [$pB64, $sig] = explode('.', (string)$_COOKIE['vrv_customer_session'], 2);
-            $custSecret = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? $appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
-            if ($custSecret !== '' && hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
-                $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
-                if (is_array($decSess) && !empty($decSess['phone']) && (int)($decSess['exp'] ?? 0) >= time()) {
-                    $mobile = normalizeIranPhonePhp((string)$decSess['phone']);
-                }
-            }
-        }
         $city = mb_substr(trim(strip_tags((string)($body['city'] ?? ''))), 0, 80);
         $address = mb_substr(trim(strip_tags((string)($body['address'] ?? ''))), 0, 300);
         $postalCode = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($body['postalCode'] ?? '')));

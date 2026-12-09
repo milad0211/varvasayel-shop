@@ -414,10 +414,17 @@ export function AdminDashboardView({
   const [ticketFilter, setTicketFilter] = useState<'all' | 'pending' | 'answered'>('all');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
-  // Coupons State
+  // Coupons State (with global limit, per-customer limit, financial guardrails & usage analytics)
   const [newCouponCode, setNewCouponCode] = useState('');
   const [newCouponPercent, setNewCouponPercent] = useState('15');
   const [newCouponLabel, setNewCouponLabel] = useState('');
+  const [newCouponMaxTotal, setNewCouponMaxTotal] = useState('30');
+  const [newCouponMaxPerCustomer, setNewCouponMaxPerCustomer] = useState('1');
+  const [newCouponMinOrder, setNewCouponMinOrder] = useState('');
+  const [newCouponMaxDiscount, setNewCouponMaxDiscount] = useState('');
+  const [newCouponExpiresAt, setNewCouponExpiresAt] = useState('');
+  const [editingCouponCode, setEditingCouponCode] = useState<string | null>(null);
+  const [expandedCouponUsageCode, setExpandedCouponUsageCode] = useState<string | null>(null);
   const [isSavingCoupon, setIsSavingCoupon] = useState(false);
 
   // Live Payment Gateway Handshake Diagnostic State + Local Draft (immune to 5s background polling!)
@@ -1574,6 +1581,43 @@ export function AdminDashboardView({
     }
   };
 
+  const resetCouponForm = () => {
+    setEditingCouponCode(null);
+    setNewCouponCode('');
+    setNewCouponPercent('15');
+    setNewCouponLabel('');
+    setNewCouponMaxTotal('30');
+    setNewCouponMaxPerCustomer('1');
+    setNewCouponMinOrder('');
+    setNewCouponMaxDiscount('');
+    setNewCouponExpiresAt('');
+  };
+
+  const handleStartEditCoupon = (cp: Coupon) => {
+    setEditingCouponCode(cp.code);
+    setNewCouponCode(cp.code);
+    setNewCouponPercent(String(cp.percent));
+    setNewCouponLabel(cp.label || '');
+    setNewCouponMaxTotal(cp.maxTotalUses ? String(cp.maxTotalUses) : '');
+    setNewCouponMaxPerCustomer(cp.maxUsesPerCustomer ? String(cp.maxUsesPerCustomer) : '');
+    setNewCouponMinOrder(cp.minOrderAmount ? String(cp.minOrderAmount) : '');
+    setNewCouponMaxDiscount(cp.maxDiscountAmount ? String(cp.maxDiscountAmount) : '');
+    setNewCouponExpiresAt(cp.expiresAt || '');
+  };
+
+  const handleToggleCouponActive = async (cp: Coupon) => {
+    const nextActive = cp.active === false;
+    const nextList = coupons.map((c) =>
+      c.code === cp.code ? { ...c, active: nextActive } : c
+    );
+    await persistCouponsToServer(
+      nextList,
+      nextActive
+        ? `کد تخفیف ${cp.code} مجدداً فعال شد ✓`
+        : `کد تخفیف ${cp.code} موقتاً متوقف (غیرفعال) شد.`
+    );
+  };
+
   const handleAddCoupon = async (e: FormEvent) => {
     e.preventDefault();
     const toEnDigits = (s: string) =>
@@ -1582,30 +1626,63 @@ export function AdminDashboardView({
         .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
     const cleanCode = toEnDigits(newCouponCode).trim().toUpperCase();
     if (!cleanCode) return;
+
+    const parseOptionalInt = (raw: string): number | null => {
+      const cleaned = toEnDigits(raw).replace(/[^0-9]/g, '');
+      if (!cleaned) return null;
+      const n = parseInt(cleaned, 10);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+
     const parsedPct = Number(toEnDigits(newCouponPercent));
     const pct = Math.min(90, Math.max(1, Number.isFinite(parsedPct) && parsedPct > 0 ? Math.round(parsedPct) : 10));
+    const maxTotalUses = parseOptionalInt(newCouponMaxTotal);
+    const maxUsesPerCustomer = parseOptionalInt(newCouponMaxPerCustomer);
+    const minOrderAmount = parseOptionalInt(newCouponMinOrder);
+    const maxDiscountAmount = parseOptionalInt(newCouponMaxDiscount);
+    const cleanExp = toEnDigits(newCouponExpiresAt).trim();
+    const expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(cleanExp) ? cleanExp : null;
+
+    const existing = coupons.find(
+      (c) => toEnDigits(c.code).trim().toUpperCase() === (editingCouponCode || cleanCode)
+    );
+
     const created: Coupon = {
       code: cleanCode,
       percent: pct,
       label: newCouponLabel.trim() || `کد تخفیف ${toPersianDigits(pct)} درصدی ویژه`,
+      active: existing ? existing.active !== false : true,
+      maxTotalUses,
+      maxUsesPerCustomer,
+      minOrderAmount,
+      maxDiscountAmount,
+      expiresAt,
     };
+
     const nextList = [
       created,
-      ...coupons.filter((c) => toEnDigits(c.code).trim().toUpperCase() !== cleanCode),
+      ...coupons.filter((c) => {
+        const norm = toEnDigits(c.code).trim().toUpperCase();
+        return norm !== cleanCode && norm !== (editingCouponCode || '');
+      }),
     ];
     const saved = await persistCouponsToServer(
       nextList,
-      `کد تخفیف ${cleanCode} (${toPersianDigits(pct)}٪) در دیتابیس ذخیره و برای مشتریان فعال شد ✓`
+      editingCouponCode
+        ? `تنظیمات و محدودیت‌های کد تخفیف ${cleanCode} با موفقیت بروزرسانی شد ✓`
+        : `کد تخفیف ${cleanCode} (${toPersianDigits(pct)}٪) در دیتابیس ذخیره و فعال شد ✓`
     );
     if (saved) {
-      setNewCouponCode('');
-      setNewCouponLabel('');
+      resetCouponForm();
     }
   };
 
   const handleDeleteCoupon = async (code: string) => {
     const nextList = coupons.filter((c) => c.code !== code);
-    await persistCouponsToServer(nextList, `کد تخفیف ${code} از دیتابیس حذف شد ✓`);
+    const saved = await persistCouponsToServer(nextList, `کد تخفیف ${code} از دیتابیس حذف شد ✓`);
+    if (saved && editingCouponCode === code) {
+      resetCouponForm();
+    }
   };
 
   const handleExportCatalogJson = () => {
@@ -6111,77 +6188,474 @@ jobs:
                ================================================================= */}
             {activeSection === 'marketing' && (
               <div className="space-y-6">
-                {/* Discount Coupons Manager */}
+                {/* Discount Coupons Manager with Global/Per-Customer Limits & Live Usage Analytics */}
                 <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
-                  <h2 className="text-lg font-black text-[#141229]">
-                    مدیریت کدهای تخفیف فروشگاه ({toPersianDigits(coupons.length)})
-                  </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229]">
+                        مدیریت هوشمند کدهای تخفیف، محدودیت‌ها و آمار مصرف ({toPersianDigits(coupons.length)})
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        تعیین سقف کل استفاده (مثلاً ۳۰ مشتری)، محدودیت دفعات هر مشتری (مثلاً ۱ بار برای هر شماره موبایل)، کف سبد خرید و رصد زنده آمار مصرف از دیتابیس MySQL
+                      </p>
+                    </div>
+                  </div>
 
+                  {/* Aggregate Coupon Financial KPI Strip */}
+                  {coupons.length > 0 && (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3.5">
+                        <span className="block text-[11px] font-bold text-[#5B21B6]">
+                          کدهای فعال
+                        </span>
+                        <span className="block text-base font-black text-[#141229] mt-0.5 tabular-nums">
+                          {toPersianDigits(coupons.filter((c) => c.active !== false).length)} از{' '}
+                          {toPersianDigits(coupons.length)} کد
+                        </span>
+                      </div>
+                      <div className="rounded-2xl bg-[#F0FDFA] border border-teal-200 p-3.5">
+                        <span className="block text-[11px] font-bold text-[#0F766E]">
+                          کل دفعات استفاده
+                        </span>
+                        <span className="block text-base font-black text-[#141229] mt-0.5 tabular-nums">
+                          {toPersianDigits(
+                            coupons.reduce((s, c) => s + (c.usedCount || 0), 0)
+                          )}{' '}
+                          سفارش
+                        </span>
+                      </div>
+                      <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5">
+                        <span className="block text-[11px] font-bold text-amber-800">
+                          کل تخفیف اعطاشده
+                        </span>
+                        <span className="block text-base font-black text-amber-950 mt-0.5 tabular-nums">
+                          {formatToman(
+                            coupons.reduce((s, c) => s + (c.totalDiscountGiven || 0), 0)
+                          )}{' '}
+                          ت
+                        </span>
+                      </div>
+                      <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+                        <span className="block text-[11px] font-bold text-emerald-800">
+                          فروش ایجادشده با کوپن
+                        </span>
+                        <span className="block text-base font-black text-emerald-950 mt-0.5 tabular-nums">
+                          {formatToman(
+                            coupons.reduce((s, c) => s + (c.totalSalesGenerated || 0), 0)
+                          )}{' '}
+                          ت
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Create / Edit Coupon Form */}
                   <form
                     onSubmit={handleAddCoupon}
-                    className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4"
+                    className={`rounded-2xl border-2 p-4 sm:p-5 space-y-4 ${
+                      editingCouponCode
+                        ? 'bg-[#F5F3FF]/80 border-[#C4B5FD]'
+                        : 'bg-[#FAF9F6] border-slate-200'
+                    }`}
                   >
-                    <input
-                      type="text"
-                      required
-                      value={newCouponCode}
-                      onChange={(e) => setNewCouponCode(e.target.value)}
-                      placeholder="کد تخفیف (مثلاً BAHAR20) *"
-                      className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num uppercase font-bold"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={90}
-                      required
-                      value={newCouponPercent}
-                      onChange={(e) => setNewCouponPercent(e.target.value)}
-                      placeholder="درصد تخفیف *"
-                      className="ds-input !bg-white px-3.5 py-2.5 text-xs font-mono-num font-bold"
-                    />
-                    <input
-                      type="text"
-                      value={newCouponLabel}
-                      onChange={(e) => setNewCouponLabel(e.target.value)}
-                      placeholder="عنوان نمایشی کوپن"
-                      className="ds-input !bg-white px-3.5 py-2.5 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSavingCoupon}
-                      className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white py-2.5 px-4 text-xs font-extrabold transition-colors"
-                    >
-                      {isSavingCoupon ? 'در حال ذخیره...' : '+ ایجاد کد تخفیف'}
-                    </button>
-                  </form>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    {coupons.map((cp) => (
-                      <div
-                        key={cp.code}
-                        className="rounded-2xl border border-slate-200 bg-[#FAF9F6] p-4 flex items-center justify-between gap-2"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono-num text-sm font-black text-[#6D28D9]">
-                              {cp.code}
-                            </span>
-                            <span className="rounded-md bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10.5px] font-black tabular-nums">
-                              {toPersianDigits(cp.percent)}٪
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-600 mt-1">{cp.label}</p>
-                        </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-[#4C1D95]">
+                        {editingCouponCode
+                          ? `در حال ویرایش کد تخفیف «${editingCouponCode}»`
+                          : 'ایجاد کد تخفیف جدید با کنترل دقیق ظرفیت و محدودیت هر مشتری'}
+                      </span>
+                      {editingCouponCode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteCoupon(cp.code)}
-                          className="p-2 text-slate-400 hover:text-rose-600"
+                          onClick={resetCouponForm}
+                          className="text-xs font-bold text-slate-500 hover:text-slate-800"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          انصراف از ویرایش ×
                         </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          کد تخفیف (لاتین) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={newCouponCode}
+                          onChange={(e) => setNewCouponCode(e.target.value)}
+                          placeholder="مثلاً: AY20 یا YALDA"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num uppercase font-bold text-left"
+                        />
                       </div>
-                    ))}
-                  </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          درصد تخفیف (۱ تا ۹۰٪) *
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={90}
+                          required
+                          value={newCouponPercent}
+                          onChange={(e) => setNewCouponPercent(e.target.value)}
+                          placeholder="۲۰"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          سقف کل استفاده (مثلاً ۳۰ نفر — خالی = نامحدود)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={newCouponMaxTotal}
+                          onChange={(e) => setNewCouponMaxTotal(e.target.value)}
+                          placeholder="30"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          سقف استفاده هر مشتری (دفعات مجاز هر نفر)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={newCouponMaxPerCustomer}
+                          onChange={(e) => setNewCouponMaxPerCustomer(e.target.value)}
+                          placeholder="1"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num font-bold text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          حداقل مبلغ سبد خرید (تومان — اختیاری)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={newCouponMinOrder}
+                          onChange={(e) => setNewCouponMinOrder(e.target.value)}
+                          placeholder="مثلاً: 1000000"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          سقف مبلغ تخفیف (تومان — اختیاری)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={newCouponMaxDiscount}
+                          onChange={(e) => setNewCouponMaxDiscount(e.target.value)}
+                          placeholder="مثلاً: 500000"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono-num text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          تاریخ انقضا (اختیاری)
+                        </label>
+                        <input
+                          type="date"
+                          dir="ltr"
+                          value={newCouponExpiresAt}
+                          onChange={(e) => setNewCouponExpiresAt(e.target.value)}
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs font-mono text-left"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                          عنوان نمایشی کوپن
+                        </label>
+                        <input
+                          type="text"
+                          value={newCouponLabel}
+                          onChange={(e) => setNewCouponLabel(e.target.value)}
+                          placeholder="مثلاً: تخفیف ویژه جشنواره"
+                          className="ds-input w-full !bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-slate-500">
+                        مثال: برای «۳۰ مشتری هر نفر فقط ۱ بار»، سقف کل را <strong>30</strong> و سقف هر مشتری را <strong>1</strong> قرار دهید.
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={isSavingCoupon}
+                        className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white py-2.5 px-5 text-xs font-extrabold transition-colors shadow-xs"
+                      >
+                        {isSavingCoupon
+                          ? 'در حال ذخیره در دیتابیس...'
+                          : editingCouponCode
+                          ? 'ذخیره تغییرات کد تخفیف ✓'
+                          : '+ ایجاد و فعال‌سازی کد تخفیف'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Coupon Cards with Real-Time Capacity Progress Bar & Expandable Usage Log */}
+                  {coupons.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 bg-[#FAF9F6] p-6 text-center text-xs font-bold text-slate-500">
+                      هنوز هیچ کد تخفیفی ثبت نشده است. از فرم بالا اولین کد تخفیف را ایجاد نمایید.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {coupons.map((cp) => {
+                        const used = cp.usedCount || 0;
+                        const maxTotal = cp.maxTotalUses ?? null;
+                        const maxPer = cp.maxUsesPerCustomer ?? null;
+                        const isFull = maxTotal !== null && used >= maxTotal;
+                        const isExpired =
+                          Boolean(cp.expiresAt) &&
+                          new Date().toISOString().slice(0, 10) > String(cp.expiresAt);
+                        const isPaused = cp.active === false;
+                        const fillPct =
+                          maxTotal && maxTotal > 0
+                            ? Math.min(100, Math.round((used / maxTotal) * 100))
+                            : 0;
+                        const usages = Array.isArray(cp.recentUsages) ? cp.recentUsages : [];
+                        const isExpanded = expandedCouponUsageCode === cp.code;
+
+                        return (
+                          <div
+                            key={cp.code}
+                            className={`rounded-2xl border-2 p-4 space-y-3 transition-all ${
+                              isPaused || isFull || isExpired
+                                ? 'border-slate-200 bg-slate-50/80'
+                                : 'border-[#E2E8F0] bg-[#FAF9F6]'
+                            }`}
+                          >
+                            {/* Card Header */}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono-num text-base font-black text-[#6D28D9] bg-white border border-[#DDD6FE] rounded-xl px-2.5 py-0.5">
+                                    {cp.code}
+                                  </span>
+                                  <span className="rounded-lg bg-emerald-100 text-emerald-800 px-2 py-0.5 text-xs font-black tabular-nums">
+                                    {toPersianDigits(cp.percent)}٪ تخفیف
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                                      isPaused
+                                        ? 'bg-slate-200 text-slate-700'
+                                        : isFull
+                                        ? 'bg-rose-100 text-rose-700'
+                                        : isExpired
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    }`}
+                                  >
+                                    {isPaused
+                                      ? 'متوقف‌شده'
+                                      : isFull
+                                      ? 'ظرفیت تکمیل شد'
+                                      : isExpired
+                                      ? 'منقضی‌شده'
+                                      : 'فعال ✓'}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-600 font-bold">{cp.label}</p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isSavingCoupon}
+                                  onClick={() => handleToggleCouponActive(cp)}
+                                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                                    isPaused
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                      : 'bg-white border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-800'
+                                  }`}
+                                >
+                                  {isPaused ? 'فعال‌سازی' : 'توقف موقت'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditCoupon(cp)}
+                                  className="rounded-lg bg-white border border-slate-200 hover:border-[#6D28D9] text-[#5B21B6] p-1.5"
+                                  title="ویرایش محدودیت‌ها"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingCoupon}
+                                  onClick={() => handleDeleteCoupon(cp.code)}
+                                  className="rounded-lg bg-white border border-slate-200 hover:bg-rose-50 text-slate-400 hover:text-rose-600 p-1.5"
+                                  title="حذف کد تخفیف"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Rules Pills */}
+                            <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                              <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                                سقف کل:{' '}
+                                <strong className="text-[#141229]">
+                                  {maxTotal ? `${toPersianDigits(maxTotal)} مرتبه` : 'نامحدود'}
+                                </strong>
+                              </span>
+                              <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                                سهم هر مشتری:{' '}
+                                <strong className="text-[#6D28D9]">
+                                  {maxPer ? `حداکثر ${toPersianDigits(maxPer)} بار` : 'نامحدود'}
+                                </strong>
+                              </span>
+                              {cp.minOrderAmount ? (
+                                <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                                  کف سبد: {formatToman(cp.minOrderAmount)} ت
+                                </span>
+                              ) : null}
+                              {cp.maxDiscountAmount ? (
+                                <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                                  سقف تخفیف: {formatToman(cp.maxDiscountAmount)} ت
+                                </span>
+                              ) : null}
+                              {cp.expiresAt ? (
+                                <span className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700 font-mono">
+                                  انقضا: {cp.expiresAt}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {/* Capacity Progress Bar */}
+                            <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-2">
+                              <div className="flex items-center justify-between text-[11px] font-extrabold">
+                                <span className="text-slate-600">
+                                  آمار مصرف زنده:
+                                </span>
+                                <span className="tabular-nums text-[#141229]">
+                                  {maxTotal
+                                    ? `${toPersianDigits(used)} از ${toPersianDigits(maxTotal)} (${toPersianDigits(
+                                        Math.max(0, maxTotal - used)
+                                      )} باقی‌مانده)`
+                                    : `${toPersianDigits(used)} مرتبه استفاده شده`}
+                                </span>
+                              </div>
+                              {maxTotal ? (
+                                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      isFull
+                                        ? 'bg-rose-500'
+                                        : fillPct >= 75
+                                        ? 'bg-amber-500'
+                                        : 'bg-emerald-500'
+                                    }`}
+                                    style={{ width: `${fillPct}%` }}
+                                  />
+                                </div>
+                              ) : null}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-600 tabular-nums">
+                                <span>
+                                  مشتریان یکتا:{' '}
+                                  <strong className="text-[#141229]">
+                                    {toPersianDigits(cp.uniqueCustomersCount || 0)} نفر
+                                  </strong>
+                                </span>
+                                <span>
+                                  کل تخفیف:{' '}
+                                  <strong className="text-rose-600">
+                                    {formatToman(cp.totalDiscountGiven || 0)} ت
+                                  </strong>
+                                </span>
+                                <span>
+                                  فروش حاصل:{' '}
+                                  <strong className="text-emerald-700">
+                                    {formatToman(cp.totalSalesGenerated || 0)} ت
+                                  </strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Expandable Usage History Button & Table */}
+                            <div className="flex items-center justify-between">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCouponUsageCode(isExpanded ? null : cp.code)
+                                }
+                                className="text-[11px] font-extrabold text-[#6D28D9] hover:underline"
+                              >
+                                {isExpanded
+                                  ? 'بستن لیست استفاده‌کنندگان ▲'
+                                  : `مشاهده لیست سفارش‌ها و مشتریان استفاده‌کننده (${toPersianDigits(
+                                      usages.length
+                                    )}) ▼`}
+                              </button>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="rounded-xl bg-white border border-[#DDD6FE] p-3 space-y-2">
+                                {usages.length === 0 ? (
+                                  <p className="text-[11px] text-slate-500 text-center py-2">
+                                    هنوز هیچ سفارشی با این کد تخفیف ثبت نشده است.
+                                  </p>
+                                ) : (
+                                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                                    {usages.map((u) => (
+                                      <div
+                                        key={`${cp.code}-${u.orderCode}`}
+                                        className="py-2 flex flex-wrap items-center justify-between gap-2"
+                                      >
+                                        <div>
+                                          <span className="font-mono-num font-black text-[#141229]">
+                                            {u.orderCode}
+                                          </span>{' '}
+                                          ·{' '}
+                                          <span className="font-bold text-slate-700">
+                                            {u.customerName}
+                                          </span>{' '}
+                                          <span className="font-mono-num text-slate-500">
+                                            ({toPersianDigits(u.customerPhone)})
+                                          </span>
+                                          <span className="block text-[10px] text-slate-400">
+                                            {u.createdAt}
+                                          </span>
+                                        </div>
+                                        <div className="text-left tabular-nums">
+                                          <span className="block font-black text-rose-600">
+                                            تخفیف: {formatToman(u.discountAmount)} ت
+                                          </span>
+                                          <span className="block text-[10px] text-emerald-700 font-bold">
+                                            فاکتور: {formatToman(u.total)} ت
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* General Store Settings */}

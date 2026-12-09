@@ -175,10 +175,32 @@ export interface Order {
   couponCode?: string;
 }
 
+export interface CouponUsageRecord {
+  orderCode: string;
+  customerName: string;
+  customerPhone: string;
+  discountAmount: number;
+  total: number;
+  paymentStatus: string;
+  createdAt: string;
+}
+
 export interface Coupon {
   code: string;
   percent: number;
   label: string;
+  active?: boolean;
+  maxTotalUses?: number | null;
+  maxUsesPerCustomer?: number | null;
+  minOrderAmount?: number | null;
+  maxDiscountAmount?: number | null;
+  expiresAt?: string | null;
+  // Server-computed live usage analytics from MySQL `orders`
+  usedCount?: number;
+  uniqueCustomersCount?: number;
+  totalDiscountGiven?: number;
+  totalSalesGenerated?: number;
+  recentUsages?: CouponUsageRecord[];
 }
 
 export interface CustomerAddress {

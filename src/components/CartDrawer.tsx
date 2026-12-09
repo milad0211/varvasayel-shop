@@ -39,6 +39,7 @@ import {
 } from '../utils/format';
 import { sanitizeUserText } from '../utils/productSocialProof';
 import {
+  getCustomerSessionToken,
   hashCustomerPassword,
   loadRegisteredAccounts,
   normalizeIranPhone,
@@ -318,9 +319,29 @@ export function CartDrawer({
     0
   );
   const catalogSavings = Math.max(0, originalSubtotal - subtotal);
-  const couponDiscount = appliedCoupon
+  const rawCouponDiscount = appliedCoupon
     ? Math.round((subtotal * (appliedCoupon.percent || 0)) / 100)
     : 0;
+  const couponDiscount =
+    appliedCoupon && appliedCoupon.maxDiscountAmount && appliedCoupon.maxDiscountAmount > 0
+      ? Math.min(rawCouponDiscount, appliedCoupon.maxDiscountAmount, subtotal)
+      : Math.min(rawCouponDiscount, subtotal);
+
+  useEffect(() => {
+    if (
+      appliedCoupon &&
+      appliedCoupon.minOrderAmount &&
+      subtotal > 0 &&
+      subtotal < appliedCoupon.minOrderAmount
+    ) {
+      setCouponError(
+        `حداقل مبلغ سبد خرید برای کد ${appliedCoupon.code} برابر ${formatToman(
+          appliedCoupon.minOrderAmount
+        )} تومان است.`
+      );
+      setAppliedCoupon(null);
+    }
+  }, [subtotal, appliedCoupon]);
 
   // Pricing strictly preserves the exact 40% profit margin; only valid discount coupons apply
   const discountAmount = Math.max(0, couponDiscount || 0);
@@ -355,6 +376,39 @@ export function CartDrawer({
       .trim()
       .toUpperCase();
 
+  const validateCouponOnServer = async (
+    code: string,
+    phoneOverride?: string
+  ): Promise<{ ok: boolean; valid: boolean; coupon?: Coupon; error?: string } | null> => {
+    try {
+      const cTok = getCustomerSessionToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cTok) headers.Authorization = `Bearer ${cTok}`;
+      const normPhone = normalizeIranPhone(
+        phoneOverride ?? customerPhone ?? customer?.phone ?? ''
+      );
+      const res = await fetch('/api/store.php?action=validate_coupon', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({
+          code,
+          customerPhone: normPhone,
+          subtotalToman: subtotal,
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   const handleApplyCoupon = async () => {
     const code = normalizeCouponInput(couponInput);
     if (!code) {
@@ -366,37 +420,30 @@ export function CartDrawer({
     setIsCheckingCoupon(true);
     setCouponError('');
     try {
-      const res = await fetch('/api/store.php?action=validate_coupon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({ code }),
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data?.ok) {
-          if (data.valid && data.coupon) {
-            setAppliedCoupon({
-              code: String(data.coupon.code || code),
-              percent: Number(data.coupon.percent || 0),
-              label: String(data.coupon.label || `تخفیف ${toPersianDigits(data.coupon.percent || 0)}٪`),
-            });
-            setCouponError('');
-            return;
-          }
-          setCouponError(data.error || 'کد تخفیف واردشده معتبر نیست.');
-          setAppliedCoupon(null);
+      const data = await validateCouponOnServer(code);
+      if (data) {
+        if (data.valid && data.coupon) {
+          setAppliedCoupon({
+            ...data.coupon,
+            code: String(data.coupon.code || code),
+            percent: Number(data.coupon.percent || 0),
+            label: String(
+              data.coupon.label || `تخفیف ${toPersianDigits(data.coupon.percent || 0)}٪`
+            ),
+          });
+          setCouponError('');
           return;
         }
+        setCouponError(data.error || 'کد تخفیف واردشده معتبر نیست.');
+        setAppliedCoupon(null);
+        return;
       }
-    } catch {
-      // Network/offline fallback to in-memory coupons list
     } finally {
       setIsCheckingCoupon(false);
     }
 
     const match = coupons.find((c) => normalizeCouponInput(c.code) === code);
-    if (!match) {
+    if (!match || match.active === false) {
       setCouponError('کد تخفیف واردشده معتبر نیست.');
       setAppliedCoupon(null);
       return;
@@ -415,7 +462,7 @@ export function CartDrawer({
     setFormError('');
   };
 
-  const handleShippingStepSubmit = (e: FormEvent) => {
+  const handleShippingStepSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleanName = sanitizeUserText(customerName, 80).trim();
     const normalizedPhone = normalizeIranPhone(customerPhone);
@@ -446,6 +493,25 @@ export function CartDrawer({
     if (cleanPostal && cleanPostal.length !== 10) {
       setFormError('کد پستی باید دقیقاً ۱۰ رقم بدون خط تیره باشد.');
       return;
+    }
+
+    // Re-verify applied coupon strictly against this customer's mobile number before payment step
+    if (appliedCoupon) {
+      setIsCheckingCoupon(true);
+      try {
+        const recheck = await validateCouponOnServer(appliedCoupon.code, normalizedPhone);
+        if (recheck && !recheck.valid) {
+          setAppliedCoupon(null);
+          setCouponError(recheck.error || 'کد تخفیف برای این شماره موبایل قابل استفاده نیست.');
+          setFormError(
+            (recheck.error || 'کد تخفیف برای این شماره موبایل قابل استفاده نیست.') +
+              ' کد تخفیف حذف شد؛ در صورت تمایل دوباره دکمه ادامه را بزنید.'
+          );
+          return;
+        }
+      } finally {
+        setIsCheckingCoupon(false);
+      }
     }
 
     setFormError('');
@@ -1088,9 +1154,25 @@ export function CartDrawer({
                       </p>
                     )}
                     {appliedCoupon && (
-                      <p className="mt-1.5 text-xs text-emerald-700 font-extrabold">
-                        ✓ کد {appliedCoupon.code} ({appliedCoupon.label}) اعمال شد.
-                      </p>
+                      <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800 font-extrabold">
+                        <span>
+                          ✓ کد {appliedCoupon.code} ({toPersianDigits(appliedCoupon.percent)}٪
+                          {appliedCoupon.maxDiscountAmount
+                            ? ` تا سقف ${formatToman(appliedCoupon.maxDiscountAmount)} تومان`
+                            : ''}
+                          ) اعمال شد.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedCoupon(null);
+                            setCouponError('');
+                          }}
+                          className="text-rose-600 hover:text-rose-800 text-[11px] font-black shrink-0"
+                        >
+                          حذف
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
