@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Award,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -131,6 +132,98 @@ export function CustomerDashboardView({
   const [uploadingReceiptOrderCode, setUploadingReceiptOrderCode] = useState<string | null>(null);
   const [receiptFeedback, setReceiptFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [avatarFeedback, setAvatarFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleUploadAvatar = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (!allowedMimes.includes(file.type.toLowerCase())) {
+      setAvatarFeedback({
+        ok: false,
+        text: 'فقط تصاویر استاندارد JPG، PNG یا WebP مجاز هستند.',
+      });
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setAvatarFeedback({
+        ok: false,
+        text: 'حجم تصویر پروفایل نباید بیشتر از ۲ مگابایت باشد.',
+      });
+      return;
+    }
+
+    setAvatarFeedback(null);
+    setIsUploadingAvatar(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const token = getCustomerSessionToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch('/api/store.php?action=upload_customer_avatar', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && typeof data.avatarUrl === 'string') {
+        onUpdateCustomer({
+          ...customer,
+          avatarUrl: data.avatarUrl,
+        });
+        setAvatarFeedback({
+          ok: true,
+          text: 'تصویر پروفایل با موفقیت بهینه‌سازی و ذخیره شد ✓',
+        });
+      } else {
+        setAvatarFeedback({
+          ok: false,
+          text: data?.error || 'آپلود تصویر پروفایل ناموفق بود.',
+        });
+      }
+    } catch {
+      setAvatarFeedback({
+        ok: false,
+        text: 'خطا در ارتباط با سرور هنگام آپلود تصویر پروفایل.',
+      });
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
+  const handleDeleteAvatar = async () => {
+    if (isUploadingAvatar || !customer.avatarUrl) return;
+    setIsUploadingAvatar(true);
+    setAvatarFeedback(null);
+    try {
+      const token = getCustomerSessionToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/store.php?action=delete_customer_avatar', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        onUpdateCustomer({ ...customer, avatarUrl: '' });
+        setAvatarFeedback({ ok: true, text: 'تصویر پروفایل حذف شد.' });
+      } else {
+        setAvatarFeedback({ ok: false, text: data?.error || 'حذف تصویر ناموفق بود.' });
+      }
+    } catch {
+      setAvatarFeedback({ ok: false, text: 'خطا در ارتباط با سرور.' });
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
 
   const handleManualRefreshOrders = async () => {
     if (!onRefreshCustomerOrders || isRefreshingOrders) return;
@@ -662,15 +755,74 @@ export function CustomerDashboardView({
           <div className="absolute -bottom-24 -right-24 w-72 h-72 rounded-full bg-[#0D9488]/25 blur-3xl pointer-events-none" />
 
           <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-            {/* Customer Identity */}
+            {/* Customer Identity with Secure Avatar Upload */}
             <div className="lg:col-span-7 flex flex-col sm:flex-row sm:items-center gap-4">
-              <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[#6D28D9] via-[#DB2777] to-[#0D9488] p-0.5 shadow-lg shrink-0">
-                <div className="w-full h-full rounded-[22px] bg-[#141229] flex items-center justify-center text-xl font-black text-white">
-                  {customer.fullName.charAt(0)}
+              <div className="relative shrink-0 self-start sm:self-center">
+                <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#6D28D9] via-[#DB2777] to-[#0D9488] p-0.5 shadow-lg">
+                  <div className="relative w-full h-full rounded-[22px] bg-[#141229] overflow-hidden flex items-center justify-center text-2xl font-black text-white">
+                    {customer.avatarUrl ? (
+                      <img
+                        src={customer.avatarUrl}
+                        alt={customer.fullName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>{customer.fullName.charAt(0)}</span>
+                    )}
+                    {isUploadingAvatar && (
+                      <div className="absolute inset-0 bg-[#141229]/75 flex items-center justify-center">
+                        <RefreshCw className="w-5 h-5 text-white animate-spin" />
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {/* Upload Camera Badge Button */}
+                <label
+                  title="آپلود یا تغییر تصویر پروفایل (JPG/PNG/WebP — حداکثر ۲ مگابایت)"
+                  className="cursor-pointer absolute -bottom-1.5 -left-1.5 w-8 h-8 rounded-2xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white border-2 border-[#1E1B4B] shadow-md flex items-center justify-center transition-transform hover:scale-105"
+                >
+                  <Camera className="w-4 h-4" />
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={isUploadingAvatar}
+                    onChange={handleUploadAvatar}
+                    className="hidden"
+                  />
+                </label>
+
+                {customer.avatarUrl && !isUploadingAvatar && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteAvatar}
+                    title="حذف تصویر پروفایل"
+                    className="absolute -top-1.5 -left-1.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white border-2 border-[#1E1B4B] flex items-center justify-center shadow-sm transition-transform hover:scale-105 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
 
               <div className="space-y-1.5">
+                {avatarFeedback && (
+                  <div
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ${
+                      avatarFeedback.ok
+                        ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                        : 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
+                    }`}
+                  >
+                    <span>{avatarFeedback.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAvatarFeedback(null)}
+                      className="opacity-70 hover:opacity-100"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#34D399]/20 border border-[#34D399]/40 px-2.5 py-0.5 text-[11px] font-extrabold text-[#A7F3D0]">
                     <CheckCircle2 className="w-3.5 h-3.5" />
@@ -713,6 +865,17 @@ export function CustomerDashboardView({
                       </strong>
                     )}
                   </span>
+                  <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-[#6D28D9]/80 hover:bg-[#6D28D9] border border-white/20 px-2.5 py-1 text-[11px] font-bold text-white transition-colors">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{customer.avatarUrl ? 'تغییر تصویر پروفایل' : 'افزودن تصویر پروفایل'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={isUploadingAvatar}
+                      onChange={handleUploadAvatar}
+                      className="hidden"
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => setEditingProfile((prev) => !prev)}

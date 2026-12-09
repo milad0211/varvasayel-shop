@@ -43,6 +43,7 @@ interface NavbarProps {
   compareCount: number;
   isCustomerLoggedIn?: boolean;
   customerName?: string;
+  customerAvatarUrl?: string;
   onNavigate: (view: AppView) => void;
   onSelectCategory: (cat: CategoryId, subcategory?: string) => void;
   onSelectProduct: (product: Product) => void;
@@ -62,6 +63,7 @@ export function Navbar({
   compareCount,
   isCustomerLoggedIn = false,
   customerName = '',
+  customerAvatarUrl = '',
   onNavigate,
   onSelectCategory,
   onSelectProduct,
@@ -413,7 +415,15 @@ export function Navbar({
                     : 'bg-[#FAF9F6] hover:bg-[#EDE9FE] border-[#E2E8F0] text-slate-700 hover:text-[#6D28D9]'
                 }`}
               >
-                <User className="w-4 h-4 shrink-0" />
+                {isCustomerLoggedIn && customerAvatarUrl ? (
+                  <img
+                    src={customerAvatarUrl}
+                    alt={customerName || 'تصویر پروفایل'}
+                    className="w-6 h-6 rounded-full object-cover border border-[#6D28D9]/30 shrink-0"
+                  />
+                ) : (
+                  <User className="w-4 h-4 shrink-0" />
+                )}
                 <span className="hidden xl:inline whitespace-nowrap">
                   {isCustomerLoggedIn && customerName ? customerName : 'ورود | ثبت‌نام'}
                 </span>

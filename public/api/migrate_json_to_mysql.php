@@ -157,6 +157,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
                 `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
                 `addresses_json` LONGTEXT NULL,
                 `wishlist_json` LONGTEXT NULL,
+                `avatar_url` VARCHAR(500) NOT NULL DEFAULT '',
                 `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0,
                 `session_version` INT UNSIGNED NOT NULL DEFAULT 1,
                 `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -329,6 +330,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             password_hash TEXT NOT NULL DEFAULT '',
             addresses_json TEXT NULL,
             wishlist_json TEXT NULL,
+            avatar_url TEXT NOT NULL DEFAULT '',
             loyalty_points INTEGER NOT NULL DEFAULT 0,
             session_version INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -444,6 +446,27 @@ function ensureMargin40MigrationOnce(PDO $pdo, string $driver): void {
                     : "INSERT INTO settings (setting_key, setting_value) VALUES ('card_to_card_cols_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
                 $cStmt = $pdo->prepare($cSql);
                 $cStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
+            }
+            $chkAvatarCol = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'customer_avatar_col_v1' LIMIT 1");
+            $chkAvatarCol->execute();
+            if ($chkAvatarCol->fetchColumn() === false) {
+                try {
+                    if ($driver === 'mysql') {
+                        $aCol = $pdo->query("SHOW COLUMNS FROM `customers` LIKE 'avatar_url'");
+                        if (!$aCol || !$aCol->fetch()) {
+                            $pdo->exec("ALTER TABLE `customers` ADD COLUMN `avatar_url` VARCHAR(500) NOT NULL DEFAULT '' AFTER `wishlist_json`");
+                        }
+                    } else {
+                        $pdo->exec("ALTER TABLE customers ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+                    }
+                } catch (Throwable $eAvtCol) {
+                    // Ignore if column already exists
+                }
+                $aSql = ($driver === 'mysql')
+                    ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('customer_avatar_col_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+                    : "INSERT INTO settings (setting_key, setting_value) VALUES ('customer_avatar_col_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+                $aStmt = $pdo->prepare($aSql);
+                $aStmt->execute([':v' => json_encode(['migratedAt' => date('c')], JSON_UNESCAPED_UNICODE)]);
             }
             return;
         }

@@ -234,6 +234,7 @@ export interface CustomerProfile {
   email: string;
   nationalCode: string;
   city: string;
+  avatarUrl?: string;
   loyaltyPoints: number;
   memberSince: string;
   addresses: CustomerAddress[];

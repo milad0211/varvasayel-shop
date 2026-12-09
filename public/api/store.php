@@ -616,7 +616,7 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
     $mergedCustomers = [];
     $seenPhones = [];
     try {
-        $cStmt = $pdo->query("SELECT id, phone, full_name, email, national_code, city, addresses_json, wishlist_json, loyalty_points, created_at FROM customers ORDER BY created_at DESC");
+        $cStmt = $pdo->query("SELECT id, phone, full_name, email, national_code, city, addresses_json, wishlist_json, avatar_url, loyalty_points, created_at FROM customers ORDER BY created_at DESC");
         $cRows = $cStmt ? $cStmt->fetchAll(PDO::FETCH_ASSOC) : [];
         foreach ($cRows as $cr) {
             $cPhone = (string)($cr['phone'] ?? '');
@@ -647,6 +647,7 @@ function loadFullStoreStateFromPdo(PDO $pdo, array $appConfig): array {
                     'city'          => (string)($cr['city'] ?? ''),
                     'memberSince'   => $memberSinceFa,
                     'loyaltyPoints' => (int)($cr['loyalty_points'] ?? 0),
+                    'avatarUrl'     => (string)($cr['avatar_url'] ?? ''),
                     'addresses'     => $cAddrs,
                     'wishlistIds'   => $cWish,
                     'tickets'       => [],
@@ -1757,6 +1758,7 @@ if ($action === 'customer_data') {
                     'city'          => (string)($meRow['city'] ?? ''),
                     'memberSince'   => $meCreated !== '' ? substr($meCreated, 0, 10) : '۱۴۰۵',
                     'loyaltyPoints' => (int)($meRow['loyalty_points'] ?? 0),
+                    'avatarUrl'     => (string)($meRow['avatar_url'] ?? ''),
                     'addresses'     => $meAddresses,
                     'wishlistIds'   => $meWishlist,
                     'tickets'       => $myTickets,
@@ -1987,6 +1989,253 @@ if ($method === 'POST') {
             'size'   => strlen($binaryData),
             'width'  => (int)($imgInfo[0] ?? 0),
             'height' => (int)($imgInfo[1] ?? 0),
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7.00B AUTHENTICATED CUSTOMER AVATAR UPLOAD & DELETE (?action=upload_customer_avatar | delete_customer_avatar)
+    // Hardened 6-layer security: signed Customer JWT + session version check, 2MB cap, strict MIME/binary/dimension check,
+    // server-side GD square re-encoding (strips EXIF GPS & any embedded payload), hardened /uploads/avatars/.htaccess,
+    // rate-limiting (10/15m), and automatic deletion of the previous avatar file.
+    if ($action === 'upload_customer_avatar' || $action === 'delete_customer_avatar') {
+        $customerSecret = getCustomerJwtSecret($appConfig);
+        $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+        $bearerToken = stripos($authHeader, 'Bearer ') === 0 ? trim(substr($authHeader, 7)) : '';
+        $cToken = trim((string)($bearerToken !== '' ? $bearerToken : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? '')));
+
+        if ($cToken === '' || strpos($cToken, '.') === false) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'برای تغییر تصویر پروفایل ابتدا وارد حساب کاربری خود شوید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        [$pB64, $sig] = explode('.', $cToken, 2);
+        if (!hash_equals(hash_hmac('sha256', $pB64, $customerSecret), $sig)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'INVALID_TOKEN', 'error' => 'نشست کاربری معتبر نیست. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+        if (!is_array($decSess) || empty($decSess['exp']) || (int)$decSess['exp'] < time()) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $custPhone = normalizeIranPhonePhp((string)($decSess['phone'] ?? ''));
+        if ($custPhone === '' || !preg_match('/^09\d{9}$/', $custPhone)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'شماره موبایل حساب کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
+        $verKey = (string)($decSess['phone'] ?: $decSess['sub'] ?: '');
+        $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
+        if (((int)($decSess['ver'] ?? 1)) < $currVer) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نشست کاربری با تغییر رمز عبور ابطال شده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Lookup customer row strictly by verified JWT phone (zero IDOR)
+        $cFind = $pdo->prepare("SELECT id, phone, avatar_url FROM customers WHERE phone = :p LIMIT 1");
+        $cFind->execute([':p' => $custPhone]);
+        $custRow = $cFind->fetch(PDO::FETCH_ASSOC);
+        if (!$custRow) {
+            http_response_code(404);
+            echo json_encode(['ok' => false, 'error' => 'حساب کاربری شما در دیتابیس یافت نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $avatarsBaseDir = dirname(__DIR__) . '/uploads/avatars';
+        $safeRemoveOldAvatar = static function (string $oldUrl) use ($avatarsBaseDir): void {
+            if ($oldUrl === '' || strpos($oldUrl, '/uploads/avatars/') !== 0) {
+                return;
+            }
+            $baseName = basename($oldUrl);
+            if ($baseName === '' || !preg_match('/^avt_[a-f0-9_]+\.(?:webp|jpg|jpeg|png)$/i', $baseName)) {
+                return;
+            }
+            $realBase = realpath($avatarsBaseDir);
+            $candidate = $avatarsBaseDir . '/' . $baseName;
+            $realCandidate = realpath($candidate);
+            if ($realBase !== false && $realCandidate !== false && strpos($realCandidate, $realBase . DIRECTORY_SEPARATOR) === 0 && is_file($realCandidate)) {
+                @unlink($realCandidate);
+            }
+        };
+
+        if ($action === 'delete_customer_avatar') {
+            $safeRemoveOldAvatar((string)($custRow['avatar_url'] ?? ''));
+            $uStmt = $pdo->prepare("UPDATE customers SET avatar_url = '', updated_at = CURRENT_TIMESTAMP WHERE phone = :p");
+            $uStmt->execute([':p' => $custPhone]);
+            echo json_encode(['ok' => true, 'avatarUrl' => ''], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Per-customer rate limiting (max 10 avatar uploads per 15 minutes)
+        $rlMap = pdoGetSetting($pdo, 'avatar_upload_rl_v1', []);
+        if (!is_array($rlMap)) $rlMap = [];
+        $nowTs = time();
+        $windowSec = 900;
+        $rlEntries = isset($rlMap[$custPhone]) && is_array($rlMap[$custPhone])
+            ? array_values(array_filter($rlMap[$custPhone], fn($t) => is_int($t) && ($nowTs - $t) < $windowSec))
+            : [];
+        if (count($rlEntries) >= 10) {
+            http_response_code(429);
+            echo json_encode(['ok' => false, 'code' => 'RATE_LIMITED', 'error' => 'تعداد تلاش‌های آپلود تصویر بیش از حد مجاز است. لطفاً ۱۵ دقیقه دیگر مجدد تلاش کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $maxAvatarBytes = 2 * 1024 * 1024; // 2 MB strict cap
+        $binaryData = null;
+
+        if (!empty($_FILES['file']) && is_array($_FILES['file'])) {
+            $uErr = (int)($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE);
+            if ($uErr !== UPLOAD_ERR_OK) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'خطا در دریافت فایل تصویر پروفایل.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $tmpFile = (string)($_FILES['file']['tmp_name'] ?? '');
+            $fSize = (int)($_FILES['file']['size'] ?? 0);
+            if ($tmpFile === '' || !is_uploaded_file($tmpFile) || $fSize <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'فایل تصویر ارسال‌شده معتبر نیست.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            if ($fSize > $maxAvatarBytes) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'حجم تصویر پروفایل نباید بیشتر از ۲ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $binaryData = @file_get_contents($tmpFile);
+        }
+
+        if (!is_string($binaryData) || $binaryData === '' || strlen($binaryData) > $maxAvatarBytes) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً یک تصویر معتبر با حجم حداکثر ۲ مگابایت انتخاب کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Strict binary magic-byte & MIME validation (reject SVG/HTML/PHP/GIF/polyglots)
+        $allowedAvatarMimes = [
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+            'image/webp' => 'webp',
+        ];
+        $finfoMime = '';
+        if (function_exists('finfo_open')) {
+            $fi = @finfo_open(FILEINFO_MIME_TYPE);
+            if ($fi) {
+                $finfoMime = strtolower((string)@finfo_buffer($fi, $binaryData));
+                @finfo_close($fi);
+            }
+        }
+        $imgMeta = @getimagesizefromstring($binaryData);
+        if (!$imgMeta || empty($imgMeta['mime'])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'فایل انتخاب‌شده یک تصویر استاندارد (JPG، PNG یا WebP) نیست.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $verifiedMime = strtolower((string)$imgMeta['mime']);
+        if ($verifiedMime === 'image/jpg') $verifiedMime = 'image/jpeg';
+        if ($finfoMime === 'image/jpg') $finfoMime = 'image/jpeg';
+
+        if (!isset($allowedAvatarMimes[$verifiedMime]) || ($finfoMime !== '' && $finfoMime !== $verifiedMime)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'فقط تصاویر واقعی با فرمت JPG، PNG یا WebP مجاز هستند.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $srcW = (int)($imgMeta[0] ?? 0);
+        $srcH = (int)($imgMeta[1] ?? 0);
+        if ($srcW < 32 || $srcH < 32 || $srcW > 4096 || $srcH > 4096) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'ابعاد تصویر باید بین ۳۲×۳۲ تا ۴۰۹۶×۴۰۹۶ پیکسل باشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (!is_dir($avatarsBaseDir) && !@mkdir($avatarsBaseDir, 0755, true)) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'امکان ایجاد پوشه ذخیره تصاویر پروفایل روی سرور وجود ندارد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Hardened .htaccess inside /uploads/avatars/ (blocks PHP/SVG/HTML execution & enforces nosniff)
+        $htaccessAvt = $avatarsBaseDir . '/.htaccess';
+        if (!file_exists($htaccessAvt)) {
+            @file_put_contents(
+                $htaccessAvt,
+                "Options -Indexes -ExecCGI\n<IfModule mod_headers.c>\n  Header set X-Content-Type-Options \"nosniff\"\n</IfModule>\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi|svg|html|htm|js)$\">\n  Require all denied\n</FilesMatch>\n"
+            );
+        }
+
+        // Server-side GD re-encoding: center-crop to clean 360x360 square WebP/JPEG to mathematically strip EXIF/GPS/polyglots
+        $finalExt = $allowedAvatarMimes[$verifiedMime];
+        $finalBinary = null;
+        if (function_exists('imagecreatefromstring') && function_exists('imagecreatetruecolor')) {
+            $srcImg = @imagecreatefromstring($binaryData);
+            if ($srcImg !== false) {
+                $side = min($srcW, $srcH);
+                $cropX = (int)floor(($srcW - $side) / 2);
+                $cropY = (int)floor(($srcH - $side) / 2);
+                $targetDim = min(360, max(128, $side));
+                $dstImg = imagecreatetruecolor($targetDim, $targetDim);
+                if ($dstImg !== false) {
+                    // Fill crisp neutral background for transparent PNGs
+                    $whiteBg = imagecolorallocate($dstImg, 255, 255, 255);
+                    imagefill($dstImg, 0, 0, $whiteBg);
+                    imagecopyresampled($dstImg, $srcImg, 0, 0, $cropX, $cropY, $targetDim, $targetDim, $side, $side);
+
+                    ob_start();
+                    if (function_exists('imagewebp')) {
+                        imagewebp($dstImg, null, 86);
+                        $finalExt = 'webp';
+                    } else {
+                        imagejpeg($dstImg, null, 88);
+                        $finalExt = 'jpg';
+                    }
+                    $encoded = ob_get_clean();
+                    imagedestroy($dstImg);
+                    if (is_string($encoded) && strlen($encoded) > 100) {
+                        $finalBinary = $encoded;
+                    }
+                }
+                imagedestroy($srcImg);
+            }
+        }
+
+        if ($finalBinary === null) {
+            // Reject if GD failed to decode as a clean raster image (prevents crafted/corrupt payloads)
+            if (function_exists('imagecreatefromstring')) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'پردازش امنیتی تصویر ناموفق بود؛ لطفاً یک فایل تصویر سالم دیگر انتخاب کنید.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $finalBinary = $binaryData;
+        }
+
+        $randName = 'avt_' . substr(hash('sha256', $custPhone . '|' . bin2hex(random_bytes(8))), 0, 16) . '_' . $nowTs . '.' . $finalExt;
+        $targetFile = $avatarsBaseDir . '/' . $randName;
+        if (@file_put_contents($targetFile, $finalBinary) === false) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'ذخیره تصویر پروفایل روی سرور ناموفق بود.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Remove previous avatar file safely & persist new avatar_url in MySQL
+        $safeRemoveOldAvatar((string)($custRow['avatar_url'] ?? ''));
+        $publicAvatarUrl = '/uploads/avatars/' . $randName;
+        $updAvt = $pdo->prepare("UPDATE customers SET avatar_url = :avt, updated_at = CURRENT_TIMESTAMP WHERE phone = :p");
+        $updAvt->execute([':avt' => $publicAvatarUrl, ':p' => $custPhone]);
+
+        // Record rate-limit timestamp
+        $rlEntries[] = $nowTs;
+        $rlMap[$custPhone] = $rlEntries;
+        pdoSetSetting($pdo, $dbDriver, 'avatar_upload_rl_v1', $rlMap);
+
+        echo json_encode([
+            'ok'        => true,
+            'avatarUrl' => $publicAvatarUrl,
+            'size'      => strlen($finalBinary),
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -2440,6 +2689,7 @@ if ($method === 'POST') {
             'city'          => (string)($row['city'] ?? ''),
             'memberSince'   => $createdRaw !== '' ? substr($createdRaw, 0, 10) : '۱۴۰۵',
             'loyaltyPoints' => (int)($row['loyalty_points'] ?? 0),
+            'avatarUrl'     => (string)($row['avatar_url'] ?? ''),
             'addresses'     => $addresses,
             'wishlistIds'   => $wishlistIds,
             'tickets'       => [],

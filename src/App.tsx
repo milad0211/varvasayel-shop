@@ -858,6 +858,10 @@ export default function App() {
             email: serverData.profile.email || prev.email,
             city: serverData.profile.city || prev.city,
             nationalCode: serverData.profile.nationalCode || prev.nationalCode,
+            avatarUrl:
+              serverData.profile.avatarUrl !== undefined
+                ? serverData.profile.avatarUrl
+                : prev.avatarUrl,
             memberSince: serverData.profile.memberSince || prev.memberSince,
             loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
             addresses:
@@ -1456,6 +1460,7 @@ export default function App() {
             compareCount={compareIds.length}
             isCustomerLoggedIn={isCustomerLoggedIn}
             customerName={isCustomerLoggedIn ? customerProfile.fullName : ''}
+            customerAvatarUrl={isCustomerLoggedIn ? customerProfile.avatarUrl : ''}
             onNavigate={handleNavigate}
             onSelectCategory={handleBrowseCategory}
             onSelectProduct={handleOpenProduct}

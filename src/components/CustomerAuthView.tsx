@@ -177,6 +177,7 @@ function hydrateServerProfile(
     email: rawProfile?.email || '',
     nationalCode: rawProfile?.nationalCode || '',
     city: rawProfile?.city || '',
+    avatarUrl: typeof rawProfile?.avatarUrl === 'string' ? rawProfile.avatarUrl : '',
     memberSince: rawProfile?.memberSince || getCurrentPersianMonthYear(),
     loyaltyPoints: Number(rawProfile?.loyaltyPoints || 0),
     addresses: Array.isArray(rawProfile?.addresses) ? rawProfile.addresses : [],
