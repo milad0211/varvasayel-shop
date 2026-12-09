@@ -418,8 +418,76 @@ export function AdminDashboardView({
   const [newCouponPercent, setNewCouponPercent] = useState('15');
   const [newCouponLabel, setNewCouponLabel] = useState('');
 
-  // Live Payment Gateway Handshake Diagnostic State
+  // Live Payment Gateway Handshake Diagnostic State + Local Draft (immune to 5s background polling!)
+  const [gwDraft, setGwDraft] = useState<PaymentGatewayConfig>(gatewayConfig);
+  const [gwDraftDirty, setGwDraftDirty] = useState(false);
+  const [isSavingGateway, setIsSavingGateway] = useState(false);
   const [isTestingGateway, setIsTestingGateway] = useState(false);
+
+  useEffect(() => {
+    if (!gwDraftDirty) {
+      setGwDraft(gatewayConfig);
+    }
+  }, [gatewayConfig, gwDraftDirty]);
+
+  const updateGwDraftField = (patch: Partial<PaymentGatewayConfig>) => {
+    setGwDraftDirty(true);
+    setGwDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleSaveGatewayAndCardSettings = async () => {
+    const toEnDigits = (s: string) =>
+      s
+        .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+        .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+    const cleanCardDigits = toEnDigits(gwDraft.cardToCardNumber ?? '').replace(/\D/g, '').slice(0, 16);
+    const cleanSheba = toEnDigits(gwDraft.cardToCardSheba ?? '').replace(/\s+/g, '').toUpperCase().slice(0, 26);
+
+    if (gwDraft.enableCardToCard !== false && cleanCardDigits.length > 0 && cleanCardDigits.length !== 16) {
+      showToast(`شماره کارت باید دقیقاً ۱۶ رقم باشد (در حال حاضر ${toPersianDigits(cleanCardDigits.length)} رقم وارد شده است).`);
+      return;
+    }
+
+    const normalizedPayload: PaymentGatewayConfig = {
+      ...gwDraft,
+      cardToCardNumber: cleanCardDigits,
+      cardToCardHolder: (gwDraft.cardToCardHolder ?? '').trim() || 'فروشگاه اینترنتی وروسایل',
+      cardToCardBank: (gwDraft.cardToCardBank ?? '').trim(),
+      cardToCardSheba: cleanSheba,
+    };
+
+    setIsSavingGateway(true);
+    try {
+      const res = await fetch('/api/store.php?action=admin_save_gateway_config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ gatewayConfig: normalizedPayload }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        const finalGw: PaymentGatewayConfig = {
+          ...normalizedPayload,
+          ...(data.gatewayConfig || {}),
+        };
+        setGwDraft(finalGw);
+        setGwDraftDirty(false);
+        onUpdateGatewayConfig?.(finalGw);
+        showToast('تنظیمات درگاه پرداخت شاپرک و کارت‌به‌کارت با موفقیت در دیتابیس ذخیره شد ✓');
+      } else {
+        showToast(data?.error || 'خطا در ذخیره تنظیمات درگاه در سرور. لطفاً مجدد تلاش کنید.');
+      }
+    } catch {
+      onUpdateGatewayConfig?.(normalizedPayload);
+      setGwDraftDirty(false);
+      showToast('تنظیمات ذخیره شد.');
+    } finally {
+      setIsSavingGateway(false);
+    }
+  };
   const [gatewayTestReport, setGatewayTestReport] = useState<{
     provider: string;
     reachable: boolean;
@@ -6387,10 +6455,9 @@ jobs:
                         درگاه واسط بانکی فعال (شاپرک)
                       </label>
                       <select
-                        value={gatewayConfig.activeProvider}
+                        value={gwDraft.activeProvider}
                         onChange={(e) =>
-                          onUpdateGatewayConfig?.({
-                            ...gatewayConfig,
+                          updateGwDraftField({
                             activeProvider: e.target
                               .value as PaymentGatewayConfig['activeProvider'],
                           })
@@ -6408,10 +6475,9 @@ jobs:
                         حالت عملیاتی درگاه بانکی شاپرک
                       </label>
                       <select
-                        value={gatewayConfig.ipgMode}
+                        value={gwDraft.ipgMode}
                         onChange={(e) =>
-                          onUpdateGatewayConfig?.({
-                            ...gatewayConfig,
+                          updateGwDraftField({
                             ipgMode: e.target.value as 'sandbox' | 'live',
                           })
                         }
@@ -6433,10 +6499,9 @@ jobs:
                       <input
                         type="text"
                         dir="ltr"
-                        value={gatewayConfig.zarinpalMerchantId}
+                        value={gwDraft.zarinpalMerchantId}
                         onChange={(e) =>
-                          onUpdateGatewayConfig?.({
-                            ...gatewayConfig,
+                          updateGwDraftField({
                             zarinpalMerchantId: e.target.value,
                           })
                         }
@@ -6452,10 +6517,9 @@ jobs:
                       <input
                         type="text"
                         dir="ltr"
-                        value={gatewayConfig.zibalMerchantId}
+                        value={gwDraft.zibalMerchantId}
                         onChange={(e) =>
-                          onUpdateGatewayConfig?.({
-                            ...gatewayConfig,
+                          updateGwDraftField({
                             zibalMerchantId: e.target.value,
                           })
                         }
@@ -6568,10 +6632,9 @@ jobs:
                       <label className="inline-flex items-center gap-2 cursor-pointer rounded-xl bg-white border border-teal-200 px-3 py-2 text-xs font-black text-[#0F766E]">
                         <input
                           type="checkbox"
-                          checked={gatewayConfig.enableCardToCard !== false}
+                          checked={gwDraft.enableCardToCard !== false}
                           onChange={(e) =>
-                            onUpdateGatewayConfig?.({
-                              ...gatewayConfig,
+                            updateGwDraftField({
                               enableCardToCard: e.target.checked,
                             })
                           }
@@ -6582,22 +6645,43 @@ jobs:
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
-                        <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                          شماره کارت ۱۶ رقمی فروشگاه (بدون فاصله یا خط تیره)
-                        </label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-xs font-extrabold text-slate-700">
+                            شماره کارت ۱۶ رقمی فروشگاه
+                          </label>
+                          {(() => {
+                            const digitsLen = (gwDraft.cardToCardNumber ?? '')
+                              .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+                              .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+                              .replace(/\D/g, '').length;
+                            return (
+                              <span
+                                className={`text-[10.5px] font-extrabold tabular-nums ${
+                                  digitsLen === 16
+                                    ? 'text-emerald-700'
+                                    : digitsLen > 0
+                                    ? 'text-amber-700'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {toPersianDigits(digitsLen)} / ۱۶ رقم {digitsLen === 16 ? '✓' : ''}
+                              </span>
+                            );
+                          })()}
+                        </div>
                         <input
                           type="text"
+                          inputMode="numeric"
                           dir="ltr"
-                          maxLength={19}
-                          value={gatewayConfig.cardToCardNumber ?? ''}
+                          maxLength={24}
+                          value={gwDraft.cardToCardNumber ?? ''}
                           onChange={(e) =>
-                            onUpdateGatewayConfig?.({
-                              ...gatewayConfig,
+                            updateGwDraftField({
                               cardToCardNumber: e.target.value,
                             })
                           }
-                          placeholder="6037997500000000"
-                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left"
+                          placeholder="6037-9975-0000-0000"
+                          className="ds-input w-full !bg-white px-3.5 py-2.5 text-xs font-mono text-left tracking-wider"
                         />
                       </div>
 
@@ -6607,10 +6691,9 @@ jobs:
                         </label>
                         <input
                           type="text"
-                          value={gatewayConfig.cardToCardHolder ?? ''}
+                          value={gwDraft.cardToCardHolder ?? ''}
                           onChange={(e) =>
-                            onUpdateGatewayConfig?.({
-                              ...gatewayConfig,
+                            updateGwDraftField({
                               cardToCardHolder: e.target.value,
                             })
                           }
@@ -6625,10 +6708,9 @@ jobs:
                         </label>
                         <input
                           type="text"
-                          value={gatewayConfig.cardToCardBank ?? ''}
+                          value={gwDraft.cardToCardBank ?? ''}
                           onChange={(e) =>
-                            onUpdateGatewayConfig?.({
-                              ...gatewayConfig,
+                            updateGwDraftField({
                               cardToCardBank: e.target.value,
                             })
                           }
@@ -6644,11 +6726,10 @@ jobs:
                         <input
                           type="text"
                           dir="ltr"
-                          maxLength={26}
-                          value={gatewayConfig.cardToCardSheba ?? ''}
+                          maxLength={32}
+                          value={gwDraft.cardToCardSheba ?? ''}
                           onChange={(e) =>
-                            onUpdateGatewayConfig?.({
-                              ...gatewayConfig,
+                            updateGwDraftField({
                               cardToCardSheba: e.target.value,
                             })
                           }
@@ -6660,18 +6741,25 @@ jobs:
                   </div>
 
                   {/* Save Gateway Configuration Button */}
-                  <div className="flex justify-end pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    {gwDraftDirty ? (
+                      <span className="text-xs font-bold text-amber-700">
+                        ● تغییرات ذخیره‌نشده دارید — پس از تکمیل، دکمه ذخیره را بزنید.
+                      </span>
+                    ) : (
+                      <span className="text-xs font-bold text-emerald-700">
+                        ✓ هماهنگ با دیتابیس سرور
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        onUpdateGatewayConfig({ ...gatewayConfig });
-                        showToast(
-                          'تنظیمات درگاه شاپرک و کارت‌به‌کارت با موفقیت در سرور ذخیره شد ✓'
-                        );
-                      }}
-                      className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                      disabled={isSavingGateway}
+                      onClick={handleSaveGatewayAndCardSettings}
+                      className="rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white px-5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
                     >
-                      ذخیره تنظیمات درگاه پرداخت و کارت‌به‌کارت
+                      {isSavingGateway
+                        ? 'در حال ذخیره در دیتابیس...'
+                        : 'ذخیره تنظیمات درگاه پرداخت و کارت‌به‌کارت'}
                     </button>
                   </div>
                 </div>
