@@ -1418,24 +1418,26 @@ export default function App() {
         products={products}
       />
       <div className="min-h-screen bg-[#FAF9F6] text-slate-900 overflow-x-clip max-w-full">
-        <Navbar
-          config={config}
-          products={products}
-          categories={categories}
-          activeView={activeView}
-          cartCount={totalCartCount}
-          wishlistCount={wishlistIds.length}
-          compareCount={compareIds.length}
-          isCustomerLoggedIn={isCustomerLoggedIn}
-          customerName={isCustomerLoggedIn ? customerProfile.fullName : ''}
-          onNavigate={handleNavigate}
-          onSelectCategory={handleBrowseCategory}
-          onSelectProduct={handleOpenProduct}
-          onSearchSubmit={handleSearchFromNavbar}
-          onOpenPage={handleOpenPage}
-          onOpenCart={() => setCartOpen(true)}
-          onCustomerLogout={handleCustomerLogout}
-        />
+        {!(activeView === 'admin' && adminVerified) && (
+          <Navbar
+            config={config}
+            products={products}
+            categories={categories}
+            activeView={activeView}
+            cartCount={totalCartCount}
+            wishlistCount={wishlistIds.length}
+            compareCount={compareIds.length}
+            isCustomerLoggedIn={isCustomerLoggedIn}
+            customerName={isCustomerLoggedIn ? customerProfile.fullName : ''}
+            onNavigate={handleNavigate}
+            onSelectCategory={handleBrowseCategory}
+            onSelectProduct={handleOpenProduct}
+            onSearchSubmit={handleSearchFromNavbar}
+            onOpenPage={handleOpenPage}
+            onOpenCart={() => setCartOpen(true)}
+            onCustomerLogout={handleCustomerLogout}
+          />
+        )}
 
         <main className="overflow-x-clip">
           <AnimatePresence mode="wait">
@@ -1805,15 +1807,19 @@ export default function App() {
             )}
         </AnimatePresence>
 
-        <MobileBottomNav
-          activeView={activeView}
-          cartCount={totalCartCount}
-          isCustomerLoggedIn={isCustomerLoggedIn}
-          onNavigate={handleNavigate}
-          onOpenCart={() => setCartOpen(true)}
-        />
+        {!(activeView === 'admin' && adminVerified) && (
+          <>
+            <MobileBottomNav
+              activeView={activeView}
+              cartCount={totalCartCount}
+              isCustomerLoggedIn={isCustomerLoggedIn}
+              onNavigate={handleNavigate}
+              onOpenCart={() => setCartOpen(true)}
+            />
 
-        <SupportChatWidget config={config} />
+            <SupportChatWidget config={config} />
+          </>
+        )}
 
         <Suspense fallback={null}>
           <CartDrawer

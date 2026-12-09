@@ -685,14 +685,14 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold text-emerald-800">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              موتور دیتابیس رابطه‌ای خودکار (Self-Initializing Relational SQL) — بدون نیاز به ساخت دستی در سی‌پنل
+              دیتابیس رابطه‌ای زنده MySQL (PDO) — همگام با پنل مدیریت
             </span>
           </div>
           <h2 className="text-lg font-black text-[#141229]">
-            کاوشگر زنده ۱۲ جدول دیتابیس رابطه‌ای فروشگاه (Relational Database Explorer)
+            کاوشگر زنده ۱۲ جدول دیتابیس رابطه‌ای فروشگاه
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
-            در هاست سی‌پنل نیازی به ساخت دستی دیتابیس ندارید؛ فایل <code className="font-mono text-[#6D28D9]">api/store.php</code> به‌طور خودکار پایگاه داده رابطه‌ای <code className="font-mono text-[#0D9488]">api/storage/varvasayel_relational.sqlite</code> را با ۱۲ جدول استاندارد و کلیدهای خارجی (<code className="font-mono">FOREIGN KEY</code>) می‌سازد. در زیر می‌توانید تمام ۱۲ جدول و رکوردهای زنده را مستقیماً مشاهده و مدیریت کنید یا خروجی <code className="font-mono">.sql</code> مخصوص phpMyAdmin دریافت نمایید:
+            تمامی اطلاعات فروشگاه به‌صورت خودکار در جداول استاندارد MySQL ذخیره می‌شوند. در زیر می‌توانید تمام ۱۲ جدول و رکوردهای زنده را بررسی کنید یا خروجی کامل <code className="font-mono text-[#6D28D9]">.sql</code> آماده ایمپورت در phpMyAdmin دریافت نمایید:
           </p>
         </div>
 
@@ -707,7 +707,7 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
       </div>
 
       {/* 12 Relational Table Selector Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {RELATIONAL_TABLES_META.map((tbl) => {
           const count = (tableRowsMap[tbl.id] || []).length;
           const isSelected = selectedTable === tbl.id;
@@ -719,18 +719,18 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
                 setSelectedTable(tbl.id);
                 setSearchQuery('');
               }}
-              className={`rounded-2xl border p-3 text-right transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+              className={`rounded-2xl border p-3.5 text-right transition-all cursor-pointer flex flex-col justify-between gap-2.5 min-w-0 ${
                 isSelected
-                  ? 'bg-[#141229] text-white border-[#141229] shadow-sm'
-                  : 'bg-[#FAF9F6] hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                  ? 'bg-[#141229] text-white border-[#141229] shadow-md'
+                  : 'bg-[#FAF9F6] hover:bg-slate-100 text-slate-700 border-slate-200/80 hover:border-slate-300'
               }`}
             >
-              <div className="flex items-center justify-between gap-1">
-                <span className="font-mono text-[11px] font-bold text-[#0D9488] bg-white/90 rounded-md px-1.5 py-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                <span className="font-mono text-[11px] font-bold text-[#0D9488] bg-white/95 border border-slate-200/60 rounded-lg px-2 py-0.5 truncate max-w-full">
                   {tbl.sqlName}
                 </span>
                 <span
-                  className={`text-[11px] font-black tabular-nums rounded-full px-2 py-0.5 ${
+                  className={`text-[10.5px] font-black tabular-nums rounded-full px-2.5 py-0.5 whitespace-nowrap shrink-0 ${
                     isSelected
                       ? 'bg-[#6D28D9] text-white'
                       : 'bg-slate-200/80 text-slate-700'
@@ -739,7 +739,7 @@ export const RelationalDbExplorer: React.FC<RelationalDbExplorerProps> = ({
                   {toPersianDigits(count)} رکورد
                 </span>
               </div>
-              <span className="text-xs font-extrabold leading-snug">
+              <span className="text-xs font-extrabold leading-relaxed">
                 {tbl.persianTitle}
               </span>
             </button>

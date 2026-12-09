@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Bell,
   Boxes,
   Check,
   CheckCircle2,
@@ -21,15 +22,19 @@ import {
   LayoutDashboard,
   Lock,
   MapPin,
+  Menu,
   MessageSquare,
   Package,
   PackagePlus,
+  PanelRightClose,
+  PanelRightOpen,
   Phone,
   Plus,
   Printer,
   RefreshCw,
   Search,
   Send,
+  Server,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -41,6 +46,7 @@ import {
   Upload,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -196,6 +202,12 @@ export function AdminDashboardView({
   onLockAdminSession,
 }: AdminDashboardViewProps) {
   const [activeSection, setActiveSection] = useState<AdminSection>(initialSection);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [integrationsSubTab, setIntegrationsSubTab] = useState<
+    'gateway' | 'hosting' | 'database'
+  >('gateway');
+  const [isQuickRefreshing, setIsQuickRefreshing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Admin Security Credentials State
@@ -1864,6 +1876,7 @@ jobs:
 
   const sidebarItems: {
     id: AdminSection;
+    group: 'overview' | 'catalog' | 'customers' | 'system';
     title: string;
     subtitle: string;
     icon: typeof LayoutDashboard;
@@ -1872,99 +1885,140 @@ jobs:
   }[] = [
     {
       id: 'overview',
-      title: 'پیشخوان و خلاصه آمار',
-      subtitle: 'نمای کلی فروش و هشدارها',
+      group: 'overview',
+      title: 'پیشخوان فروشگاه',
+      subtitle: 'خلاصه فروش، سفارش‌ها و وضعیت روز',
       icon: LayoutDashboard,
     },
     {
       id: 'analytics',
-      title: 'آمار بازدید و ترافیک زنده',
-      subtitle: 'رصد لحظه‌ای صفحات و منابع ورودی',
+      group: 'overview',
+      title: 'آمار و ترافیک زنده',
+      subtitle: 'رصد لحظه‌ای بازدیدها و منابع ورودی',
       icon: BarChart3,
       badge: analyticsReport.summary.totalPageViews,
-      badgeColor: 'bg-emerald-100 text-emerald-800',
+      badgeColor: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/25',
     },
     {
-      id: 'categories',
-      title: 'دپارتمان‌ها و دسته‌بندی‌ها',
-      subtitle: 'افزودن، ویرایش و حذف دسته اصلی',
-      icon: FolderKanban,
-      badge: categories.length,
-      badgeColor: 'bg-[#EDE9FE] text-[#5B21B6]',
+      id: 'orders',
+      group: 'catalog',
+      title: 'سفارش‌ها و ارسال',
+      subtitle: 'مدیریت سفارش، فیش کارت‌به‌کارت و کد رهگیری',
+      icon: Truck,
+      badge: pendingOrdersCount,
+      badgeColor:
+        pendingOrdersCount > 0
+          ? 'bg-amber-400 text-[#141229]'
+          : 'bg-white/10 text-slate-300',
     },
     {
       id: 'products',
-      title: 'محصولات و قیمت‌گذاری هوشمند',
-      subtitle: 'لینک میهن‌استور، درصد سود و موجودی',
+      group: 'catalog',
+      title: 'محصولات و موجودی',
+      subtitle: 'مدیریت کالاها، قیمت فروش و وضعیت انبار',
       icon: Boxes,
       badge: needsReviewProducts.length > 0 ? needsReviewProducts.length : products.length,
       badgeColor:
         needsReviewProducts.length > 0
-          ? 'bg-amber-500 text-white'
-          : 'bg-slate-100 text-slate-700',
+          ? 'bg-amber-400 text-[#141229]'
+          : 'bg-white/10 text-slate-300',
     },
     {
-      id: 'orders',
-      title: 'سفارشات و مرسولات پستی',
-      subtitle: 'مدیریت ارسال و کد رهگیری پستی',
-      icon: Truck,
-      badge: pendingOrdersCount,
-      badgeColor: 'bg-amber-100 text-amber-800',
-    },
-    {
-      id: 'pricing_installments',
-      title: 'تنظیمات موتور قیمت‌گذاری هوشمند',
-      subtitle: 'حاشیه سود، کف سود و گام رندسازی',
-      icon: CreditCard,
+      id: 'categories',
+      group: 'catalog',
+      title: 'دسته‌بندی‌ها',
+      subtitle: 'مدیریت دپارتمان‌ها، زیردسته‌ها و تصاویر',
+      icon: FolderKanban,
+      badge: categories.length,
+      badgeColor: 'bg-violet-500/25 text-violet-200 border border-violet-400/25',
     },
     {
       id: 'sync_logs',
-      title: 'گزارش همگام‌سازی میهن‌استور',
-      subtitle: 'لاگ بروزرسانی قیمت، موجودی و نوسان',
+      group: 'catalog',
+      title: 'همگام‌سازی میهن‌استور',
+      subtitle: 'گزارش بررسی خودکار قیمت و موجودی',
       icon: RefreshCw,
       badge: needsReviewProducts.length,
       badgeColor:
         needsReviewProducts.length > 0
           ? 'bg-rose-500 text-white'
-          : 'bg-emerald-100 text-emerald-800',
+          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/25',
+    },
+    {
+      id: 'pricing_installments',
+      group: 'catalog',
+      title: 'موتور قیمت‌گذاری',
+      subtitle: 'تنظیم حاشیه سود، کف سود و رندسازی قیمت',
+      icon: CreditCard,
     },
     {
       id: 'reviews',
-      title: 'دیدگاه‌ها و پرسش‌های محصولات',
-      subtitle: 'تایید نظرات برای انتشار در سایت',
+      group: 'customers',
+      title: 'دیدگاه‌ها و پرسش‌ها',
+      subtitle: 'بررسی و تایید نظرات و سوالات خریداران',
       icon: Star,
       badge: totalPendingModeration,
       badgeColor:
         totalPendingModeration > 0
-          ? 'bg-amber-500 text-white'
-          : 'bg-emerald-100 text-emerald-800',
+          ? 'bg-amber-400 text-[#141229]'
+          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/25',
     },
     {
       id: 'tickets',
-      title: 'تیکت‌ها و پشتیبانی مشتریان',
-      subtitle: 'پاسخگویی به پیام و مرجوعی',
+      group: 'customers',
+      title: 'تیکت‌های پشتیبانی',
+      subtitle: 'پاسخگویی سریع به پیام‌ها و پیگیری‌ها',
       icon: MessageSquare,
       badge: pendingTicketsCount,
       badgeColor:
         pendingTicketsCount > 0
           ? 'bg-rose-500 text-white'
-          : 'bg-emerald-100 text-emerald-800',
+          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/25',
     },
     {
       id: 'marketing',
-      title: 'تخفیف‌ها و تنظیمات سایت',
-      subtitle: 'کوپن تخفیف، تلفن و هدر',
+      group: 'customers',
+      title: 'تخفیف‌ها و تنظیمات',
+      subtitle: 'کدهای تخفیف، هویت برند و امنیت پنل',
       icon: Gift,
       badge: coupons.length,
-      badgeColor: 'bg-teal-100 text-teal-800',
+      badgeColor: 'bg-teal-500/20 text-teal-200 border border-teal-400/25',
     },
     {
       id: 'integrations',
-      title: 'درگاه شاپرک، دیتابیس و هاست',
-      subtitle: 'تنظیمات زیبال/زرین‌پال و استقرار',
+      group: 'system',
+      title: 'درگاه پرداخت و تنظیمات فنی',
+      subtitle: 'شاپرک زیبال، کارت‌به‌کارت، هاست و دیتابیس',
       icon: Globe,
     },
   ];
+
+  const sidebarGroups: {
+    key: 'overview' | 'catalog' | 'customers' | 'system';
+    label: string;
+  }[] = [
+    { key: 'overview', label: 'نمای کلی' },
+    { key: 'catalog', label: 'فروش و کاتالوگ' },
+    { key: 'customers', label: 'مشتریان و بازاریابی' },
+    { key: 'system', label: 'پرداخت و زیرساخت' },
+  ];
+
+  const activeNavMeta =
+    sidebarItems.find((item) => item.id === activeSection) ?? sidebarItems[0];
+  const ActiveSectionIcon = activeNavMeta.icon;
+  const totalActionAlerts =
+    pendingOrdersCount + pendingTicketsCount + needsReviewProducts.length;
+
+  const handleQuickRefreshAll = async () => {
+    if (isQuickRefreshing || !onRefreshOrdersNow) return;
+    setIsQuickRefreshing(true);
+    try {
+      await onRefreshOrdersNow();
+      showToast('اطلاعات پنل مدیریت از سرور زنده بروزرسانی شد ✓');
+    } finally {
+      setIsQuickRefreshing(false);
+    }
+  };
 
   const [zipBuildingStatus, setZipBuildingStatus] = useState<string | null>(null);
   const [otaPublishing, setOtaPublishing] = useState(false);
@@ -2099,280 +2153,460 @@ jobs:
     }
   };
 
-  return (
-    <div className="bg-[#F4F5F9] min-h-screen py-6 sm:py-8 pb-24 md:pb-16">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 space-y-6">
-        {/* =====================================================================
-            CLEAN, CALM TOP ADMIN BAR
-           ===================================================================== */}
-        <header className="rounded-[28px] bg-white border border-[#E2E8F0] p-4 sm:p-6 shadow-2xs flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#4F46E5] to-[#6D28D9] text-white flex items-center justify-center shadow-md shrink-0">
-              <LayoutDashboard className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black text-[#141229]">
-                  مرکز مدیریت فروشگاه {config.storeName}
-                </h1>
-                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-700">
-                  متصل به ویترین زنده · {toPersianDigits(products.length)} کالا
+  const renderSidebarContent = (collapsed: boolean, isMobileDrawer = false) => (
+    <div className="flex flex-col h-full">
+      {/* Sidebar Brand Header */}
+      <div
+        className={`relative px-4 py-4 border-b border-white/[0.08] flex items-center ${
+          collapsed ? 'justify-center' : 'justify-between gap-2.5'
+        }`}
+      >
+        <div
+          className={`flex items-center gap-3 min-w-0 ${
+            collapsed ? 'justify-center' : ''
+          }`}
+        >
+          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#7C3AED] via-[#6D28D9] to-[#4F46E5] text-white flex items-center justify-center shadow-[0_8px_24px_-6px_rgba(124,58,237,0.75)] ring-1 ring-white/20 shrink-0">
+            <LayoutDashboard className="w-5 h-5" />
+          </div>
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-black text-white tracking-tight truncate">
+                  {config.storeName}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-300 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  زنده
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                هر تغییری در دپارتمان‌ها، محصولات، سفارشات یا تیکت‌ها بدهید، بلافاصله در سایت اعمال می‌شود.
-              </p>
+              <span className="block text-[10.5px] text-slate-400 font-medium truncate mt-0.5">
+                پنل مدیریت هوشمند فروشگاه
+              </span>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handlePublishLiveOta}
-              disabled={otaPublishing}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${otaPublishing ? 'animate-spin' : ''}`} />
-              <span>
-                {otaPublishing
-                  ? otaStatusMsg || 'در حال انتشار مستقیم روی varvasayel.ir...'
-                  : 'انتشار خودکار روی دامنه varvasayel.ir'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadVerifiedCpanelPackage}
-              disabled={Boolean(zipBuildingStatus)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>
-                {zipBuildingStatus ||
-                  'دانلود زیپ استاندارد cPanel (تست‌شده بدون خطای Extract)'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowAddProductModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors"
-            >
-              <PackagePlus className="w-4 h-4" />
-              <span>افزودن محصول جدید</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onBackToStore}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] hover:bg-slate-100 border border-slate-200 text-[#141229] px-3.5 py-2.5 text-xs font-extrabold transition-colors"
-            >
-              <span>مشاهده ویترین سایت</span>
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-
-            {onLockAdminSession && (
-              <button
-                type="button"
-                onClick={onLockAdminSession}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 px-3.5 py-2.5 text-xs font-extrabold transition-colors"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>قفل و خروج امن</span>
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Live Action Toast */}
-        <AnimatePresence>
-          {toastMessage && (
-            <motion.div
-              initial={{ opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              className="rounded-2xl bg-[#141229] text-white px-4 py-3 text-xs font-extrabold flex items-center justify-between shadow-lg"
-            >
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-                <span>{toastMessage}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setToastMessage(null)}
-                className="text-white/60 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </motion.div>
           )}
-        </AnimatePresence>
+        </div>
 
-        {/* =====================================================================
-            2-COLUMN WORKSPACE: RIGHT SIDEBAR MENU + LEFT FOCUSED CANVAS
-           ===================================================================== */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Right Vertical Navigation Sidebar (Col-Span-3) */}
-          <aside className="lg:col-span-3 rounded-[28px] bg-white border border-[#E2E8F0] p-3 space-y-1.5 shadow-2xs lg:sticky lg:top-24">
-            <div className="px-3 py-2 border-b border-slate-100 mb-1">
-              <span className="text-[11px] font-extrabold text-slate-400">
-                بخش‌های مدیریتی فروشگاه
-              </span>
-            </div>
+        {isMobileDrawer ? (
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="بستن منو"
+            className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 hover:text-white flex items-center justify-center transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          !collapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="جمع کردن منو برای فضای بیشتر"
+              className="w-8 h-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+          )
+        )}
+      </div>
 
-            {sidebarItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveSection(item.id)}
-                  className={`w-full text-right rounded-2xl p-3 transition-all flex items-center justify-between gap-2 ${
-                    active
-                      ? 'bg-[#6D28D9] text-white shadow-sm'
-                      : 'text-slate-700 hover:bg-[#FAF9F6]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
+      {collapsed && !isMobileDrawer && (
+        <div className="px-3 pt-3 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(false)}
+            title="باز کردن منو"
+            className="w-10 h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <PanelRightOpen className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Grouped Navigation List */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        {sidebarGroups.map((group) => {
+          const items = sidebarItems.filter((it) => it.group === group.key);
+          return (
+            <div key={group.key} className="space-y-1">
+              {!collapsed ? (
+                <div className="px-2.5 pb-1 text-[10.5px] font-extrabold text-slate-400/80 tracking-wide">
+                  {group.label}
+                </div>
+              ) : (
+                <div className="mx-2 my-1.5 border-t border-white/[0.08]" />
+              )}
+
+              {items.map((item) => {
+                const Icon = item.icon;
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={collapsed ? item.title : undefined}
+                    onClick={() => {
+                      setActiveSection(item.id);
+                      if (isMobileDrawer) setMobileSidebarOpen(false);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className={`group relative w-full text-right rounded-2xl transition-all flex items-center cursor-pointer ${
+                      collapsed
+                        ? 'justify-center p-2.5'
+                        : 'justify-between gap-2.5 px-3 py-2.5'
+                    } ${
+                      active
+                        ? 'bg-gradient-to-l from-[#6D28D9] to-[#7C3AED] text-white shadow-[0_8px_22px_-6px_rgba(109,40,217,0.75)] ring-1 ring-white/15'
+                        : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        active
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[#F5F3FF] text-[#6D28D9]'
+                      className={`flex items-center gap-2.5 min-w-0 ${
+                        collapsed ? 'justify-center' : ''
                       }`}
                     >
-                      <Icon className="w-4.5 h-4.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="block text-xs font-extrabold truncate">
-                        {item.title}
-                      </span>
-                      <span
-                        className={`block text-[10px] truncate mt-0.5 ${
-                          active ? 'text-white/80' : 'text-slate-400'
+                      <div
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/[0.06] text-slate-300 group-hover:bg-white/[0.11] group-hover:text-white'
                         }`}
                       >
-                        {item.subtitle}
-                      </span>
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      {!collapsed && (
+                        <span className="text-[12.5px] font-extrabold leading-snug">
+                          {item.title}
+                        </span>
+                      )}
                     </div>
-                  </div>
 
-                  {item.badge !== undefined && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums shrink-0 ${
-                        active
-                          ? 'bg-white text-[#6D28D9]'
-                          : item.badgeColor ?? 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {toPersianDigits(item.badge)}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                    {!collapsed && item.badge !== undefined && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums shrink-0 ${
+                          active
+                            ? 'bg-white text-[#5B21B6]'
+                            : item.badgeColor ?? 'bg-white/10 text-slate-200'
+                        }`}
+                      >
+                        {toPersianDigits(item.badge)}
+                      </span>
+                    )}
 
-            <div className="pt-3 mt-2 border-t border-slate-100 px-1">
-              <button
-                type="button"
-                onClick={() => {
-                  onResetDefaultData();
-                  showToast('کاتالوگ پایه فروشگاه همگام‌سازی شد.');
-                }}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-500 hover:text-rose-600 py-2.5 px-3 text-[11px] font-bold transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>همگام‌سازی مجدد کاتالوگ پایه</span>
-              </button>
+                    {collapsed &&
+                      item.badge !== undefined &&
+                      item.badge > 0 &&
+                      (item.id === 'orders' ||
+                        item.id === 'tickets' ||
+                        item.id === 'reviews' ||
+                        (item.id === 'sync_logs' && needsReviewProducts.length > 0)) && (
+                        <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0F1024]" />
+                      )}
+                  </button>
+                );
+              })}
             </div>
-          </aside>
+          );
+        })}
+      </nav>
 
-          {/* Left Workspace Content Area (Col-Span-9) */}
-          <div className="lg:col-span-9 space-y-6">
+      {/* Sidebar Bottom Quick Status & Exit */}
+      <div className="p-3 border-t border-white/[0.08] space-y-2 bg-[#0B0C1B]/70">
+        {!collapsed && (
+          <div className="rounded-2xl bg-white/[0.05] border border-white/[0.07] px-3 py-2.5 flex items-center justify-between text-[11px]">
+            <div className="flex items-center gap-2 text-slate-300">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              <span className="font-bold">کاتالوگ متصل</span>
+            </div>
+            <span className="font-black text-white tabular-nums">
+              {toPersianDigits(products.length)} کالا
+            </span>
+          </div>
+        )}
+
+        <div
+          className={`grid gap-2 ${
+            collapsed ? 'grid-cols-1' : 'grid-cols-2'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onBackToStore}
+            title="مشاهده ویترین سایت"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 hover:text-white px-2.5 py-2 text-[11px] font-extrabold transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            {!collapsed && <span>ویترین سایت</span>}
+          </button>
+
+          {onLockAdminSession && (
+            <button
+              type="button"
+              onClick={onLockAdminSession}
+              title="قفل و خروج امن"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/25 text-rose-200 hover:text-white px-2.5 py-2 text-[11px] font-extrabold transition-colors cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              {!collapsed && <span>خروج امن</span>}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen w-full bg-[#F3F5FA] text-slate-900">
+      {/* Mobile & Tablet Slide-Over Navigation Drawer */}
+      <AnimatePresence>
+        {mobileSidebarOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileSidebarOpen(false)}
+              className="fixed inset-0 bg-[#0A0B18]/70 backdrop-blur-xs"
+            />
+            <motion.aside
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+              className="relative z-10 w-[290px] max-w-[85vw] h-full bg-[#0F1024] text-slate-100 shadow-2xl border-l border-white/10"
+            >
+              {renderSidebarContent(false, true)}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Full-Width 2-Pane SaaS Workspace Shell (Edge-to-Edge, Zero Dead Margins) */}
+      <div className="flex min-h-screen w-full">
+        {/* Right Fixed-Width Sticky Deep-Midnight Sidebar (Desktop) */}
+        <aside
+          className={`hidden lg:flex lg:flex-col shrink-0 sticky top-0 h-screen bg-[#0F1024] text-slate-100 border-l border-white/[0.06] shadow-[4px_0_30px_-12px_rgba(15,16,36,0.35)] transition-[width] duration-200 relative overflow-hidden ${
+            sidebarCollapsed ? 'w-[84px]' : 'w-[280px] xl:w-[296px]'
+          }`}
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full bg-[#6D28D9]/20 blur-3xl"
+          />
+          <div className="relative z-10 flex flex-col h-full">
+            {renderSidebarContent(sidebarCollapsed, false)}
+          </div>
+        </aside>
+
+        {/* Left Fluid Main Canvas Column (Fills 100% of Remaining Screen Width) */}
+        <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+          {/* Clean, Contextual Sticky Top Bar */}
+          <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 py-3.5 shadow-[0_1px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Right Side (RTL Start): Mobile Drawer Trigger + Active Section Title */}
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  aria-label="باز کردن منوی مدیریت"
+                  className="lg:hidden w-10 h-10 rounded-xl bg-[#F4F5FA] hover:bg-slate-200/80 border border-slate-200 text-[#141229] flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+
+                <div className="w-10 h-10 rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                  <ActiveSectionIcon className="w-5 h-5" />
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="text-base sm:text-lg font-black text-[#141229] truncate">
+                      {activeNavMeta.title}
+                    </h1>
+                    <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-extrabold text-emerald-700">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      همگام با سرور زنده
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-slate-500 truncate mt-0.5">
+                    {activeNavMeta.subtitle}
+                  </p>
+                </div>
+              </div>
+
+              {/* Left Side (RTL End): Calm, Focused Daily Store Actions */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {totalActionAlerts > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (pendingOrdersCount > 0) setActiveSection('orders');
+                      else if (pendingTicketsCount > 0) setActiveSection('tickets');
+                      else setActiveSection('sync_logs');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 px-3 py-2 text-xs font-extrabold transition-colors cursor-pointer"
+                    title="موارد نیازمند بررسی مدیر"
+                  >
+                    <Bell className="w-3.5 h-3.5 text-amber-600" />
+                    <span className="tabular-nums">
+                      {toPersianDigits(totalActionAlerts)} مورد در انتظار بررسی
+                    </span>
+                  </button>
+                )}
+
+                {onRefreshOrdersNow && (
+                  <button
+                    type="button"
+                    onClick={handleQuickRefreshAll}
+                    disabled={isQuickRefreshing}
+                    title="بروزرسانی اطلاعات زنده از سرور"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 text-slate-700 px-3 py-2 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-[#0D9488] ${
+                        isQuickRefreshing ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span className="hidden md:inline">بروزرسانی</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-3.5 py-2 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+                >
+                  <PackagePlus className="w-4 h-4" />
+                  <span>افزودن محصول</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onBackToStore}
+                  className="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#141229] px-3 py-2 text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  <span>مشاهده فروشگاه</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Floating Fixed Action Toast (Always Visible on Scroll) */}
+          <AnimatePresence>
+            {toastMessage && (
+              <motion.div
+                initial={{ opacity: 0, y: 16, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 12, scale: 0.97 }}
+                className="fixed bottom-5 left-5 z-50 max-w-md rounded-2xl bg-[#141229] text-white px-4 py-3 text-xs font-extrabold flex items-center justify-between gap-3 shadow-2xl border border-white/15"
+              >
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+                  <span className="leading-relaxed">{toastMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToastMessage(null)}
+                  className="text-white/60 hover:text-white shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Full-Width Fluid Workspace Canvas */}
+          <div className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6 pb-20 space-y-6">
             {/* =================================================================
                 SECTION 1: OVERVIEW (پیشخوان و خلاصه وضعیت)
                ================================================================= */}
             {activeSection === 'overview' && (
               <div className="space-y-6">
-                {/* 4 Clean Pastel KPI Cards */}
+                {/* 4 Executive KPI Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                  <div className="rounded-3xl bg-white border border-[#E2E8F0] p-5 space-y-2 shadow-2xs">
+                  <div className="rounded-3xl bg-white border border-slate-200/80 border-t-4 border-t-[#6D28D9] p-5 space-y-2.5 shadow-2xs hover:shadow-md transition-shadow">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-500">فروش کل ثبت‌شده</span>
-                      <span className="w-9 h-9 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
-                        <BarChart3 className="w-4.5 h-4.5" />
+                      <span className="text-xs font-extrabold text-slate-500">فروش کل ثبت‌شده</span>
+                      <span className="w-10 h-10 rounded-2xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
+                        <BarChart3 className="w-5 h-5" />
                       </span>
                     </div>
-                    <p className="text-xl font-black text-[#141229] tabular-nums">
+                    <p className="text-2xl font-black text-[#141229] tabular-nums">
                       {formatToman(totalRevenue)}{' '}
                       <span className="text-xs font-bold text-slate-400">تومان</span>
                     </p>
-                    <span className="block text-[11px] text-emerald-600 font-bold">
-                      تسویه آنلاین درگاه بانکی شاپرک
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-bold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      درگاه آنلاین شاپرک + کارت‌به‌کارت
                     </span>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => setActiveSection('categories')}
-                    className="text-right rounded-3xl bg-white hover:border-[#6D28D9] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                    onClick={() => setActiveSection('orders')}
+                    className="text-right rounded-3xl bg-white hover:border-[#0D9488] border border-slate-200/80 border-t-4 border-t-[#0D9488] p-5 space-y-2.5 shadow-2xs hover:shadow-md transition-all cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-500">
-                        دپارتمان‌های اصلی
-                      </span>
-                      <span className="w-9 h-9 rounded-xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center">
-                        <FolderKanban className="w-4.5 h-4.5" />
+                      <span className="text-xs font-extrabold text-slate-500">سفارشات مشتریان</span>
+                      <span className="w-10 h-10 rounded-2xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center">
+                        <Truck className="w-5 h-5" />
                       </span>
                     </div>
-                    <p className="text-xl font-black text-[#141229] tabular-nums">
-                      {toPersianDigits(categories.length)} دپارتمان فعال
+                    <p className="text-2xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(orders.length)}{' '}
+                      <span className="text-xs font-bold text-slate-400">سفارش</span>
                     </p>
-                    <span className="block text-[11px] text-[#6D28D9] font-extrabold">
-                      مدیریت و افزودن دسته اصلی ←
+                    <span className="block text-[11px] text-amber-700 font-extrabold">
+                      {toPersianDigits(pendingOrdersCount)} سفارش در انتظار پردازش ←
                     </span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setActiveSection('orders')}
-                    className="text-right rounded-3xl bg-white hover:border-[#0D9488] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                    onClick={() => setActiveSection('products')}
+                    className="text-right rounded-3xl bg-white hover:border-[#0284C7] border border-slate-200/80 border-t-4 border-t-[#0284C7] p-5 space-y-2.5 shadow-2xs hover:shadow-md transition-all cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-500">سفارشات مشتریان</span>
-                      <span className="w-9 h-9 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center">
-                        <Truck className="w-4.5 h-4.5" />
+                      <span className="text-xs font-extrabold text-slate-500">
+                        کاتالوگ و دسته‌بندی‌ها
+                      </span>
+                      <span className="w-10 h-10 rounded-2xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center">
+                        <Boxes className="w-5 h-5" />
                       </span>
                     </div>
-                    <p className="text-xl font-black text-[#141229] tabular-nums">
-                      {toPersianDigits(orders.length)} سفارش
+                    <p className="text-2xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(products.length)}{' '}
+                      <span className="text-xs font-bold text-slate-400">
+                        کالا · {toPersianDigits(categories.length)} دسته
+                      </span>
                     </p>
-                    <span className="block text-[11px] text-amber-700 font-extrabold">
-                      {toPersianDigits(pendingOrdersCount)} سفارش در انتظار ارسال ←
+                    <span className="block text-[11px] text-[#0284C7] font-extrabold">
+                      مدیریت موجودی و قیمت‌گذاری ←
                     </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setActiveSection('tickets')}
-                    className="text-right rounded-3xl bg-white hover:border-[#E11D48] border border-[#E2E8F0] p-5 space-y-2 shadow-2xs transition-all"
+                    className="text-right rounded-3xl bg-white hover:border-[#E11D48] border border-slate-200/80 border-t-4 border-t-[#E11D48] p-5 space-y-2.5 shadow-2xs hover:shadow-md transition-all cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-500">
-                        تیکت‌های پشتیبانی
+                      <span className="text-xs font-extrabold text-slate-500">
+                        پشتیبانی و دیدگاه‌ها
                       </span>
-                      <span className="w-9 h-9 rounded-xl bg-[#FCE7F3] text-[#E11D48] flex items-center justify-center">
-                        <MessageSquare className="w-4.5 h-4.5" />
+                      <span className="w-10 h-10 rounded-2xl bg-[#FCE7F3] text-[#E11D48] flex items-center justify-center">
+                        <MessageSquare className="w-5 h-5" />
                       </span>
                     </div>
-                    <p className="text-xl font-black text-[#141229] tabular-nums">
-                      {toPersianDigits(tickets.length)} تیکت
+                    <p className="text-2xl font-black text-[#141229] tabular-nums">
+                      {toPersianDigits(tickets.length)}{' '}
+                      <span className="text-xs font-bold text-slate-400">تیکت</span>
                     </p>
                     <span className="block text-[11px] text-[#E11D48] font-extrabold">
                       {pendingTicketsCount > 0
                         ? `${toPersianDigits(pendingTicketsCount)} تیکت منتظر پاسخ شما ←`
-                        : 'تمامی تیکت‌ها پاسخ داده شده‌اند ✓'}
+                        : 'همه تیکت‌ها پاسخ داده شده‌اند ✓'}
                     </span>
                   </button>
                 </div>
@@ -2571,60 +2805,84 @@ jobs:
                   )}
                 </div>
 
-                {/* Quick Action Shortcut Grid */}
-                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-6 space-y-4 shadow-2xs">
-                  <h2 className="text-base font-black text-[#141229]">
-                    دسترسی سریع به عملیات‌های پرتکرار مدیر
-                  </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                {/* Quick Action Shortcut Grid (4-Column Full-Width Strip) */}
+                <div className="rounded-[28px] bg-white border border-slate-200/80 p-5 sm:p-6 space-y-4 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm sm:text-base font-black text-[#141229]">
+                      دسترسی سریع به عملیات‌های پرتکرار مدیر
+                    </h2>
+                    <span className="text-[11px] font-bold text-slate-400">
+                      پرش مستقیم به بخش‌های اصلی
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProductModal(true)}
+                      className="rounded-2xl border border-teal-200 bg-[#F0FDFA] hover:bg-[#CCFBF1]/60 p-4 text-right space-y-1.5 transition-all hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-[#0F766E]">
+                          افزودن کالای جدید
+                        </span>
+                        <PackagePlus className="w-4 h-4 text-[#0D9488]" />
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        ثبت محصول جدید با قیمت، تخفیف و موجودی انبار
+                      </p>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
                         setActiveSection('categories');
                         handleOpenAddCategory();
                       }}
-                      className="rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF]/70 hover:bg-[#EDE9FE] p-4 text-right space-y-1 transition-colors"
+                      className="rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF]/70 hover:bg-[#EDE9FE] p-4 text-right space-y-1.5 transition-all hover:-translate-y-0.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-black text-[#5B21B6]">
-                          افزودن دپارتمان جدید
+                          مدیریت دسته‌بندی‌ها
                         </span>
                         <FolderKanban className="w-4 h-4 text-[#6D28D9]" />
                       </div>
-                      <p className="text-[11px] text-slate-600">
-                        ایجاد یا ویرایش دسته‌های اصلی محصولات و زیردسته‌ها
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        ایجاد، ویرایش تصویر و مدیریت زیردسته‌های فروشگاه
                       </p>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => setShowAddProductModal(true)}
-                      className="rounded-2xl border border-teal-200 bg-[#F0FDFA] hover:bg-[#CCFBF1]/60 p-4 text-right space-y-1 transition-colors"
+                      onClick={() => {
+                        setIntegrationsSubTab('gateway');
+                        setActiveSection('integrations');
+                      }}
+                      className="rounded-2xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100/70 p-4 text-right space-y-1.5 transition-all hover:-translate-y-0.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-black text-[#0F766E]">
-                          افزودن کالای جدید به انبار
+                        <span className="text-xs font-black text-amber-800">
+                          درگاه بانکی و کارت‌به‌کارت
                         </span>
-                        <PackagePlus className="w-4 h-4 text-[#0D9488]" />
+                        <Wallet className="w-4 h-4 text-amber-600" />
                       </div>
-                      <p className="text-[11px] text-slate-600">
-                        ثبت محصول جدید با قیمت، تخفیف و موجودی
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        تنظیمات درگاه زیبال و کارت بانک پاسارگاد
                       </p>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => setActiveSection('tickets')}
-                      className="rounded-2xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 p-4 text-right space-y-1 transition-colors"
+                      onClick={() => setActiveSection('marketing')}
+                      className="rounded-2xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 p-4 text-right space-y-1.5 transition-all hover:-translate-y-0.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-black text-[#BE123C]">
-                          پاسخ به تیکت‌های مشتریان
+                          کدهای تخفیف و کمپین
                         </span>
-                        <MessageSquare className="w-4 h-4 text-[#E11D48]" />
+                        <Gift className="w-4 h-4 text-[#E11D48]" />
                       </div>
-                      <p className="text-[11px] text-slate-600">
-                        بررسی پیام‌های پیگیری مرسوله و ضمانت بازگشت ۷ روزه
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        ساخت کوپن با محدودیت نفرات و رصد آمار مصرف
                       </p>
                     </button>
                   </div>
@@ -6860,22 +7118,86 @@ jobs:
                ================================================================= */}
             {activeSection === 'integrations' && (
               <div className="space-y-6">
-                {/* Interactive 12-Table Relational SQL Database Explorer & phpMyAdmin SQL Exporter */}
-                <RelationalDbExplorer
-                  config={config}
-                  gatewayConfig={gatewayConfig}
-                  categories={categories}
-                  products={products}
-                  orders={orders}
-                  coupons={coupons}
-                  tickets={tickets}
-                  reviews={moderationReviews}
-                  questions={moderationQuestions}
-                  registeredAccounts={registeredCustomersList}
-                  onShowToast={showToast}
-                />
+                {/* Clean 3-Way Sub-Navigation to Prevent Clutter & Confusion */}
+                <div className="rounded-3xl bg-white border border-slate-200/80 p-2 shadow-2xs flex flex-wrap items-center gap-2">
+                  {[
+                    {
+                      id: 'gateway' as const,
+                      label: 'درگاه پرداخت و کارت‌به‌کارت',
+                      desc: 'زیبال، شاپرک و کارت پاسارگاد',
+                      icon: Wallet,
+                    },
+                    {
+                      id: 'hosting' as const,
+                      label: 'انتشار، بکاپ و هاست cPanel',
+                      desc: 'بکاپ دیتابیس، اکسل و ابزار انتشار',
+                      icon: Server,
+                    },
+                    {
+                      id: 'database' as const,
+                      label: 'کاوشگر دیتابیس (۱۲ جدول SQL)',
+                      desc: 'مشاهده جداول و خروجی phpMyAdmin',
+                      icon: Database,
+                    },
+                  ].map((tab) => {
+                    const TabIcon = tab.icon;
+                    const active = integrationsSubTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setIntegrationsSubTab(tab.id)}
+                        className={`flex-1 min-w-[200px] text-right rounded-2xl px-4 py-3 transition-all flex items-center gap-3 cursor-pointer ${
+                          active
+                            ? 'bg-[#141229] text-white shadow-sm'
+                            : 'bg-[#F8FAFC] hover:bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            active
+                              ? 'bg-[#6D28D9] text-white'
+                              : 'bg-white border border-slate-200 text-[#6D28D9]'
+                          }`}
+                        >
+                          <TabIcon className="w-4.5 h-4.5" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-xs font-black truncate">
+                            {tab.label}
+                          </span>
+                          <span
+                            className={`block text-[10.5px] truncate mt-0.5 ${
+                              active ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {tab.desc}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                {/* 0. Intermediary Payment Gateway (ZarinPal / Zibal / IDPay) Configuration */}
+                {/* SUB-TAB 3: Interactive 12-Table Relational SQL Database Explorer */}
+                {integrationsSubTab === 'database' && (
+                  <RelationalDbExplorer
+                    config={config}
+                    gatewayConfig={gatewayConfig}
+                    categories={categories}
+                    products={products}
+                    orders={orders}
+                    coupons={coupons}
+                    tickets={tickets}
+                    reviews={moderationReviews}
+                    questions={moderationQuestions}
+                    registeredAccounts={registeredCustomersList}
+                    onShowToast={showToast}
+                  />
+                )}
+
+                {/* SUB-TAB 1 (DEFAULT): Intermediary Payment Gateway (ZarinPal / Zibal / IDPay) & Card-to-Card */}
+                {integrationsSubTab === 'gateway' && (
                 <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-6 shadow-2xs">
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                     <div>
@@ -7340,6 +7662,59 @@ jobs:
                     </button>
                   </div>
                 </div>
+                )}
+
+                {/* SUB-TAB 2: Hosting, OTA Publish, cPanel Package & Full Database Backup */}
+                {integrationsSubTab === 'hosting' && (
+                <>
+                {/* Quick Technical Deployment & Maintenance Bar */}
+                <div className="rounded-[28px] bg-white border border-slate-200/80 p-5 sm:p-6 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-black text-[#141229]">
+                      ابزارهای انتشار، پکیج سی‌پنل و نگهداری کاتالوگ
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      عملیات‌های فنی سرور و همگام‌سازی کاتالوگ پایه در این بخش تجمیع شده‌اند تا فضای کاری روزانه خلوت بماند.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePublishLiveOta}
+                      disabled={otaPublishing}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${otaPublishing ? 'animate-spin' : ''}`} />
+                      <span>
+                        {otaPublishing
+                          ? otaStatusMsg || 'در حال انتشار مستقیم روی varvasayel.ir...'
+                          : 'انتشار خودکار روی دامنه varvasayel.ir'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadVerifiedCpanelPackage}
+                      disabled={Boolean(zipBuildingStatus)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-75 text-white px-3.5 py-2.5 text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{zipBuildingStatus || 'دانلود پکیج ZIP سی‌پنل'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDefaultData();
+                        showToast('کاتالوگ پایه فروشگاه همگام‌سازی شد.');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-700 hover:text-rose-700 px-3.5 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>همگام‌سازی کاتالوگ پایه</span>
+                    </button>
+                  </div>
+                </div>
 
                 {/* 1. Host Capacity & MihanWebHost Architecture Card */}
                 <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
@@ -7583,6 +7958,8 @@ jobs:
                     </div>
                   </div>
                 </div>
+                </>
+                )}
               </div>
             )}
           </div>
