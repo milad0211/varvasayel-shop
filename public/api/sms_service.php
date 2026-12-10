@@ -348,58 +348,123 @@ class VarvasayelSmsService
     }
 
     /**
+     * Queries SMS.ir GET /v1/line to auto-discover real active line numbers owned by this API key.
+     */
+    private function discoverSmsIrLines(string $apiKey): array
+    {
+        if (!function_exists('curl_init') || $apiKey === '') {
+            return [];
+        }
+        $ch = curl_init('https://api.sms.ir/v1/line');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => [
+                'x-api-key: ' . $apiKey,
+                'Accept: application/json',
+            ],
+            CURLOPT_TIMEOUT        => 8,
+            CURLOPT_CONNECTTIMEOUT => 4,
+            CURLOPT_SSL_VERIFYPEER => true,
+        ]);
+        $resp = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($status < 200 || $status >= 300 || !is_string($resp)) {
+            return [];
+        }
+        $json = json_decode($resp, true);
+        $data = is_array($json['data'] ?? null) ? $json['data'] : [];
+        $lines = [];
+        foreach ($data as $item) {
+            $raw = is_array($item) ? (string)($item['lineNumber'] ?? $item['number'] ?? '') : (string)$item;
+            $digits = preg_replace('/[^0-9]/', '', $raw) ?? '';
+            if ($digits !== '' && !in_array($digits, $lines, true)) {
+                $lines[] = $digits;
+            }
+        }
+        return $lines;
+    }
+
+    /**
      * Sends a plain Persian SMS via SMS.ir dedicated line (/v1/send/bulk) for rich order status updates.
+     * Automatically discovers the account's real active SMS.ir line(s) via GET /v1/line if the configured line fails.
      */
     private function sendPlainTextSmsIr(string $apiKey, string $receptor, string $messageText): array
     {
-        $lineRaw = trim((string)($this->config['sender'] ?? $this->config['line_number'] ?? '500033243106671'));
-        $lineDigits = preg_replace('/[^0-9]/', '', $lineRaw) ?? '';
-        if ($lineDigits === '') {
-            $lineDigits = '500033243106671';
+        $configuredRaw = trim((string)($this->config['sender'] ?? $this->config['line_number'] ?? ''));
+        $configuredDigits = preg_replace('/[^0-9]/', '', $configuredRaw) ?? '';
+
+        $candidateLines = [];
+        if ($configuredDigits !== '') {
+            $candidateLines[] = $configuredDigits;
         }
+        // Discover real active lines on this SMS.ir account so a default/placeholder line never blocks delivery
+        foreach ($this->discoverSmsIrLines($apiKey) as $discLine) {
+            if (!in_array($discLine, $candidateLines, true)) {
+                $candidateLines[] = $discLine;
+            }
+        }
+        if (empty($candidateLines)) {
+            $candidateLines[] = '500033243106671';
+        }
+
         $url = 'https://api.sms.ir/v1/send/bulk';
         $headers = [
             'x-api-key: ' . $apiKey,
             'Content-Type: application/json',
             'Accept: application/json',
         ];
-        $payload = [
-            'lineNumber'  => (int)$lineDigits,
-            'messageText' => $messageText,
-            'mobiles'     => [$receptor],
-        ];
-        $res = $this->postJson($url, $payload, $headers);
-        if ($res['ok']) {
-            return [
-                'ok'       => true,
-                'provider' => 'smsir',
-                'channel'  => 'bulk_line',
-                'status'   => $res['status'],
-                'packId'   => $res['json']['data']['packId'] ?? null,
+
+        $lastRes = ['ok' => false, 'status' => 0, 'json' => null];
+        foreach ($candidateLines as $lineDigits) {
+            $payload = [
+                'lineNumber'  => (int)$lineDigits,
+                'messageText' => $messageText,
+                'mobiles'     => [$receptor],
             ];
+            $res = $this->postJson($url, $payload, $headers);
+            $lastRes = $res;
+            if ($res['ok']) {
+                return [
+                    'ok'         => true,
+                    'provider'   => 'smsir',
+                    'channel'    => 'bulk_line',
+                    'lineNumber' => $lineDigits,
+                    'status'     => $res['status'],
+                    'packId'     => $res['json']['data']['packId'] ?? null,
+                ];
+            }
         }
-        $smsStatus = (int)($res['json']['status'] ?? 0);
-        $msg = trim((string)($res['json']['message'] ?? ''));
+
+        $smsStatus = (int)($lastRes['json']['status'] ?? 0);
+        $msg = trim((string)($lastRes['json']['message'] ?? ''));
         return [
             'ok'        => false,
             'provider'  => 'smsir',
             'channel'   => 'bulk_line',
-            'status'    => $res['status'],
+            'status'    => $lastRes['status'],
             'smsStatus' => $smsStatus,
-            'error'     => $msg !== '' ? $msg : 'ارسال پیامک از خط اختصاصی SMS.ir ناموفق بود.',
+            'error'     => $msg !== '' ? $msg : 'خط ارسال اختصاصی پیامک روی پنل SMS.ir فعال نیست.',
         ];
     }
 
     /**
-     * Dispatches a customer SMS whenever Admin changes an order status (pending / processing / shipped / delivered)
-     * or saves a postal tracking code. Uses dual-layer delivery (Verify Service Template + Dedicated Line fallback)
-     * so every status change reliably reaches the customer.
+     * Dispatches an accurate, copywritten customer SMS whenever Admin changes an order status
+     * (pending / processing / shipped / delivered) OR saves a real postal/Tipax tracking code (`tracking_code`).
+     *
+     * CRITICAL INTEGRITY RULE:
+     *   Verify Template 316905 ("سفارش شما ارسال شد / کد رهگیری پستی: ...") is STRICTLY reserved for real
+     *   postal tracking codes (`triggerEvent === 'tracking_saved'`) and is NEVER abused as a fallback for
+     *   status labels such as "در حال بسته‌بندی".
      */
     public function sendOrderStatusUpdate(
         string $receptorMobile,
         string $orderCode,
         string $statusKey,
-        string $postalTrackingCode = ''
+        string $postalTrackingCode = '',
+        string $shippingMethod = 'pishtaz',
+        string $triggerEvent = 'status_change'
     ): array {
         $receptor = self::normalizeIranMobile($receptorMobile);
         if (!preg_match('/^09\d{9}$/', $receptor)) {
@@ -411,61 +476,94 @@ class VarvasayelSmsService
 
         $cleanOrderCode = trim($orderCode);
         $cleanPostal = trim($postalTrackingCode);
-        $hasSeparatePostal = ($cleanPostal !== '' && strcasecmp($cleanPostal, $cleanOrderCode) !== 0);
+        $hasRealPostalCode = ($cleanPostal !== '' && strcasecmp($cleanPostal, $cleanOrderCode) !== 0);
+        $isTipax = (strtolower(trim($shippingMethod)) === 'tipax');
+
+        // Professionally copywritten Persian SMS templates — strictly aligned with exact order state
+        $trackingMessageText = $isTipax
+            ? "مشتری گرامی، سفارش شما با کد {$cleanOrderCode} از طریق تیپاکس ارسال شد.\nکد رهگیری تیپاکس: {$cleanPostal}\nسامانه رهگیری: tipaxco.com\nفروشگاه وروسایل | varvasayel.ir"
+            : "مشتری گرامی، سفارش شما با کد {$cleanOrderCode} از طریق پست پیشتاز ارسال شد.\nکد رهگیری پستی: {$cleanPostal}\nسامانه رهگیری پست: tracking.post.ir\nفروشگاه وروسایل | varvasayel.ir";
 
         $statusMessages = [
-            'pending'    => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} در وضعیت «ثبت اولیه و بررسی» قرار گرفت.\nپیگیری: https://varvasayel.ir",
-            'processing' => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} وارد مرحله «در حال بسته‌بندی و آماده‌سازی» شد.\nپیگیری: https://varvasayel.ir",
-            'shipped'    => $hasSeparatePostal
-                ? "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} تحویل پست شد.\nکد رهگیری پستی: {$cleanPostal}\nپیگیری: https://varvasayel.ir"
-                : "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} «تحویل پست شد» و در مسیر ارسال است.\nپیگیری: https://varvasayel.ir",
-            'delivered'  => "مشتری گرامی وروسایل، سفارش شما با کد {$cleanOrderCode} با موفقیت «تحویل داده شد».\nاز خرید و اعتماد شما سپاسگزاریم! https://varvasayel.ir",
+            'pending'    => "مشتری گرامی، وضعیت سفارش شما با کد {$cleanOrderCode} در فروشگاه وروسایل به «ثبت اولیه و در انتظار بررسی» بروزرسانی شد.\nپیگیری سفارش: varvasayel.ir",
+            'processing' => "مشتری گرامی، سفارش شما با کد {$cleanOrderCode} در فروشگاه وروسایل وارد مرحله «بسته‌بندی و آماده‌سازی» شد.\nپس از تحویل به شرکت حمل‌ونقل، کد رهگیری برای شما ارسال خواهد شد.\nvarvasayel.ir",
+            'shipped'    => $hasRealPostalCode
+                ? $trackingMessageText
+                : "مشتری گرامی، سفارش شما با کد {$cleanOrderCode} از انبار وروسایل خارج و تحویل شرکت حمل‌ونقل شد.\nکد رهگیری مرسوله پس از ثبت در سامانه، برای شما پیامک می‌شود.\nvarvasayel.ir",
+            'delivered'  => "مشتری گرامی، سفارش شما با کد {$cleanOrderCode} با موفقیت تحویل داده شد.\nاز خرید و اعتماد شما به فروشگاه وروسایل سپاسگزاریم.\nvarvasayel.ir",
         ];
-        $shortStatusToken = [
-            'pending'    => 'ثبت-اولیه',
-            'processing' => 'درحال-بسته‌بندی',
-            'shipped'    => 'ارسال-شده-با-پست',
-            'delivered'  => 'تحویل-داده-شد',
-        ][$statusKey] ?? 'بروزرسانی-شد';
 
-        $messageText = $statusMessages[$statusKey]
-            ?? "مشتری گرامی وروسایل، وضعیت سفارش شما با کد {$cleanOrderCode} بروزرسانی شد. پیگیری: https://varvasayel.ir";
+        $messageText = ($triggerEvent === 'tracking_saved' && $hasRealPostalCode)
+            ? $trackingMessageText
+            : ($statusMessages[$statusKey] ?? "مشتری گرامی، وضعیت سفارش شما با کد {$cleanOrderCode} در فروشگاه وروسایل بروزرسانی شد.\nپیگیری سفارش: varvasayel.ir");
 
         $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
         $apiKey   = trim((string)($this->config['api_key'] ?? ''));
 
         if ($provider === 'smsir' || $provider === 'sms.ir') {
-            // 1. If shipped with a real postal tracking code, prioritize Verify Service Template 316905 (bypasses DND blacklist)
-            if ($statusKey === 'shipped' && $hasSeparatePostal) {
-                $verifyRes = $this->sendShippingNotification($receptor, $cleanOrderCode, $cleanPostal);
-                if (!empty($verifyRes['ok'])) {
-                    $verifyRes['channel'] = 'verify_template';
-                    return $verifyRes;
+            // 1. REAL TRACKING CODE SAVED IN `tracking_code` FIELD:
+            //    - For Post Pishtaz: prioritize Verify Template 316905 (guaranteed bypass of Iran DND blacklist + exact tracking text),
+            //      then fall back to active dedicated line with clean Persian tracking message.
+            //    - For Tipax: prioritize active dedicated line (includes tipaxco.com), with Verify fallback if line unavailable.
+            if ($triggerEvent === 'tracking_saved' && $hasRealPostalCode) {
+                if (!$isTipax) {
+                    $verifyRes = $this->sendShippingNotification($receptor, $cleanOrderCode, $cleanPostal);
+                    if (!empty($verifyRes['ok'])) {
+                        $verifyRes['channel'] = 'verify_tracking_template';
+                        return $verifyRes;
+                    }
+                    return $this->sendPlainTextSmsIr($apiKey, $receptor, $trackingMessageText);
                 }
-                // Fallback to dedicated bulk line if verify template rejected
-                return $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
+                $tipaxBulk = $this->sendPlainTextSmsIr($apiKey, $receptor, $trackingMessageText);
+                if (!empty($tipaxBulk['ok'])) {
+                    return $tipaxBulk;
+                }
+                $verifyTipax = $this->sendShippingNotification($receptor, $cleanOrderCode, $cleanPostal);
+                if (!empty($verifyTipax['ok'])) {
+                    $verifyTipax['channel'] = 'verify_tracking_template';
+                    return $verifyTipax;
+                }
+                return $tipaxBulk;
             }
 
-            // 2. For all status changes (processing / shipped / delivered / pending), send full clear Persian status report via line
-            $bulkRes = $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
-            if (!empty($bulkRes['ok'])) {
-                return $bulkRes;
+            // 2. ORDER STATUS CHANGED (pending / processing / shipped without tracking / delivered):
+            //    Send the exact copywritten Persian status message via optional dedicated status verify template
+            //    or the account's real active SMS.ir line. NEVER fall back to shipping template 316905!
+            $statusTemplateId = (int)($this->config['status_template_id'] ?? 0);
+            if ($statusTemplateId > 0) {
+                $statusLabels = [
+                    'pending'    => 'ثبت اولیه و بررسی',
+                    'processing' => 'در حال بسته‌بندی',
+                    'shipped'    => 'تحویل به پست',
+                    'delivered'  => 'تحویل شده به مشتری',
+                ];
+                $stLabel = $statusLabels[$statusKey] ?? 'بروزرسانی شد';
+                $verifyStatusRes = $this->sendSmsIrVerify($apiKey, $receptor, $statusTemplateId, [
+                    [
+                        ['name' => 'ORDERCODE', 'value' => $cleanOrderCode],
+                        ['name' => 'OrderCode', 'value' => $cleanOrderCode],
+                        ['name' => 'STATUS', 'value' => $stLabel],
+                        ['name' => 'Status', 'value' => $stLabel],
+                    ],
+                    [
+                        ['name' => 'ORDERCODE', 'value' => $cleanOrderCode],
+                        ['name' => 'STATUS', 'value' => $stLabel],
+                    ],
+                ]);
+                if (!empty($verifyStatusRes['ok'])) {
+                    $verifyStatusRes['channel'] = 'verify_status_template';
+                    return $verifyStatusRes;
+                }
             }
 
-            // 3. Automatic fallback to approved Verify Service Template 316905 if bulk line is unavailable on plan
-            $fallbackValue = $hasSeparatePostal ? $cleanPostal : $shortStatusToken;
-            $verifyFallback = $this->sendShippingNotification($receptor, $cleanOrderCode, $fallbackValue);
-            if (!empty($verifyFallback['ok'])) {
-                $verifyFallback['channel'] = 'verify_template_fallback';
-                return $verifyFallback;
-            }
-
-            return $bulkRes;
+            return $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
         }
 
-        // Non-SMS.ir fallback
-        $trackingValue = $hasSeparatePostal ? $cleanPostal : $cleanOrderCode;
-        return $this->sendShippingNotification($receptor, $cleanOrderCode, $trackingValue);
+        // Non-SMS.ir fallback: only send shipping template when a real postal tracking code was saved
+        if ($triggerEvent === 'tracking_saved' && $hasRealPostalCode) {
+            return $this->sendShippingNotification($receptor, $cleanOrderCode, $cleanPostal);
+        }
+        return ['ok' => false, 'error' => 'ارسال پیامک تغییر وضعیت برای این سرویس‌دهنده پیکربندی نشده است.'];
     }
 
     /**

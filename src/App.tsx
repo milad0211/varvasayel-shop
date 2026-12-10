@@ -839,11 +839,66 @@ export default function App() {
     }
   }, [wishlistIds, isCustomerLoggedIn, customerProfile]);
 
+  const ordersRef = useRef<Order[]>(orders);
+  ordersRef.current = orders;
+  const customerProfileRef = useRef<CustomerProfile>(customerProfile);
+  customerProfileRef.current = customerProfile;
+
   // Authoritative live hydration of logged-in customer's orders, tickets, wishlist & profile from MySQL
   const refreshCustomerDataNow = useCallback(async () => {
     if (!isCustomerLoggedIn) return;
     const serverData = await fetchAuthenticatedCustomerData();
-    if (!serverData) return;
+    if (!serverData) {
+      // Graceful fallback for older browser sessions logged in before HttpOnly session cookies were issued:
+      // Query each of this customer's known orders against POST ?action=track_order (strictly verified by 11-digit phone + orderCode on server).
+      const profPhone = normalizeIranPhone(customerProfileRef.current?.phone || '');
+      const demoCodes = new Set(['VRV-10482', 'VRV-10924', 'VRV-10815']);
+      const candidates = ordersRef.current.filter((o) => {
+        if (!o || !o.trackingCode || demoCodes.has(o.trackingCode)) return false;
+        const ordPhone = normalizeIranPhone(o.customerPhone || '');
+        const phoneToUse = /^09\d{9}$/.test(ordPhone) ? ordPhone : profPhone;
+        return /^09\d{9}$/.test(phoneToUse);
+      });
+      if (candidates.length === 0) return;
+
+      const freshOrders: Order[] = [];
+      await Promise.all(
+        candidates.slice(0, 20).map(async (ord) => {
+          const ordPhone = normalizeIranPhone(ord.customerPhone || '');
+          const phoneToUse = /^09\d{9}$/.test(ordPhone) ? ordPhone : profPhone;
+          try {
+            const res = await fetch(`/api/store.php?action=track_order&_t=${Date.now()}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                trackingCode: ord.trackingCode,
+                customerPhone: phoneToUse,
+              }),
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+              freshOrders.push(...(data.orders as Order[]));
+            }
+          } catch {
+            // Ignore transient network errors
+          }
+        })
+      );
+
+      if (freshOrders.length > 0) {
+        setOrders((prev) => {
+          const next = mergeOrdersByTrackingCode(freshOrders, prev);
+          try {
+            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
+          } catch {
+            // Ignore quota errors
+          }
+          return next;
+        });
+      }
+      return;
+    }
 
     if (Array.isArray(serverData.orders)) {
       setOrders((prev) => {
@@ -915,7 +970,7 @@ export default function App() {
     refreshCustomerDataNow();
   }, [isCustomerLoggedIn, activeView, customerTab, refreshCustomerDataNow]);
 
-  // Live 6-second polling + instant window focus/visibility refresh while viewing Customer Panel or Tracking
+  // Live 6-second polling + instant window focus/visibility/cross-tab refresh while viewing Customer Panel or Tracking
   useEffect(() => {
     if (!isCustomerLoggedIn) return;
     if (activeView !== 'account' && activeView !== 'tracking') return;
@@ -932,13 +987,20 @@ export default function App() {
         refreshCustomerDataNow();
       }
     };
+    const handleCrossTabOrderPing = (e: StorageEvent) => {
+      if (e.key === 'varvasayel_orders_sync_ping' || e.key === STORAGE_KEYS.orders) {
+        refreshCustomerDataNow();
+      }
+    };
 
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleCrossTabOrderPing);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleCrossTabOrderPing);
     };
   }, [isCustomerLoggedIn, activeView, refreshCustomerDataNow]);
 

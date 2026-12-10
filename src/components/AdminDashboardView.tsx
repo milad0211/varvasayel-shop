@@ -1817,6 +1817,11 @@ export function AdminDashboardView({
         : o
     );
     onUpdateOrders(updated);
+    try {
+      window.localStorage.setItem('varvasayel_orders_sync_ping', `${trackingCode}:${nextStatus}:${Date.now()}`);
+    } catch {
+      // Ignore storage errors
+    }
     if (selectedInvoiceOrder?.trackingCode === trackingCode) {
       setSelectedInvoiceOrder((prev) =>
         prev ? { ...prev, status: nextStatus, postalTrackingCode: postalCodeVal } : null
@@ -1827,7 +1832,7 @@ export function AdminDashboardView({
         smsSent
           ? ' و پیامک گزارش وضعیت برای مشتری ارسال شد ✓'
           : smsErrorText
-          ? ` (پیامک ارسال نشد: ${smsErrorText})`
+          ? ` (وضعیت ذخیره شد؛ پیامک ارسال نشد: ${smsErrorText})`
           : '.'
       }`
     );
@@ -1835,8 +1840,14 @@ export function AdminDashboardView({
 
   const handleSavePostalTrackingCode = async (ord: Order) => {
     const code = (postalTrackingDrafts[ord.trackingCode] ?? ord.postalTrackingCode ?? '').trim();
-    const nextStatus = code && ord.status === 'pending' ? 'shipped' : ord.status;
+    if (!code) {
+      showToast('لطفاً ابتدا کد رهگیری مرسوله پستی یا تیپاکس را وارد کنید.');
+      return;
+    }
+    const nextStatus =
+      ord.status === 'pending' || ord.status === 'processing' ? 'shipped' : ord.status;
     let smsSent = false;
+    let smsErrorText = '';
     try {
       const res = await fetch('/api/store.php?action=update_order_tracking', {
         method: 'POST',
@@ -1853,6 +1864,9 @@ export function AdminDashboardView({
       });
       const data = await res.json().catch(() => null);
       smsSent = Boolean(data?.smsNotified);
+      if (!smsSent && typeof data?.smsError === 'string' && data.smsError.trim()) {
+        smsErrorText = data.smsError.trim();
+      }
     } catch {
       // fallback to local state
     }
@@ -1863,9 +1877,18 @@ export function AdminDashboardView({
           : o
       )
     );
+    try {
+      window.localStorage.setItem('varvasayel_orders_sync_ping', `${ord.trackingCode}:${nextStatus}:${Date.now()}`);
+    } catch {
+      // Ignore storage errors
+    }
     showToast(
-      `کد رهگیری پستی مرسوله برای سفارش ${ord.trackingCode} ذخیره شد${
-        smsSent ? ' و پیامک اطلاع‌رسانی برای مشتری ارسال گردید ✓' : ' ✓'
+      `کد رهگیری مرسوله (${code}) برای سفارش ${ord.trackingCode} ذخیره شد${
+        smsSent
+          ? ' و پیامک کد رهگیری برای مشتری ارسال گردید ✓'
+          : smsErrorText
+          ? ` (ذخیره شد؛ پیامک ارسال نشد: ${smsErrorText})`
+          : ' ✓'
       }`
     );
   };

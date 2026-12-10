@@ -132,6 +132,7 @@ export function CustomerDashboardView({
   const [uploadingReceiptOrderCode, setUploadingReceiptOrderCode] = useState<string | null>(null);
   const [receiptFeedback, setReceiptFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+  const [copiedPostalCode, setCopiedPostalCode] = useState<string | null>(null);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -1571,6 +1572,64 @@ export function CustomerDashboardView({
                               );
                             })}
                           </div>
+
+                          {/* Dedicated Postal / Tipax Tracking Code Box (shown as soon as Admin saves tracking_code) */}
+                          {order.postalTrackingCode &&
+                            order.postalTrackingCode.trim() !== '' &&
+                            order.postalTrackingCode.trim().toUpperCase() !==
+                              order.trackingCode.trim().toUpperCase() && (
+                              <div className="rounded-xl bg-teal-50/80 border border-teal-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <PackageCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                                  <span className="font-bold text-teal-900">
+                                    {order.shippingMethod === 'tipax'
+                                      ? 'کد رهگیری مرسوله تیپاکس:'
+                                      : 'کد رهگیری مرسوله پستی:'}
+                                  </span>
+                                  <span
+                                    dir="ltr"
+                                    className="font-mono font-black text-sm text-[#141229] bg-white border border-teal-200 rounded-lg px-2.5 py-0.5 select-all"
+                                  >
+                                    {order.postalTrackingCode}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(order.postalTrackingCode || '').catch(() => {});
+                                      setCopiedPostalCode(order.trackingCode);
+                                      window.setTimeout(() => setCopiedPostalCode(null), 2000);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-teal-100 border border-teal-200 text-teal-800 px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer"
+                                  >
+                                    {copiedPostalCode === order.trackingCode ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                        <span>کپی شد</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>کپی کد</span>
+                                      </>
+                                    )}
+                                  </button>
+                                  <a
+                                    href={
+                                      order.shippingMethod === 'tipax'
+                                        ? 'https://tipaxco.com/tracking'
+                                        : 'https://tracking.post.ir'
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 text-white px-2.5 py-1 text-[11px] font-extrabold transition-colors"
+                                  >
+                                    <span>رهگیری در سامانه</span>
+                                  </a>
+                                </div>
+                              </div>
+                            )}
                         </div>
 
                         {/* Card-to-Card Receipt Upload & Status Box inside Customer Panel */}

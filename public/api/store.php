@@ -1684,7 +1684,7 @@ if ($action === 'customer_data') {
         echo json_encode(['ok' => false, 'code' => 'INVALID_SIGNATURE', 'error' => 'امضای نشست کاربری نامعتبر است.'], JSON_UNESCAPED_UNICODE);
         exit;
     }
-    $dec = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+    $dec = json_decode((string)base64_decode(str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '='), true), true);
     if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
         http_response_code(401);
         echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است.'], JSON_UNESCAPED_UNICODE);
@@ -2769,6 +2769,16 @@ if ($method === 'POST') {
         $sig = hash_hmac('sha256', $payloadB64, $secret);
         $cToken = $payloadB64 . '.' . $sig;
 
+        // Persist HttpOnly customer session cookie (SameSite=Lax survives Zibal/bank gateway redirects & page reloads)
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ((int)($_SERVER['SERVER_PORT'] ?? 80) === 443);
+        @setcookie('vrv_customer_session', $cToken, [
+            'expires'  => $exp,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+
         return [
             'customerId'     => $cid,
             'phone'          => $phone,
@@ -2788,7 +2798,7 @@ if ($method === 'POST') {
         if (!hash_equals(hash_hmac('sha256', $pB64, $secret), $sig)) {
             return null;
         }
-        $dec = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+        $dec = json_decode((string)base64_decode(str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '='), true), true);
         if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
             return null;
         }
@@ -4328,12 +4338,16 @@ if ($method === 'POST') {
         $smsError = null;
 
         if ($orderCode !== '') {
-            $prevStmt = $pdo->prepare("SELECT status, phone, tracking_code FROM orders WHERE order_code = :code LIMIT 1");
+            $prevStmt = $pdo->prepare("SELECT status, phone, tracking_code, shipping_method FROM orders WHERE order_code = :code LIMIT 1");
             $prevStmt->execute([':code' => $orderCode]);
             $prevOrderRow = $prevStmt->fetch(PDO::FETCH_ASSOC) ?: null;
             $prevStatus = trim((string)($prevOrderRow['status'] ?? ''));
             $prevTrackingCode = trim((string)($prevOrderRow['tracking_code'] ?? ''));
+            if (strcasecmp($prevTrackingCode, $orderCode) === 0) {
+                $prevTrackingCode = '';
+            }
             $custPhone = trim((string)($prevOrderRow['phone'] ?? ''));
+            $shippingMethod = trim((string)($prevOrderRow['shipping_method'] ?? 'pishtaz')) ?: 'pishtaz';
 
             if ($status !== null && $postalCodeTrack !== '') {
                 $stmt = $pdo->prepare("UPDATE orders SET status = :st, tracking_code = :tc WHERE order_code = :code");
@@ -4347,20 +4361,26 @@ if ($method === 'POST') {
             }
 
             $statusChanged = ($status !== null && $status !== $prevStatus);
-            $trackingChanged = ($postalCodeTrack !== '' && $postalCodeTrack !== $prevTrackingCode);
+            $hasRealNewPostal = ($postalCodeTrack !== '' && strcasecmp($postalCodeTrack, $orderCode) !== 0);
+            $trackingChanged = ($hasRealNewPostal && $postalCodeTrack !== $prevTrackingCode);
             $effectiveStatus = $status ?? ($prevStatus !== '' ? $prevStatus : 'shipped');
-            $effectivePostal = $postalCodeTrack !== '' ? $postalCodeTrack : $prevTrackingCode;
+            $effectivePostal = $hasRealNewPostal ? $postalCodeTrack : $prevTrackingCode;
 
-            // Dispatch customer SMS whenever Admin changes order status OR saves/updates a postal tracking code
+            // Dispatch the exact customer SMS matching what Admin actually changed:
+            //   - 'tracking_saved' when Admin entered/updated a real postal/Tipax tracking code in tracking_code
+            //   - 'status_change'  when Admin changed order status (pending/processing/shipped/delivered) without new tracking code
             if (($statusChanged || $trackingChanged) && $custPhone !== '') {
                 try {
                     require_once __DIR__ . '/sms_service.php';
                     $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
+                    $triggerEvent = $trackingChanged ? 'tracking_saved' : 'status_change';
                     $smsRes = $smsSvc->sendOrderStatusUpdate(
                         $custPhone,
                         $orderCode,
                         $effectiveStatus,
-                        $effectivePostal
+                        $effectivePostal,
+                        $shippingMethod,
+                        $triggerEvent
                     );
                     $shippingSmsSent = !empty($smsRes['ok']);
                     $smsChannel = $smsRes['channel'] ?? null;
