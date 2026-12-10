@@ -122,15 +122,39 @@ export function CartDrawer({
   const [formError, setFormError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
+  const userEditedShippingRef = useRef(false);
+  const lastSyncedCustomerKeyRef = useRef('');
+
   useEffect(() => {
+    const custKey = `${customer?.id ?? ''}|${customer?.phone ?? ''}`;
+    const customerChanged = custKey !== lastSyncedCustomerKeyRef.current;
+
+    // Never overwrite fields the customer is currently typing in (especially during mobile focus/background polling!)
+    if (!customerChanged && userEditedShippingRef.current) {
+      return;
+    }
+
     const defAddr =
       customer?.addresses.find((a) => a.isDefault) ?? customer?.addresses[0];
-    setSelectedAddressId(defAddr?.id ?? 'new');
-    setCustomerName(defAddr?.recipientName ?? customer?.fullName ?? '');
-    setCustomerPhone(defAddr?.phone ?? customer?.phone ?? '');
-    setCity(defAddr?.city ?? customer?.city ?? '');
-    setPostalCode(defAddr?.postalCode ?? '');
-    setAddress(defAddr?.fullAddress ?? '');
+
+    if (customerChanged) {
+      lastSyncedCustomerKeyRef.current = custKey;
+      userEditedShippingRef.current = false;
+      setSelectedAddressId(defAddr?.id ?? 'new');
+      setCustomerName(defAddr?.recipientName ?? customer?.fullName ?? '');
+      setCustomerPhone(defAddr?.phone ?? customer?.phone ?? '');
+      setCity(defAddr?.city ?? customer?.city ?? '');
+      setPostalCode(defAddr?.postalCode ?? '');
+      setAddress(defAddr?.fullAddress ?? '');
+    } else if (!userEditedShippingRef.current) {
+      // Only fill still-empty fields if user hasn't started typing yet
+      setSelectedAddressId((prev) => (prev === 'new' && defAddr?.id ? defAddr.id : prev));
+      setCustomerName((prev) => prev || defAddr?.recipientName || customer?.fullName || '');
+      setCustomerPhone((prev) => prev || defAddr?.phone || customer?.phone || '');
+      setCity((prev) => prev || defAddr?.city || customer?.city || '');
+      setPostalCode((prev) => prev || defAddr?.postalCode || '');
+      setAddress((prev) => prev || defAddr?.fullAddress || '');
+    }
   }, [customer]);
 
   const callbackProcessedRef = useRef(false);
@@ -474,6 +498,7 @@ export function CartDrawer({
   };
 
   const handleSelectSavedAddress = (addr: CustomerAddress) => {
+    userEditedShippingRef.current = true;
     setSelectedAddressId(addr.id);
     setCustomerName(addr.recipientName);
     setCustomerPhone(addr.phone);
@@ -1372,7 +1397,10 @@ export function CartDrawer({
                       type="text"
                       required
                       value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
+                      onChange={(e) => {
+                        userEditedShippingRef.current = true;
+                        setCustomerName(e.target.value);
+                      }}
                       placeholder="مثلاً: امیرحسین رضایی"
                       className="ds-input w-full px-3.5 py-2.5 text-xs font-bold"
                     />
@@ -1388,7 +1416,10 @@ export function CartDrawer({
                         required
                         dir="ltr"
                         value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        onChange={(e) => {
+                          userEditedShippingRef.current = true;
+                          setCustomerPhone(e.target.value);
+                        }}
                         placeholder="09123456789"
                         className="ds-input w-full px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
                       />
@@ -1401,7 +1432,10 @@ export function CartDrawer({
                         type="text"
                         required
                         value={city}
-                        onChange={(e) => setCity(e.target.value)}
+                        onChange={(e) => {
+                          userEditedShippingRef.current = true;
+                          setCity(e.target.value);
+                        }}
                         placeholder="مثلاً: تهران"
                         className="ds-input w-full px-3.5 py-2.5 text-xs font-bold"
                       />
@@ -1417,7 +1451,10 @@ export function CartDrawer({
                       dir="ltr"
                       maxLength={10}
                       value={postalCode}
-                      onChange={(e) => setPostalCode(e.target.value)}
+                      onChange={(e) => {
+                        userEditedShippingRef.current = true;
+                        setPostalCode(e.target.value);
+                      }}
                       placeholder="1415563111"
                       className="ds-input w-full px-3.5 py-2.5 text-xs font-mono-num text-left"
                     />
@@ -1431,7 +1468,10 @@ export function CartDrawer({
                       required
                       rows={2}
                       value={address}
-                      onChange={(e) => setAddress(e.target.value)}
+                      onChange={(e) => {
+                        userEditedShippingRef.current = true;
+                        setAddress(e.target.value);
+                      }}
                       placeholder="خیابان اصلی، کوچه، پلاک، طبقه و واحد..."
                       className="ds-input w-full px-3.5 py-2.5 text-xs font-bold"
                     />

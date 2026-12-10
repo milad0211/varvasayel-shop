@@ -905,6 +905,7 @@ export default function App() {
         const next = isAdminSessionActive()
           ? mergeOrdersByTrackingCode(serverData.orders!, prev)
           : mergeOrdersByTrackingCode(serverData.orders!, []);
+        if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
         try {
           window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
         } catch {
@@ -919,6 +920,7 @@ export default function App() {
         const next = isAdminSessionActive()
           ? mergeTicketsById(serverData.tickets!, prev)
           : mergeTicketsById(serverData.tickets!, []);
+        if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
         try {
           window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(next));
         } catch {
@@ -930,38 +932,47 @@ export default function App() {
 
     if (Array.isArray(serverData.wishlistIds)) {
       const cleanServerIds = sanitizeWishlistIds(serverData.wishlistIds, true);
-      setWishlistIds(cleanServerIds);
+      setWishlistIds((prev) =>
+        JSON.stringify(prev) === JSON.stringify(cleanServerIds) ? prev : cleanServerIds
+      );
     }
 
-    setCustomerProfile((prev) => ({
-      ...prev,
-      ...(serverData.profile
-        ? {
-            id: serverData.profile.id || prev.id,
-            fullName: serverData.profile.fullName || prev.fullName,
-            phone: serverData.profile.phone || prev.phone,
-            email: serverData.profile.email || prev.email,
-            city: serverData.profile.city || prev.city,
-            nationalCode: serverData.profile.nationalCode || prev.nationalCode,
-            avatarUrl:
-              serverData.profile.avatarUrl !== undefined
-                ? serverData.profile.avatarUrl
-                : prev.avatarUrl,
-            memberSince: serverData.profile.memberSince || prev.memberSince,
-            loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
-            addresses:
-              serverData.profile.addresses && serverData.profile.addresses.length > 0
-                ? serverData.profile.addresses
-                : prev.addresses,
-          }
-        : {}),
-      ...(Array.isArray(serverData.tickets)
-        ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
-        : {}),
-      ...(Array.isArray(serverData.wishlistIds)
-        ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
-        : {}),
-    }));
+    setCustomerProfile((prev) => {
+      const mergedProfile: CustomerProfile = {
+        ...prev,
+        ...(serverData.profile
+          ? {
+              id: serverData.profile.id || prev.id,
+              fullName: serverData.profile.fullName || prev.fullName,
+              phone: serverData.profile.phone || prev.phone,
+              email: serverData.profile.email || prev.email,
+              city: serverData.profile.city || prev.city,
+              nationalCode: serverData.profile.nationalCode || prev.nationalCode,
+              avatarUrl:
+                serverData.profile.avatarUrl && serverData.profile.avatarUrl.trim() !== ''
+                  ? serverData.profile.avatarUrl
+                  : prev.avatarUrl || '',
+              memberSince: serverData.profile.memberSince || prev.memberSince,
+              loyaltyPoints: serverData.profile.loyaltyPoints ?? prev.loyaltyPoints,
+              addresses:
+                serverData.profile.addresses && serverData.profile.addresses.length > 0
+                  ? serverData.profile.addresses
+                  : prev.addresses,
+            }
+          : {}),
+        ...(Array.isArray(serverData.tickets)
+          ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
+          : {}),
+        ...(Array.isArray(serverData.wishlistIds)
+          ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
+          : {}),
+      };
+      // Prevent needless object identity churn during 6-second polling (preserves active form inputs!)
+      if (JSON.stringify(prev) === JSON.stringify(mergedProfile)) {
+        return prev;
+      }
+      return mergedProfile;
+    });
   }, [isCustomerLoggedIn]);
 
   // Re-hydrate immediately on login, view change, or customer tab switch (e.g. Overview -> Orders)

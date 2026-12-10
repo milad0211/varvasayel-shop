@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { CATEGORIES_META } from '../data/initialStoreData';
 import {
   AppView,
@@ -72,6 +72,11 @@ export function Navbar({
   onCustomerLogout,
 }: NavbarProps) {
   const [megaMenuOpen, setMegaMenuOpen] = useState(false);
+  const [navAvatarFailed, setNavAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setNavAvatarFailed(false);
+  }, [customerAvatarUrl]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [headerSearch, setHeaderSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -433,10 +438,11 @@ export function Navbar({
                     : 'bg-[#FAF9F6] hover:bg-[#EDE9FE] border-[#E2E8F0] text-slate-700 hover:text-[#6D28D9]'
                 }`}
               >
-                {isCustomerLoggedIn && customerAvatarUrl ? (
+                {isCustomerLoggedIn && customerAvatarUrl && !navAvatarFailed ? (
                   <img
                     src={customerAvatarUrl}
                     alt={customerName || 'تصویر پروفایل'}
+                    onError={() => setNavAvatarFailed(true)}
                     className="w-6 h-6 rounded-full object-cover border border-[#6D28D9]/30 shrink-0"
                   />
                 ) : (

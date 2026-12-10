@@ -158,6 +158,21 @@ function syncLocalProductImagesToPdoIfAvailable(PDO $pdo): void {
 
 syncLocalProductImagesToPdoIfAvailable($pdo);
 
+// Self-heal legacy /uploads/avatars/.htaccess & /uploads/receipts/.htaccess that contained `-ExecCGI`
+// (cPanel/LiteSpeed shared hosts return HTTP 500 for static files when -ExecCGI is present in a subfolder .htaccess)
+(static function (): void {
+    $safeHt = "Options -Indexes\n<IfModule mod_headers.c>\n  Header set X-Content-Type-Options \"nosniff\"\n</IfModule>\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi|svg|html|htm|js)$\">\n  <IfModule mod_authz_core.c>\n    Require all denied\n  </IfModule>\n  <IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n  </IfModule>\n</FilesMatch>\n";
+    foreach (['avatars', 'receipts'] as $sub) {
+        $htFile = dirname(__DIR__) . '/uploads/' . $sub . '/.htaccess';
+        if (is_file($htFile)) {
+            $cur = (string)@file_get_contents($htFile);
+            if (stripos($cur, 'ExecCGI') !== false) {
+                @file_put_contents($htFile, $safeHt);
+            }
+        }
+    }
+})();
+
 // ============================================================================
 // 1. ADMIN AUTHENTICATION (`admin_users` PDO TABLE + JWT + RATE LIMITING)
 // ============================================================================
@@ -2014,7 +2029,7 @@ if ($method === 'POST') {
             echo json_encode(['ok' => false, 'code' => 'INVALID_TOKEN', 'error' => 'نشست کاربری معتبر نیست. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
+        $decSess = json_decode((string)base64_decode(str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '='), true), true);
         if (!is_array($decSess) || empty($decSess['exp']) || (int)$decSess['exp'] < time()) {
             http_response_code(401);
             echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
@@ -2084,7 +2099,7 @@ if ($method === 'POST') {
             exit;
         }
 
-        $maxAvatarBytes = 2 * 1024 * 1024; // 2 MB strict cap
+        $maxAvatarBytes = 8 * 1024 * 1024; // 8 MB cap to accommodate modern mobile camera JPEGs (server re-encodes to ~35KB square)
         $binaryData = null;
 
         if (!empty($_FILES['file']) && is_array($_FILES['file'])) {
@@ -2103,7 +2118,7 @@ if ($method === 'POST') {
             }
             if ($fSize > $maxAvatarBytes) {
                 http_response_code(413);
-                echo json_encode(['ok' => false, 'error' => 'حجم تصویر پروفایل نباید بیشتر از ۲ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
+                echo json_encode(['ok' => false, 'error' => 'حجم تصویر پروفایل نباید بیشتر از ۸ مگابایت باشد.'], JSON_UNESCAPED_UNICODE);
                 exit;
             }
             $binaryData = @file_get_contents($tmpFile);
@@ -2111,7 +2126,7 @@ if ($method === 'POST') {
 
         if (!is_string($binaryData) || $binaryData === '' || strlen($binaryData) > $maxAvatarBytes) {
             http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'لطفاً یک تصویر معتبر با حجم حداکثر ۲ مگابایت انتخاب کنید.'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً یک تصویر معتبر با حجم حداکثر ۸ مگابایت انتخاب کنید.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -2147,9 +2162,9 @@ if ($method === 'POST') {
 
         $srcW = (int)($imgMeta[0] ?? 0);
         $srcH = (int)($imgMeta[1] ?? 0);
-        if ($srcW < 32 || $srcH < 32 || $srcW > 4096 || $srcH > 4096) {
+        if ($srcW < 32 || $srcH < 32 || $srcW > 8192 || $srcH > 8192) {
             http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'ابعاد تصویر باید بین ۳۲×۳۲ تا ۴۰۹۶×۴۰۹۶ پیکسل باشد.'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['ok' => false, 'error' => 'ابعاد تصویر باید بین ۳۲×۳۲ تا ۸۱۹۲×۸۱۹۲ پیکسل باشد.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -2159,16 +2174,15 @@ if ($method === 'POST') {
             exit;
         }
 
-        // Hardened .htaccess inside /uploads/avatars/ (blocks PHP/SVG/HTML execution & enforces nosniff)
+        // cPanel/LiteSpeed-safe hardened .htaccess inside /uploads/avatars/ (NO -ExecCGI which triggers HTTP 500 on shared hosts!)
         $htaccessAvt = $avatarsBaseDir . '/.htaccess';
-        if (!file_exists($htaccessAvt)) {
-            @file_put_contents(
-                $htaccessAvt,
-                "Options -Indexes -ExecCGI\n<IfModule mod_headers.c>\n  Header set X-Content-Type-Options \"nosniff\"\n</IfModule>\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi|svg|html|htm|js)$\">\n  Require all denied\n</FilesMatch>\n"
-            );
+        $safeUploadHtaccess = "Options -Indexes\n<IfModule mod_headers.c>\n  Header set X-Content-Type-Options \"nosniff\"\n</IfModule>\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi|svg|html|htm|js)$\">\n  <IfModule mod_authz_core.c>\n    Require all denied\n  </IfModule>\n  <IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n  </IfModule>\n</FilesMatch>\n";
+        $currAvtHt = file_exists($htaccessAvt) ? (string)@file_get_contents($htaccessAvt) : '';
+        if ($currAvtHt === '' || stripos($currAvtHt, 'ExecCGI') !== false) {
+            @file_put_contents($htaccessAvt, $safeUploadHtaccess);
         }
 
-        // Server-side GD re-encoding: center-crop to clean 360x360 square WebP/JPEG to mathematically strip EXIF/GPS/polyglots
+        // Server-side GD re-encoding: center-crop to clean 360x360 square JPEG (100% compatible with iOS Safari, Android & desktop)
         $finalExt = $allowedAvatarMimes[$verifiedMime];
         $finalBinary = null;
         if (function_exists('imagecreatefromstring') && function_exists('imagecreatetruecolor')) {
@@ -2180,18 +2194,17 @@ if ($method === 'POST') {
                 $targetDim = min(360, max(128, $side));
                 $dstImg = imagecreatetruecolor($targetDim, $targetDim);
                 if ($dstImg !== false) {
-                    // Fill crisp neutral background for transparent PNGs
                     $whiteBg = imagecolorallocate($dstImg, 255, 255, 255);
                     imagefill($dstImg, 0, 0, $whiteBg);
                     imagecopyresampled($dstImg, $srcImg, 0, 0, $cropX, $cropY, $targetDim, $targetDim, $side, $side);
 
                     ob_start();
-                    if (function_exists('imagewebp')) {
-                        imagewebp($dstImg, null, 86);
-                        $finalExt = 'webp';
-                    } else {
+                    if (function_exists('imagejpeg')) {
                         imagejpeg($dstImg, null, 88);
                         $finalExt = 'jpg';
+                    } elseif (function_exists('imagewebp')) {
+                        imagewebp($dstImg, null, 86);
+                        $finalExt = 'webp';
                     }
                     $encoded = ob_get_clean();
                     imagedestroy($dstImg);
@@ -2346,10 +2359,11 @@ if ($method === 'POST') {
                 exit;
             }
             $htaccessPath = $uploadsBase . '/.htaccess';
-            if (!file_exists($htaccessPath)) {
+            $currRecHt = file_exists($htaccessPath) ? (string)@file_get_contents($htaccessPath) : '';
+            if ($currRecHt === '' || stripos($currRecHt, 'ExecCGI') !== false) {
                 @file_put_contents(
                     $htaccessPath,
-                    "Options -Indexes -ExecCGI\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi)$\">\n  Require all denied\n</FilesMatch>\n"
+                    "Options -Indexes\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi)$\">\n  <IfModule mod_authz_core.c>\n    Require all denied\n  </IfModule>\n  <IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n  </IfModule>\n</FilesMatch>\n"
                 );
             }
             $ext = $allowedMimes[$verifiedMime];

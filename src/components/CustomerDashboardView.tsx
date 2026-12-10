@@ -32,7 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Coupon,
   CustomerAddress,
@@ -135,24 +135,61 @@ export function CustomerDashboardView({
   const [copiedPostalCode, setCopiedPostalCode] = useState<string | null>(null);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [avatarImgError, setAvatarImgError] = useState(false);
+
+  useEffect(() => {
+    setAvatarImgError(false);
+  }, [customer.avatarUrl]);
+
+  // Client-side square crop & JPEG compression so even 15MB/48MP iPhone/Android photos upload smoothly & fast
+  const prepareMobileSafeAvatarFile = async (rawFile: File): Promise<File> => {
+    try {
+      const objUrl = URL.createObjectURL(rawFile);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('decode_failed'));
+        el.src = objUrl;
+      });
+      URL.revokeObjectURL(objUrl);
+
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (srcW < 16 || srcH < 16) return rawFile;
+
+      const side = Math.min(srcW, srcH);
+      const sx = Math.floor((srcW - side) / 2);
+      const sy = Math.floor((srcH - side) / 2);
+      const outSize = Math.min(480, Math.max(160, side));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = outSize;
+      canvas.height = outSize;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return rawFile;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, outSize, outSize);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, outSize, outSize);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+      );
+      if (!blob || blob.size < 100) return rawFile;
+      return new File([blob], 'avatar.jpg', { type: 'image/jpeg' });
+    } catch {
+      return rawFile;
+    }
+  };
 
   const handleUploadAvatar = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const rawFile = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!rawFile) return;
 
-    const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!allowedMimes.includes(file.type.toLowerCase())) {
+    if (rawFile.size > 20 * 1024 * 1024) {
       setAvatarFeedback({
         ok: false,
-        text: 'فقط تصاویر استاندارد JPG، PNG یا WebP مجاز هستند.',
-      });
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      setAvatarFeedback({
-        ok: false,
-        text: 'حجم تصویر پروفایل نباید بیشتر از ۲ مگابایت باشد.',
+        text: 'حجم تصویر انتخاب‌شده بسیار زیاد است (حداکثر ۲۰ مگابایت).',
       });
       return;
     }
@@ -160,8 +197,9 @@ export function CustomerDashboardView({
     setAvatarFeedback(null);
     setIsUploadingAvatar(true);
     try {
+      const fileToUpload = await prepareMobileSafeAvatarFile(rawFile);
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', fileToUpload);
       const token = getCustomerSessionToken();
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -174,9 +212,11 @@ export function CustomerDashboardView({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.ok && typeof data.avatarUrl === 'string') {
+        const bustedUrl = `${data.avatarUrl}${data.avatarUrl.includes('?') ? '&' : '?'}v=${Date.now()}`;
+        setAvatarImgError(false);
         onUpdateCustomer({
           ...customer,
-          avatarUrl: data.avatarUrl,
+          avatarUrl: bustedUrl,
         });
         setAvatarFeedback({
           ok: true,
@@ -185,7 +225,7 @@ export function CustomerDashboardView({
       } else {
         setAvatarFeedback({
           ok: false,
-          text: data?.error || 'آپلود تصویر پروفایل ناموفق بود.',
+          text: data?.error || 'آپلود تصویر پروفایل ناموفق بود. در صورت نیاز یک‌بار از حساب خارج و مجدد وارد شوید.',
         });
       }
     } catch {
@@ -428,16 +468,37 @@ export function CustomerDashboardView({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookedUpOrder, setLookedUpOrder] = useState<Order | null>(null);
 
-  // Sync profile inputs when active customer changes
+  const lastCustomerKeyRef = useRef<string>('');
+  const editingProfileRef = useRef<boolean>(false);
+  editingProfileRef.current = editingProfile;
+
+  // Sync profile inputs ONLY when the logged-in customer changes or when NOT actively editing (never wipe typed mobile inputs on 6s polling!)
   useEffect(() => {
-    setFullName(customer.fullName);
+    const custKey = `${customer.id || ''}|${customer.phone || ''}`;
+    const customerChanged = custKey !== lastCustomerKeyRef.current;
     const cleanPhone = isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone;
-    setPhone(cleanPhone);
-    setLookupPhone(cleanPhone);
-    setEmail(customer.email);
-    setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
-    setCity(customer.city);
-    setQuickCityInput(customer.city || '');
+
+    if (customerChanged) {
+      lastCustomerKeyRef.current = custKey;
+      setFullName(customer.fullName);
+      setPhone(cleanPhone);
+      setLookupPhone(cleanPhone);
+      setEmail(customer.email);
+      setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
+      setCity(customer.city);
+      setQuickCityInput(customer.city || '');
+      return;
+    }
+
+    if (!editingProfileRef.current) {
+      setFullName(customer.fullName);
+      setPhone(cleanPhone);
+      setEmail(customer.email);
+      setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
+      setCity(customer.city);
+    }
+    setLookupPhone((prev) => prev || cleanPhone);
+    setQuickCityInput((prev) => prev || customer.city || '');
   }, [customer]);
 
   // New / Edit Address Form State
@@ -761,10 +822,11 @@ export function CustomerDashboardView({
               <div className="relative shrink-0 self-start sm:self-center">
                 <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#6D28D9] via-[#DB2777] to-[#0D9488] p-0.5 shadow-lg">
                   <div className="relative w-full h-full rounded-[22px] bg-[#141229] overflow-hidden flex items-center justify-center text-2xl font-black text-white">
-                    {customer.avatarUrl ? (
+                    {customer.avatarUrl && !avatarImgError ? (
                       <img
                         src={customer.avatarUrl}
                         alt={customer.fullName}
+                        onError={() => setAvatarImgError(true)}
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -786,7 +848,7 @@ export function CustomerDashboardView({
                   <Camera className="w-4 h-4" />
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*"
                     disabled={isUploadingAvatar}
                     onChange={handleUploadAvatar}
                     className="hidden"
@@ -871,7 +933,7 @@ export function CustomerDashboardView({
                     <span>{customer.avatarUrl ? 'تغییر تصویر پروفایل' : 'افزودن تصویر پروفایل'}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/*"
                       disabled={isUploadingAvatar}
                       onChange={handleUploadAvatar}
                       className="hidden"
@@ -1767,7 +1829,7 @@ export function CustomerDashboardView({
                                   </span>
                                   <input
                                     type="file"
-                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    accept="image/*"
                                     disabled={uploadingReceiptOrderCode === order.trackingCode}
                                     onChange={(e: ChangeEvent<HTMLInputElement>) => {
                                       const f = e.target.files?.[0];
