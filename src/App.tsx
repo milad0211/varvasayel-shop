@@ -1077,11 +1077,11 @@ export default function App() {
       }
       const payload = {
         config: overrideState?.config ?? config,
-        gatewayConfig: overrideState?.gatewayConfig ?? gatewayConfig,
+        ...(overrideState?.gatewayConfig ? { gatewayConfig: overrideState.gatewayConfig } : {}),
         products: overrideState?.products ?? products,
         categories: overrideState?.categories ?? categories,
         orders: overrideState?.orders ?? orders,
-        coupons: overrideState?.coupons ?? coupons,
+        ...(overrideState?.coupons ? { coupons: overrideState.coupons } : {}),
         tickets: overrideState?.tickets ?? allTickets,
         reviews: overrideState?.reviews ?? moderationReviews,
         questions: overrideState?.questions ?? moderationQuestions,

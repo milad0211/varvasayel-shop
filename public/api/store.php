@@ -4140,6 +4140,14 @@ if ($method === 'POST') {
         if (!is_array($existingGw)) $existingGw = [];
 
         $cleanCardNum = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($incomingGw['cardToCardNumber'] ?? $existingGw['cardToCardNumber'] ?? '')));
+        if ($cleanCardNum !== '' && strlen($cleanCardNum) !== 16) {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'شماره کارت بانکی باید دقیقاً ۱۶ رقم کامل باشد (یا برای حذف آن، فیلد را خالی بگذارید).',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
         $cleanSheba = strtoupper(preg_replace('/\s+/', '', toEnglishDigitsPhp((string)($incomingGw['cardToCardSheba'] ?? $existingGw['cardToCardSheba'] ?? ''))));
 
         $mergedGw = array_merge($existingGw, [
@@ -4678,18 +4686,13 @@ if ($method === 'POST') {
             }
         }
 
-        // Protect dedicated atomic settings (coupons & gatewayConfig) from stale debounced ?action=save echoes
-        if (isset($body['coupons']) && is_array($body['coupons']) && count($body['coupons']) === 0 && empty($body['forceOverwriteCoupons'])) {
+        // NEVER allow stale debounced bulk ?action=save echoes to overwrite dedicated atomic settings (coupons & gatewayConfig).
+        // Both are managed exclusively by dedicated atomic endpoints (?action=admin_upsert_coupon, ?action=admin_save_gateway_config).
+        if (isset($body['coupons']) && empty($body['forceOverwriteCoupons'])) {
             unset($body['coupons']);
         }
-        if (isset($body['gatewayConfig']) && is_array($body['gatewayConfig']) && empty($body['forceOverwriteGateway'])) {
-            $existingGwSafe = pdoGetSetting($pdo, 'gatewayConfig', []);
-            if (is_array($existingGwSafe) && !empty($existingGwSafe['cardToCardNumber']) && empty($body['gatewayConfig']['cardToCardNumber'])) {
-                $body['gatewayConfig']['cardToCardNumber'] = $existingGwSafe['cardToCardNumber'];
-                $body['gatewayConfig']['cardToCardHolder'] = $existingGwSafe['cardToCardHolder'] ?? $body['gatewayConfig']['cardToCardHolder'] ?? '';
-                $body['gatewayConfig']['cardToCardBank'] = $existingGwSafe['cardToCardBank'] ?? $body['gatewayConfig']['cardToCardBank'] ?? '';
-                $body['gatewayConfig']['cardToCardSheba'] = $existingGwSafe['cardToCardSheba'] ?? $body['gatewayConfig']['cardToCardSheba'] ?? '';
-            }
+        if (isset($body['gatewayConfig']) && empty($body['forceOverwriteGateway'])) {
+            unset($body['gatewayConfig']);
         }
 
         runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $body);
