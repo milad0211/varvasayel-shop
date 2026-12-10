@@ -78,7 +78,7 @@ jobs:
               const otpTpl = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 368274) || 368274;
               const ordTpl = Number(process.env.SMS_IR_ORDER_TEMPLATE_ID || 169959) || 169959;
               const shpTpl = Number(process.env.SMS_IR_SHIPPING_TEMPLATE_ID || 316905) || 316905;
-              const stTpl  = Number(process.env.SMS_IR_STATUS_TEMPLATE_ID || 0) || 0;
+              const stTpl  = Number(process.env.SMS_IR_STATUS_TEMPLATE_ID || 474098) || 474098;
               const line = esc(process.env.SMS_IR_LINE_NUMBER || "500033243106671");
               const apiKey = esc(process.env.SMS_IR_API_KEY);
               const php = [

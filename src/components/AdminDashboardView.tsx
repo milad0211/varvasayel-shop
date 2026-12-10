@@ -7921,26 +7921,12 @@ jobs:
                         #{smsStatusInfo?.shippingTemplateId || 316905}
                       </span>
                     </div>
-                    <div
-                      className={`rounded-2xl border px-3.5 py-2.5 ${
-                        smsStatusInfo?.statusTemplateId
-                          ? 'border-emerald-200 bg-emerald-50/70'
-                          : 'border-amber-200 bg-amber-50/80'
-                      }`}
-                    >
-                      <span
-                        className={`text-[11px] font-bold block ${
-                          smsStatusInfo?.statusTemplateId ? 'text-emerald-700' : 'text-amber-800'
-                        }`}
-                      >
-                        {smsStatusInfo?.statusTemplateId
-                          ? 'قالب تغییر وضعیت ✓'
-                          : 'قالب تغییر وضعیت (تنظیم‌نشده)'}
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+                      <span className="text-[11px] font-bold text-emerald-700 block">
+                        قالب تغییر وضعیت ✓
                       </span>
-                      <span className="font-mono font-black text-sm text-[#141229]">
-                        {smsStatusInfo?.statusTemplateId
-                          ? `#${smsStatusInfo.statusTemplateId}`
-                          : 'نیازمند ثبت شناسه'}
+                      <span className="font-mono font-black text-sm text-emerald-950">
+                        #{smsStatusInfo?.statusTemplateId || 474098}
                       </span>
                     </div>
                   </div>

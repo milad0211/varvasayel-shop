@@ -4436,7 +4436,7 @@ if ($method === 'POST') {
 
         $incomingKey = trim((string)($body['apiKey'] ?? $body['api_key'] ?? ''));
         $preservedKey = $incomingKey !== '' ? $incomingKey : trim((string)($existingDbSms['api_key'] ?? ''));
-        $statusTplRaw = (int)($body['statusTemplateId'] ?? $body['status_template_id'] ?? ($existingDbSms['status_template_id'] ?? 0));
+        $statusTplRaw = (int)($body['statusTemplateId'] ?? $body['status_template_id'] ?? ($existingDbSms['status_template_id'] ?? 474098));
         $senderRaw = trim((string)($body['sender'] ?? ($existingDbSms['sender'] ?? '')));
 
         $smsCfg = [

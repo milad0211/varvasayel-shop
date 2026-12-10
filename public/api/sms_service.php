@@ -18,8 +18,9 @@ declare(strict_types=1);
 class VarvasayelSmsService
 {
     public const DEFAULT_SMSIR_OTP_TEMPLATE_ID      = 368274; // ورود وروسایل (OTP)
-    public const DEFAULT_SMSIR_ORDER_TEMPLATE_ID    = 169959; // ثبت سفارش وروسایل (وضعیت سفارش)
-    public const DEFAULT_SMSIR_SHIPPING_TEMPLATE_ID = 316905; // ارسال مرسوله وروسایل (اطلاع‌رسانی)
+    public const DEFAULT_SMSIR_ORDER_TEMPLATE_ID    = 169959; // ثبت سفارش وروسایل (ثبت سفارش)
+    public const DEFAULT_SMSIR_SHIPPING_TEMPLATE_ID = 316905; // ارسال مرسوله وروسایل (کد رهگیری پستی)
+    public const DEFAULT_SMSIR_STATUS_TEMPLATE_ID   = 474098; // وضعیت سفارش وروسایل (تغییر وضعیت)
 
     private array $config;
 
@@ -129,7 +130,7 @@ class VarvasayelSmsService
     private function resolveStatusTemplateId(): int
     {
         $id = (int)($this->config['status_template_id'] ?? 0);
-        return $id > 0 ? $id : 0;
+        return $id > 0 ? $id : self::DEFAULT_SMSIR_STATUS_TEMPLATE_ID;
     }
 
     private function resolveOtpTemplateId(): int
@@ -571,6 +572,7 @@ class VarvasayelSmsService
             //    Send the exact copywritten Persian status message via optional dedicated status verify template
             //    or the account's real active SMS.ir line. NEVER fall back to shipping template 316905!
             $statusTemplateId = $this->resolveStatusTemplateId();
+            $verifyStatusRes = null;
             if ($statusTemplateId > 0) {
                 $statusLabels = [
                     'pending'    => 'ثبت اولیه و بررسی',
@@ -582,13 +584,13 @@ class VarvasayelSmsService
                 $verifyStatusRes = $this->sendSmsIrVerify($apiKey, $receptor, $statusTemplateId, [
                     [
                         ['name' => 'ORDERCODE', 'value' => $cleanOrderCode],
-                        ['name' => 'OrderCode', 'value' => $cleanOrderCode],
                         ['name' => 'STATUS', 'value' => $stLabel],
-                        ['name' => 'Status', 'value' => $stLabel],
                     ],
                     [
                         ['name' => 'ORDERCODE', 'value' => $cleanOrderCode],
+                        ['name' => 'OrderCode', 'value' => $cleanOrderCode],
                         ['name' => 'STATUS', 'value' => $stLabel],
+                        ['name' => 'Status', 'value' => $stLabel],
                     ],
                     [
                         ['name' => 'OrderCode', 'value' => $cleanOrderCode],
@@ -601,7 +603,15 @@ class VarvasayelSmsService
                 }
             }
 
-            return $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
+            $bulkRes = $this->sendPlainTextSmsIr($apiKey, $receptor, $messageText);
+            if (!empty($bulkRes['ok'])) {
+                return $bulkRes;
+            }
+            // If verify status template was attempted and failed (e.g. still pending approval in SMS.ir), surface its exact clear message
+            if (is_array($verifyStatusRes) && !empty($verifyStatusRes['error'])) {
+                return $verifyStatusRes;
+            }
+            return $bulkRes;
         }
 
         // Non-SMS.ir fallback: only send shipping template when a real postal tracking code was saved
