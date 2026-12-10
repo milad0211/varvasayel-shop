@@ -210,19 +210,51 @@ export function SeoHeadManager({
         ],
       });
 
-      jsonLdGraph.push({
+      const googleCategoryMap: Record<string, string> = {
+        home_living: 'Home & Garden',
+        digital: 'Electronics',
+        personal_care: 'Health & Beauty',
+        fashion: 'Apparel & Accessories',
+        sports_leisure: 'Sporting Goods',
+        automotive: 'Vehicles & Parts > Vehicle Parts & Accessories',
+      };
+      const googleCategory =
+        googleCategoryMap[selectedProduct.category] || 'Home & Garden';
+      const cleanPlainDesc = (
+        selectedProduct.shortDescription ||
+        selectedProduct.description ||
+        pageDescription
+      )
+        .replace(/##\s*/g, '')
+        .replace(/•\s*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 600);
+      const validFromDate = new Date().toISOString().slice(0, 10);
+      const validUntilDate = new Date(Date.now() + 180 * 86400 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const freeShipThreshold = Number(config.freeShippingThreshold || 3500000);
+      const baseShipCost = Number(config.baseShippingCost || 65000);
+      const isFreeShipping =
+        Boolean(config.freeShippingCampaignEnabled) ||
+        selectedProduct.price >= freeShipThreshold;
+      const shippingRateIrr = isFreeShipping ? 0 : Math.max(0, baseShipCost * 10);
+      const cleanSku = (selectedProduct.sku || selectedProduct.id || '').trim();
+      const cleanBrand = (selectedProduct.brand || config.storeName || 'وروسایل').trim();
+
+      const productSchema: Record<string, unknown> = {
         '@type': 'Product',
         '@id': `${canonicalUrl}#product`,
         name: selectedProduct.title,
-        alternateName: selectedProduct.englishSubtitle,
-        sku: selectedProduct.sku,
-        mpn: selectedProduct.sku,
-        description: selectedProduct.description,
-        category: `${catLabel} > ${selectedProduct.subcategory}`,
+        sku: cleanSku,
+        mpn: cleanSku,
+        description: cleanPlainDesc,
+        category: googleCategory,
         image: productImages,
         brand: {
           '@type': 'Brand',
-          name: selectedProduct.brand,
+          name: cleanBrand,
         },
         aggregateRating: {
           '@type': 'AggregateRating',
@@ -235,8 +267,9 @@ export function SeoHeadManager({
           '@type': 'Offer',
           url: canonicalUrl,
           priceCurrency: 'IRR',
-          price: String(selectedProduct.price * 10),
-          priceValidUntil: '2027-12-31',
+          price: selectedProduct.price * 10,
+          validFrom: validFromDate,
+          priceValidUntil: validUntilDate,
           availability:
             selectedProduct.stock > 0 && selectedProduct.inStock !== false
               ? 'https://schema.org/InStock'
@@ -244,10 +277,16 @@ export function SeoHeadManager({
           itemCondition: 'https://schema.org/NewCondition',
           seller: {
             '@type': 'Organization',
-            name: config.storeName,
+            name: 'فروشگاه اینترنتی وروسایل',
+            url: baseUrl,
           },
           shippingDetails: {
             '@type': 'OfferShippingDetails',
+            shippingRate: {
+              '@type': 'MonetaryAmount',
+              value: shippingRateIrr,
+              currency: 'IRR',
+            },
             shippingDestination: {
               '@type': 'DefinedRegion',
               addressCountry: 'IR',
@@ -256,14 +295,14 @@ export function SeoHeadManager({
               '@type': 'ShippingDeliveryTime',
               handlingTime: {
                 '@type': 'QuantitativeValue',
-                minValue: 0,
-                maxValue: 1,
+                minValue: 1,
+                maxValue: 2,
                 unitCode: 'DAY',
               },
               transitTime: {
                 '@type': 'QuantitativeValue',
-                minValue: 1,
-                maxValue: 4,
+                minValue: 2,
+                maxValue: 5,
                 unitCode: 'DAY',
               },
             },
@@ -289,7 +328,11 @@ export function SeoHeadManager({
             worstRating: '1',
           },
         })),
-      });
+      };
+      if (selectedProduct.englishSubtitle?.trim()) {
+        productSchema.alternateName = selectedProduct.englishSubtitle.trim();
+      }
+      jsonLdGraph.push(productSchema);
 
       jsonLdGraph.push({
         '@type': 'FAQPage',
@@ -359,6 +402,27 @@ export function SeoHeadManager({
         pageDescription = `مقالات تخصصی بررسی، مقایسه فنی و راهنمای خرید لوازم خانه و آشپزخانه، گجت‌های هوشمند، ابزار و لوازم جانبی خودرو در مجله ${config.storeName}.`;
         canonicalUrl = `${baseUrl}/blog`;
       }
+    } else if (activeView === 'yalda') {
+      pageTitle = `جشنواره فروش ویژه شب یلدا ۱۴۰۵ | تخفیف و ارسال سریع — ${config.storeName}`;
+      pageDescription =
+        'منتخب پرفروش‌ترین هدایای شب یلدا، لوازم گرمایشی و زمستانی، گجت‌های کاربردی و تجهیزات سلامت در جشنواره ویژه وروسایل با کد تخفیف، پرداخت امن شاپرک و ۷ روز ضمانت بازگشت.';
+      pageKeywords =
+        'جشنواره یلدا, تخفیف شب یلدا, خرید هدیه یلدا, فروش ویژه یلدا وروسایل, خرید آنلاین هدیه زمستانی';
+      canonicalUrl = `${baseUrl}/yalda`;
+      jsonLdGraph.push({
+        '@type': 'CollectionPage',
+        name: 'جشنواره فروش ویژه شب یلدا ۱۴۰۵ وروسایل',
+        description: pageDescription,
+        url: canonicalUrl,
+        inLanguage: 'fa-IR',
+      });
+      jsonLdGraph.push({
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'صفحه اصلی', item: `${baseUrl}/` },
+          { '@type': 'ListItem', position: 2, name: 'جشنواره شب یلدا ۱۴۰۵', item: canonicalUrl },
+        ],
+      });
     } else if (activeView === 'shop') {
       const catLabel =
         shopCategory === 'all'
@@ -457,6 +521,15 @@ export function SeoHeadManager({
         isAvailable ? 'instock' : 'out of stock'
       );
     }
+
+    // Remove any SSR/static JSON-LD scripts before updating our single authoritative graph so Google never merges duplicate @id nodes (e.g. duplicate "brand" / "offers" / "BreadcrumbList")
+    document.head
+      .querySelectorAll('script[type="application/ld+json"]')
+      .forEach((node) => {
+        if (node.id !== 'vrv-dynamic-jsonld') {
+          node.parentNode?.removeChild(node);
+        }
+      });
 
     let scriptEl = document.getElementById('vrv-dynamic-jsonld') as HTMLScriptElement | null;
     if (!scriptEl) {

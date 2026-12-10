@@ -124,17 +124,31 @@ $faqSchemaItems = [
     ['چگونه می‌توانم وضعیت سفارش و کد رهگیری پستی خود را پیگیری کنم؟', 'پس از تحویل مرسوله به پست یا تیپاکس، کد رهگیری به‌صورت خودکار پیامک می‌شود و همچنین از طریق پنل کاربری در سایت قابل مشاهده است.'],
 ];
 
-$priceValidUntil = date('Y-m-d', strtotime('+90 days'));
-$merchantShippingDetails = [
-    '@type'               => 'OfferShippingDetails',
-    'shippingRate'        => ['@type' => 'MonetaryAmount', 'value' => '750000', 'currency' => 'IRR'],
-    'shippingDestination' => ['@type' => 'DefinedRegion', 'addressCountry' => 'IR'],
-    'deliveryTime'        => [
-        '@type'        => 'ShippingDeliveryTime',
-        'handlingTime' => ['@type' => 'QuantitativeValue', 'minValue' => 1, 'maxValue' => 2, 'unitCode' => 'DAY'],
-        'transitTime'  => ['@type' => 'QuantitativeValue', 'minValue' => 2, 'maxValue' => 5, 'unitCode' => 'DAY'],
-    ],
+$priceValidUntil = date('Y-m-d', strtotime('+180 days'));
+$offerValidFrom = date('Y-m-d');
+$googleCategoryMap = [
+    'home_living'    => 'Home & Garden',
+    'digital'        => 'Electronics',
+    'personal_care'  => 'Health & Beauty',
+    'fashion'        => 'Apparel & Accessories',
+    'sports_leisure' => 'Sporting Goods',
+    'automotive'     => 'Vehicles & Parts > Vehicle Parts & Accessories',
 ];
+$freeShipThresholdToman = (int)($appConfig['commerce']['free_shipping_threshold_toman'] ?? 3500000);
+$baseShipCostToman = (int)($appConfig['commerce']['pishtaz_shipping_cost_toman'] ?? 65000);
+$buildShippingDetails = static function (int $priceToman) use ($freeShipThresholdToman, $baseShipCostToman): array {
+    $shipRial = ($priceToman >= $freeShipThresholdToman) ? 0 : ($baseShipCostToman * 10);
+    return [
+        '@type'               => 'OfferShippingDetails',
+        'shippingRate'        => ['@type' => 'MonetaryAmount', 'value' => $shipRial, 'currency' => 'IRR'],
+        'shippingDestination' => ['@type' => 'DefinedRegion', 'addressCountry' => 'IR'],
+        'deliveryTime'        => [
+            '@type'        => 'ShippingDeliveryTime',
+            'handlingTime' => ['@type' => 'QuantitativeValue', 'minValue' => 1, 'maxValue' => 2, 'unitCode' => 'DAY'],
+            'transitTime'  => ['@type' => 'QuantitativeValue', 'minValue' => 2, 'maxValue' => 5, 'unitCode' => 'DAY'],
+        ],
+    ];
+};
 $merchantReturnPolicy = [
     '@type'                => 'MerchantReturnPolicy',
     'applicableCountry'    => 'IR',
@@ -468,6 +482,7 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
                 '    <meta name="availability" content="' . ($pInStock ? 'instock' : 'outofstock') . '" />' . "\n" .
                 '    <meta name="guarantee" content="' . $esc($pWarranty) . '" />' . "\n";
 
+            $googleCategory = $googleCategoryMap[$catKey] ?? 'Home & Garden';
             $graphNodes = [
                 [
                     '@type'       => 'Product',
@@ -475,19 +490,20 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
                     'name'        => $pTitle,
                     'sku'         => (string)($prod['sku'] ?: $prod['id']),
                     'mpn'         => (string)($prod['sku'] ?: $prod['id']),
-                    'category'    => $catName,
+                    'category'    => $googleCategory,
                     'image'       => [$pImage],
                     'description' => $pDescMeta,
-                    'brand'       => ['@type' => 'Brand', 'name' => (string)($prod['brand'] ?: 'وروسایل')],
+                    'brand'       => ['@type' => 'Brand', 'name' => trim((string)($prod['brand'] ?? '')) ?: 'وروسایل'],
                     'offers'      => [
                         '@type'                   => 'Offer',
                         'url'                     => $canonicalUrl,
                         'priceCurrency'           => 'IRR',
                         'price'                   => $pPrice * 10,
+                        'validFrom'               => $offerValidFrom,
                         'priceValidUntil'         => $priceValidUntil,
                         'availability'            => $pInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
                         'itemCondition'           => 'https://schema.org/NewCondition',
-                        'shippingDetails'         => $merchantShippingDetails,
+                        'shippingDetails'         => $buildShippingDetails($pPrice),
                         'hasMerchantReturnPolicy' => $merchantReturnPolicy,
                         'seller'                  => ['@type' => 'Organization', 'name' => 'فروشگاه اینترنتی وروسایل', 'url' => $baseUrl],
                     ],
@@ -588,7 +604,7 @@ $headAdditions =
 
 if ($meta['json_ld'] !== null) {
     $jsonLdStr = json_encode($meta['json_ld'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    $headAdditions .= '    <script type="application/ld+json">' . $jsonLdStr . '</script>' . "\n";
+    $headAdditions .= '    <script id="vrv-ssr-jsonld" type="application/ld+json">' . $jsonLdStr . '</script>' . "\n";
 }
 
 $html = str_replace('</head>', $headAdditions . '  </head>', $html);
