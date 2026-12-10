@@ -1598,6 +1598,7 @@ export default function App() {
                   onToggleCompare={handleToggleCompare}
                   onBrowseCategory={handleBrowseCategory}
                   onOpenBlog={handleOpenBlog}
+                  onOpenYalda={() => handleNavigate('yalda')}
                   onOpenTracking={() => handleNavigate('tracking')}
                   onOpenPage={handleOpenPage}
                 />
@@ -1985,6 +1986,7 @@ export default function App() {
             onClose={() => setCartOpen(false)}
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveItem}
+            onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
             onPlaceOrder={handlePlaceOrder}
             onGoToCustomerOrders={(code) => {
               setTrackingCodeFocus(code);

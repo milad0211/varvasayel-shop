@@ -41,6 +41,8 @@ $staticRoutes = [
 ];
 
 $blogSlugs = [
+    'yalda-1405-best-practical-gifts-buying-guide',
+    'winter-1405-heater-humidifier-health-buying-guide',
     'black-friday-iran-shopping-guide',
     'best-gadgets-black-friday-deals',
     'car-emergency-and-smart-accessories-checklist',

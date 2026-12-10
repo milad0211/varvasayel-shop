@@ -60,6 +60,7 @@ interface CartDrawerProps {
   onClose: () => void;
   onUpdateQty: (productId: string, variantId: string, delta: number) => void;
   onRemoveItem: (productId: string, variantId: string) => void;
+  onQuickAdd?: (product: Product, variantId: string) => void;
   onPlaceOrder: (order: Order, autoLoggedCustomer?: CustomerProfile) => void;
   onGoToCustomerOrders: (trackingCode: string) => void;
   onGoToLogin: () => void;
@@ -79,6 +80,7 @@ export function CartDrawer({
   onClose,
   onUpdateQty,
   onRemoveItem,
+  onQuickAdd,
   onPlaceOrder,
   onGoToCustomerOrders,
   onGoToLogin,
@@ -1151,6 +1153,80 @@ export function CartDrawer({
                       </div>
                     ))}
                   </div>
+
+                  {/* Smart Cross-Sell / Free-Shipping Upsell Suggestions */}
+                  {onQuickAdd && (() => {
+                    const inCartIds = new Set(resolvedItems.map((i) => i.productId));
+                    const upsellCandidates = products
+                      .filter(
+                        (p) =>
+                          p &&
+                          !inCartIds.has(p.id) &&
+                          p.stock > 0 &&
+                          p.inStock !== false &&
+                          p.price > 0
+                      )
+                      .sort((a, b) => {
+                        if (freeShippingRemaining > 0) {
+                          const distA = Math.abs(a.price - freeShippingRemaining);
+                          const distB = Math.abs(b.price - freeShippingRemaining);
+                          return distA - distB;
+                        }
+                        return (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
+                      })
+                      .slice(0, 2);
+
+                    if (upsellCandidates.length === 0) return null;
+                    return (
+                      <div className="rounded-2xl bg-[#FAF9F6] border border-[#E8E6F2] p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-black text-[#141229]">
+                            <Sparkles className="w-3.5 h-3.5 text-[#6D28D9]" />
+                            <span>
+                              {freeShippingRemaining > 0
+                                ? 'پیشنهاد برای رسیدن به ارسال رایگان:'
+                                : 'تکمیل سبد خرید (محبوب مشتریان):'}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {upsellCandidates.map((up) => (
+                            <div
+                              key={up.id}
+                              className="flex items-center gap-2.5 rounded-xl bg-white border border-slate-200/80 p-2"
+                            >
+                              <div className="w-11 h-11 rounded-lg bg-[#F8FAFC] border border-slate-100 overflow-hidden shrink-0">
+                                <SafeImage
+                                  src={up.image}
+                                  alt={up.title}
+                                  compact
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[11px] font-extrabold text-[#141229] line-clamp-1">
+                                  {up.title}
+                                </p>
+                                <p className="text-[11px] font-black text-[#6D28D9] tabular-nums mt-0.5">
+                                  {formatToman(up.price)} تومان
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onQuickAdd(up, up.variants[0]?.id ?? 'default')
+                                }
+                                className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-2.5 py-1.5 text-[11px] font-black transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>افزودن</span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Coupon Box */}
                   <div className="pt-3 border-t border-slate-100">

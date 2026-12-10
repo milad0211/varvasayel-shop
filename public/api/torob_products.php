@@ -163,12 +163,9 @@ try {
             }
         }
 
-        $cleanSlug = preg_replace('/[^\x{0600}-\x{06FF}a-zA-Z0-9\s\-]/u', '', $title) ?? '';
-        $cleanSlug = preg_replace('/[\s\-]+/u', '-', trim($cleanSlug)) ?? '';
+        $cleanSlug = preg_replace('/[\s_،,؛;٫\/\\\\|()+×*!؟?«»"\']+/u', '-', trim($title)) ?? trim($title);
+        $cleanSlug = preg_replace('/-+/u', '-', $cleanSlug) ?? $cleanSlug;
         $cleanSlug = trim($cleanSlug, '-');
-        if (mb_strlen($cleanSlug, 'UTF-8') > 70) {
-            $cleanSlug = rtrim(mb_substr($cleanSlug, 0, 70, 'UTF-8'), '-');
-        }
         $pageUrl = $cleanSlug !== ''
             ? ($baseUrl . '/product/' . rawurlencode($pid) . '/' . rawurlencode($cleanSlug))
             : ($baseUrl . '/product/' . rawurlencode($pid));

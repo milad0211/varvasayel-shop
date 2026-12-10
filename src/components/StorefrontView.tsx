@@ -9,14 +9,17 @@ import {
   Crown,
   ExternalLink,
   Eye,
+  Gift,
   GitCompare,
   Heart,
+  PhoneCall,
   Plus,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
   Sun,
   Truck,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -61,6 +64,7 @@ interface StorefrontViewProps {
   onToggleCompare: (productId: string) => void;
   onBrowseCategory: (category: CategoryId, subcategory?: string) => void;
   onOpenBlog: (postId?: string) => void;
+  onOpenYalda?: () => void;
   onOpenTracking: () => void;
   onOpenPage: (page: StaticPageId) => void;
 }
@@ -72,6 +76,8 @@ type ShowcaseTab =
   | 'digital'
   | 'personal_care'
   | 'auto_sport';
+
+type BudgetFilter = 'all' | 'under500' | '500to1500' | '1500to3500' | 'free_ship';
 
 export function StorefrontView({
   config,
@@ -85,16 +91,37 @@ export function StorefrontView({
   onToggleCompare,
   onBrowseCategory,
   onOpenBlog,
+  onOpenYalda,
   onOpenTracking,
   onOpenPage,
 }: StorefrontViewProps) {
   const [showcaseTab, setShowcaseTab] = useState<ShowcaseTab>('all');
+  const [budgetFilter, setBudgetFilter] = useState<BudgetFilter>('all');
   const [showAllProducts, setShowAllProducts] = useState(false);
   const [heroSlide, setHeroSlide] = useState<number>(0);
   const [heroPaused, setHeroPaused] = useState(false);
   const [spotlightIndex, setSpotlightIndex] = useState<number>(0);
   const [openFaqIdx, setOpenFaqIdx] = useState<number>(0);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [yaldaRemaining, setYaldaRemaining] = useState(() => {
+    const diff = Math.max(0, new Date('2026-12-21T23:59:59+03:30').getTime() - Date.now());
+    const d = Math.floor(diff / 86400000);
+    const h = Math.floor((diff % 86400000) / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    return { d, h, m };
+  });
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const diff = Math.max(0, new Date('2026-12-21T23:59:59+03:30').getTime() - Date.now());
+      setYaldaRemaining({
+        d: Math.floor(diff / 86400000),
+        h: Math.floor((diff % 86400000) / 3600000),
+        m: Math.floor((diff % 3600000) / 60000),
+      });
+    }, 30000);
+    return () => window.clearInterval(t);
+  }, []);
 
   // 6 Distinct Specialized Sub-Categories for the Hero Left Grid (Zero Duplication with Main Departments Below)
   const heroSpecializedCategories: {
@@ -180,19 +207,32 @@ export function StorefrontView({
 
   const activeSpotlight = spotlightProducts[spotlightIndex] ?? spotlightProducts[0];
 
+  const freeShipThreshold = Number(config.freeShippingThreshold || 3500000);
+
   const filteredProducts = products.filter((p) => {
+    let matchesTab = true;
     if (showcaseTab === 'discounted') {
-      return Boolean(p.compareAtPrice && p.compareAtPrice > p.price);
-    }
-    if (showcaseTab === 'home_living') return p.category === 'home_living';
-    if (showcaseTab === 'digital') return p.category === 'digital';
-    if (showcaseTab === 'personal_care') return p.category === 'personal_care';
-    if (showcaseTab === 'auto_sport') {
-      return (
+      matchesTab = Boolean(p.compareAtPrice && p.compareAtPrice > p.price);
+    } else if (showcaseTab === 'home_living') {
+      matchesTab = p.category === 'home_living';
+    } else if (showcaseTab === 'digital') {
+      matchesTab = p.category === 'digital';
+    } else if (showcaseTab === 'personal_care') {
+      matchesTab = p.category === 'personal_care';
+    } else if (showcaseTab === 'auto_sport') {
+      matchesTab =
         p.category === 'automotive' ||
         p.category === 'sports_leisure' ||
-        p.category === 'fashion'
-      );
+        p.category === 'fashion';
+    }
+    if (!matchesTab) return false;
+
+    if (budgetFilter !== 'all') {
+      if (p.stock <= 0 || p.inStock === false) return false;
+      if (budgetFilter === 'under500') return p.price <= 500000;
+      if (budgetFilter === '500to1500') return p.price > 500000 && p.price <= 1500000;
+      if (budgetFilter === '1500to3500') return p.price > 1500000 && p.price < freeShipThreshold;
+      if (budgetFilter === 'free_ship') return p.price >= freeShipThreshold;
     }
     return true;
   });
@@ -231,6 +271,53 @@ export function StorefrontView({
             <span>ارسال سریع به سراسر ایران</span>
             <span className="text-slate-300">|</span>
             <span>۷ روز ضمانت بازگشت کالا</span>
+          </div>
+        </div>
+
+        {/* High-Converting Yalda 1405 Campaign Spotlight Strip */}
+        <div className="mb-5 rounded-[24px] bg-gradient-to-l from-[#1E1038] via-[#4C0519] to-[#881337] text-white px-4 py-3.5 sm:px-6 sm:py-4 shadow-[0_14px_34px_-12px_rgba(136,19,55,0.45)] border border-rose-400/25 flex flex-col md:flex-row md:items-center justify-between gap-3.5 relative overflow-hidden">
+          <div className="absolute -left-12 -top-12 w-40 h-40 rounded-full bg-amber-400/15 blur-2xl pointer-events-none" />
+          <div className="relative z-10 flex items-center gap-3">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white/12 border border-white/20 flex items-center justify-center shrink-0">
+              <Gift className="w-5 h-5 text-amber-300" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm sm:text-base font-black tracking-tight">
+                  جشنواره فروش ویژه شب یلدا ۱۴۰۵ وروسایل
+                </span>
+                <span className="rounded-full bg-amber-400/20 border border-amber-300/40 px-2.5 py-0.5 text-[10.5px] font-extrabold text-amber-200">
+                  منتخب هدایا و کالاهای زمستانی موجود
+                </span>
+              </div>
+              <p className="text-[11.5px] text-rose-100/90 mt-0.5">
+                ارسال سریع پیش از شب یلدا · ضمانت اصالت کالا · پرداخت امن شاپرک و کارت‌به‌کارت
+              </p>
+            </div>
+          </div>
+
+          <div className="relative z-10 flex flex-wrap items-center gap-2.5 sm:gap-3">
+            <div className="flex items-center gap-1.5 rounded-xl bg-black/25 border border-white/15 px-3 py-1.5 text-[11px] font-black tabular-nums">
+              <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>{toPersianDigits(yaldaRemaining.d)} روز</span>
+              <span className="text-white/40">:</span>
+              <span>{toPersianDigits(yaldaRemaining.h)} ساعت</span>
+              <span className="text-white/40">:</span>
+              <span>{toPersianDigits(yaldaRemaining.m)} دقیقه</span>
+            </div>
+            <a
+              href="/yalda"
+              onClick={(e) => {
+                if (onOpenYalda && shouldHandleSpaClick(e)) {
+                  e.preventDefault();
+                  onOpenYalda();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-amber-50 text-[#881337] px-4 py-2 text-xs font-black shadow-sm transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span>مشاهده پیشنهادهای یلدا</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </a>
           </div>
         </div>
 
@@ -515,9 +602,167 @@ export function StorefrontView({
       </section>
 
       {/* =====================================================================
+          SECTION 1.5: MULTI-AGE & BUDGET SMART SHOPPER FINDER (AGES 18 TO 65+)
+         ===================================================================== */}
+      <section className="mx-auto max-w-6xl px-4 pt-2 pb-4 sm:px-6 overflow-hidden">
+        <div className="rounded-[28px] bg-white border border-[#E8E6F2] p-4 sm:p-6 shadow-2xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-[#141229]">
+                خرید آسان بر اساس نیاز، سن و بودجه شما
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                بدون سردرگمی در میان صدها کالا، سریع‌ترین مسیر را برای خودتان یا هدیه به عزیزانتان انتخاب کنید
+              </p>
+            </div>
+            <a
+              href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
+              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3.5 py-2 text-xs font-black text-emerald-800 transition-colors shrink-0"
+            >
+              <PhoneCall className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>مشاوره و سفارش تلفنی: {toPersianDigits(config.supportPhone)}</span>
+            </a>
+          </div>
+
+          {/* 4 Age/Need Quick Discovery Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenYalda) {
+                  onOpenYalda();
+                } else {
+                  setShowcaseTab('discounted');
+                  setBudgetFilter('all');
+                }
+              }}
+              className="text-right rounded-2xl border border-rose-200 bg-rose-50/60 hover:bg-rose-50 p-3.5 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center">
+                  <Gift className="w-4 h-4" />
+                </span>
+                <ArrowLeft className="w-4 h-4 text-rose-500 group-hover:-translate-x-1 transition-transform" />
+              </div>
+              <p className="text-xs sm:text-sm font-black text-rose-950">هدیه و دورهمی یلدا</p>
+              <p className="text-[11px] text-rose-800/80 mt-0.5 leading-relaxed">
+                مناسب همه سنین · آماده ارسال سریع
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowcaseTab('personal_care');
+                setBudgetFilter('all');
+                document.getElementById('storefront-showcase')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="text-right rounded-2xl border border-teal-200 bg-teal-50/60 hover:bg-teal-50 p-3.5 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center">
+                  <Heart className="w-4 h-4" />
+                </span>
+                <ArrowLeft className="w-4 h-4 text-teal-600 group-hover:-translate-x-1 transition-transform" />
+              </div>
+              <p className="text-xs sm:text-sm font-black text-teal-950">سلامت و آرامش والدین (+۴۵)</p>
+              <p className="text-[11px] text-teal-800/80 mt-0.5 leading-relaxed">
+                فشارسنج سخنگو، بازویی و مراقبت شخصی
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowcaseTab('digital');
+                setBudgetFilter('all');
+                document.getElementById('storefront-showcase')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="text-right rounded-2xl border border-violet-200 bg-violet-50/60 hover:bg-violet-50 p-3.5 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="w-8 h-8 rounded-xl bg-[#6D28D9] text-white flex items-center justify-center">
+                  <Zap className="w-4 h-4" />
+                </span>
+                <ArrowLeft className="w-4 h-4 text-[#6D28D9] group-hover:-translate-x-1 transition-transform" />
+              </div>
+              <p className="text-xs sm:text-sm font-black text-[#1E1B4B]">گجت و دیجیتال جوانان</p>
+              <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                دوربین، ساعت، گجت و ابزار پرطرفدار
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowcaseTab('home_living');
+                setBudgetFilter('all');
+                document.getElementById('storefront-showcase')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="text-right rounded-2xl border border-amber-200 bg-amber-50/60 hover:bg-amber-50 p-3.5 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center">
+                  <Sparkles className="w-4 h-4" />
+                </span>
+                <ArrowLeft className="w-4 h-4 text-amber-600 group-hover:-translate-x-1 transition-transform" />
+              </div>
+              <p className="text-xs sm:text-sm font-black text-amber-950">خانه، آشپزخانه و گرمایش</p>
+              <p className="text-[11px] text-amber-900/80 mt-0.5 leading-relaxed">
+                هیتر، بخور طرح شعله، پاپ‌کورن‌ساز و ابزار
+              </p>
+            </button>
+          </div>
+
+          {/* Interactive Budget Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+            <span className="inline-flex items-center gap-1.5 text-xs font-black text-slate-600 ml-1">
+              <Wallet className="w-3.5 h-3.5 text-[#6D28D9]" />
+              <span>فیلتر سریع بودجه (فقط موجود):</span>
+            </span>
+            {(
+              [
+                ['all', 'همه قیمت‌ها'],
+                ['under500', 'اقتصادی زیر ۵۰۰ هزار'],
+                ['500to1500', '۵۰۰ هزار تا ۱.۵ میلیون'],
+                ['1500to3500', '۱.۵ تا ۳.۵ میلیون'],
+                ['free_ship', 'ارسال رایگان (+۳.۵ میلیون)'],
+              ] as [BudgetFilter, string][]
+            ).map(([bKey, bLabel]) => {
+              const active = budgetFilter === bKey;
+              return (
+                <button
+                  key={bKey}
+                  type="button"
+                  onClick={() => {
+                    setBudgetFilter(bKey);
+                    if (bKey !== 'all') {
+                      document.getElementById('storefront-showcase')?.scrollIntoView({ behavior: 'smooth' });
+                    }
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#141229] text-white shadow-xs'
+                      : 'bg-[#FAF9F6] border border-slate-200 text-slate-700 hover:border-[#6D28D9] hover:text-[#6D28D9]'
+                  }`}
+                >
+                  {bLabel}
+                </button>
+              );
+            })}
+            {budgetFilter !== 'all' && (
+              <span className="text-[11px] font-bold text-emerald-700 mr-auto">
+                {toPersianDigits(filteredProducts.length)} کالای موجود در این بازه
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
           SECTION 2: IMMEDIATE PRODUCT SHOWCASE GRID (CLICK OPENS PRODUCT PAGE)
          ===================================================================== */}
-      <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 overflow-hidden">
+      <section id="storefront-showcase" className="mx-auto max-w-6xl px-4 py-8 sm:px-6 overflow-hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-7 pb-4 border-b border-[#E8E6F2]">
           <div>
             <div className="flex items-center gap-2">

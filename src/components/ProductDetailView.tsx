@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Minus,
   PackageCheck,
+  PhoneCall,
   Plus,
   RotateCcw,
   Share2,
@@ -942,16 +943,42 @@ export function ProductDetailView({
                   </div>
                 </div>
 
-                {/* Price Guarantee & Support Link */}
-                <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>نیاز به راهنمایی دارید؟</span>
-                  <a
-                    href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
-                    className="font-mono-num font-bold text-[#6D28D9] hover:underline"
+                {/* Dynamic Free-Shipping Reassurance Pill */}
+                {!outOfStock && (
+                  <div
+                    className={`rounded-2xl border px-3.5 py-2.5 text-xs font-extrabold flex items-center gap-2 ${
+                      config.freeShippingCampaignEnabled ||
+                      product.price * quantity >= config.freeShippingThreshold
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-violet-50/70 border-violet-200 text-[#4C1D95]'
+                    }`}
                   >
+                    <Truck className="w-4 h-4 shrink-0" />
+                    <span className="leading-relaxed tabular-nums">
+                      {config.freeShippingCampaignEnabled
+                        ? '🎉 این کالا در جشنواره ارسال رایگان بدون هزینه پست ارسال می‌شود!'
+                        : product.price * quantity >= config.freeShippingThreshold
+                        ? '✓ ارسال این سفارش به سراسر ایران کاملاً رایگان است!'
+                        : `تنها ${formatToman(
+                            Math.max(0, config.freeShippingThreshold - product.price * quantity)
+                          )} تومان دیگر تا ارسال رایگان سبد خرید`}
+                    </span>
+                  </div>
+                )}
+
+                {/* High-Contrast Direct Phone Consultation & Ordering Button (Accessible for Ages 45+) */}
+                <a
+                  href={`tel:${config.supportPhone.replace(/[^0-9]/g, '')}`}
+                  className="w-full rounded-2xl bg-[#FAF9F6] hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 font-extrabold text-slate-700">
+                    <PhoneCall className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>مشاوره یا سفارش تلفنی:</span>
+                  </span>
+                  <span className="font-mono-num font-black text-[#141229]">
                     {toPersianDigits(config.supportPhone)}
-                  </a>
-                </div>
+                  </span>
+                </a>
               </div>
             </div>
           </div>
@@ -2021,6 +2048,48 @@ export function ProductDetailView({
           </div>
         )}
       </AnimatePresence>
+
+      {/* Mobile Sticky Bottom Buy Bar (High-Conversion CTA While Reading Description / Specs on Mobile) */}
+      {!outOfStock && (
+        <div className="lg:hidden fixed bottom-[62px] inset-x-0 z-30 bg-white/96 backdrop-blur-md border-t border-[#E8E6F2] px-4 py-2.5 shadow-[0_-10px_28px_-12px_rgba(20,18,41,0.22)]">
+          <div className="mx-auto max-w-2xl flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              {product.compareAtPrice && product.compareAtPrice > product.price && (
+                <span className="block text-[10.5px] font-bold text-slate-400 line-through tabular-nums">
+                  {formatToman(product.compareAtPrice)} تومان
+                </span>
+              )}
+              <div className="flex items-baseline gap-1">
+                <span className="text-base font-black text-[#141229] tabular-nums">
+                  {formatToman(product.price)}
+                </span>
+                <span className="text-[11px] font-bold text-slate-500">تومان</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleConfirmAdd}
+              className={`shrink-0 rounded-2xl px-5 py-2.5 text-xs font-black text-white inline-flex items-center gap-2 shadow-md transition-all cursor-pointer ${
+                justAdded
+                  ? 'bg-emerald-600'
+                  : 'bg-gradient-to-l from-[#6D28D9] via-[#5B21B6] to-[#E11D48]'
+              }`}
+            >
+              {justAdded ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>اضافه شد ✓</span>
+                </>
+              ) : (
+                <>
+                  <ShoppingCart className="w-4 h-4 shrink-0" />
+                  <span>افزودن به سبد خرید</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
