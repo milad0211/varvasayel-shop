@@ -594,7 +594,7 @@ export function AdminDashboardView({
   };
 
   useEffect(() => {
-    if (activeSection === 'settings') {
+    if (activeSection === 'marketing') {
       fetchSmsStatusInfo();
     }
   }, [activeSection]);
