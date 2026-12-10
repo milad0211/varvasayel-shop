@@ -51,15 +51,33 @@ class VarvasayelSmsService
         }
 
         // Layer 4: MySQL `settings` table (`sms_config`) managed by authenticated admin
-        if ($pdo instanceof PDO && (trim((string)($merged['api_key'] ?? '')) === '' || (array_key_exists('enabled', $merged) && !$merged['enabled']))) {
+        // Always merge non-empty admin overrides (status_template_id, sender, template IDs) without wiping GitHub-Secret api_key
+        if ($pdo instanceof PDO) {
             try {
                 $st = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'sms_config' LIMIT 1");
                 $st->execute();
                 $row = $st->fetch(PDO::FETCH_ASSOC);
                 if ($row && !empty($row['setting_value'])) {
                     $dbCfg = json_decode((string)$row['setting_value'], true);
-                    if (is_array($dbCfg) && !empty($dbCfg['api_key'])) {
-                        $merged = array_merge($merged, $dbCfg);
+                    if (is_array($dbCfg)) {
+                        $existingKey = trim((string)($merged['api_key'] ?? ''));
+                        $dbKey = trim((string)($dbCfg['api_key'] ?? ''));
+                        if ($existingKey === '' && $dbKey !== '') {
+                            $merged = array_merge($merged, $dbCfg);
+                        } else {
+                            // Preserve existing api_key/enabled while honoring admin-saved template IDs and sender line
+                            foreach (['template_id', 'order_template_id', 'shipping_template_id', 'status_template_id'] as $intKey) {
+                                if (isset($dbCfg[$intKey]) && (int)$dbCfg[$intKey] > 0) {
+                                    $merged[$intKey] = (int)$dbCfg[$intKey];
+                                }
+                            }
+                            if (isset($dbCfg['sender']) && trim((string)$dbCfg['sender']) !== '') {
+                                $merged['sender'] = trim((string)$dbCfg['sender']);
+                            }
+                            if ($dbKey !== '' && $existingKey === '') {
+                                $merged['api_key'] = $dbKey;
+                            }
+                        }
                     }
                 }
             } catch (Throwable $e) {
@@ -86,18 +104,32 @@ class VarvasayelSmsService
         return $apiKey !== '';
     }
 
-    public function getStatusSummary(): array
+    public function getStatusSummary(bool $includeLines = false): array
     {
         $provider = strtolower(trim((string)($this->config['provider'] ?? 'smsir')));
+        $apiKey = trim((string)($this->config['api_key'] ?? ''));
+        $discoveredLines = [];
+        if ($includeLines && $apiKey !== '' && ($provider === 'smsir' || $provider === 'sms.ir')) {
+            $discoveredLines = $this->discoverSmsIrLines($apiKey);
+        }
         return [
             'enabled'            => $this->isEnabled(),
             'provider'           => $provider ?: 'smsir',
-            'hasApiKey'          => trim((string)($this->config['api_key'] ?? '')) !== '',
+            'hasApiKey'          => $apiKey !== '',
             'otpTemplateId'      => $this->resolveOtpTemplateId(),
             'orderTemplateId'    => $this->resolveOrderTemplateId(),
             'shippingTemplateId' => $this->resolveShippingTemplateId(),
+            'statusTemplateId'   => $this->resolveStatusTemplateId(),
             'otpParamName'       => $this->resolveOtpParamName(),
+            'sender'             => trim((string)($this->config['sender'] ?? $this->config['line_number'] ?? '')),
+            'discoveredLines'    => $discoveredLines,
         ];
+    }
+
+    private function resolveStatusTemplateId(): int
+    {
+        $id = (int)($this->config['status_template_id'] ?? 0);
+        return $id > 0 ? $id : 0;
     }
 
     private function resolveOtpTemplateId(): int
@@ -394,19 +426,24 @@ class VarvasayelSmsService
     {
         $configuredRaw = trim((string)($this->config['sender'] ?? $this->config['line_number'] ?? ''));
         $configuredDigits = preg_replace('/[^0-9]/', '', $configuredRaw) ?? '';
+        $defaultPlaceholderLine = '500033243106671';
 
+        $discoveredLines = $this->discoverSmsIrLines($apiKey);
         $candidateLines = [];
-        if ($configuredDigits !== '') {
+
+        // 1. Prioritize explicitly configured custom line (if not the placeholder default)
+        if ($configuredDigits !== '' && $configuredDigits !== $defaultPlaceholderLine) {
             $candidateLines[] = $configuredDigits;
         }
-        // Discover real active lines on this SMS.ir account so a default/placeholder line never blocks delivery
-        foreach ($this->discoverSmsIrLines($apiKey) as $discLine) {
+        // 2. Try every real active line discovered directly from SMS.ir GET /v1/line
+        foreach ($discoveredLines as $discLine) {
             if (!in_array($discLine, $candidateLines, true)) {
                 $candidateLines[] = $discLine;
             }
         }
+        // 3. Only fall back to default line if no custom or discovered lines exist
         if (empty($candidateLines)) {
-            $candidateLines[] = '500033243106671';
+            $candidateLines[] = $configuredDigits !== '' ? $configuredDigits : $defaultPlaceholderLine;
         }
 
         $url = 'https://api.sms.ir/v1/send/bulk';
@@ -439,13 +476,17 @@ class VarvasayelSmsService
 
         $smsStatus = (int)($lastRes['json']['status'] ?? 0);
         $msg = trim((string)($lastRes['json']['message'] ?? ''));
+        if (in_array($smsStatus, [107, 108, 109, 110], true) || stripos($msg, 'فعال') !== false) {
+            $msg = 'خط ارسال عادی در پنل SMS.ir فعال نیست؛ جهت ارسال فوری پیامک تغییر وضعیت (با عبور از بلک‌لیست)، شناسه قالب خدماتی تغییر وضعیت را در «تخفیف‌ها و تنظیمات ← تنظیمات پیامک» ثبت کنید.';
+        }
         return [
-            'ok'        => false,
-            'provider'  => 'smsir',
-            'channel'   => 'bulk_line',
-            'status'    => $lastRes['status'],
-            'smsStatus' => $smsStatus,
-            'error'     => $msg !== '' ? $msg : 'خط ارسال اختصاصی پیامک روی پنل SMS.ir فعال نیست.',
+            'ok'              => false,
+            'provider'        => 'smsir',
+            'channel'         => 'bulk_line',
+            'status'          => $lastRes['status'],
+            'smsStatus'       => $smsStatus,
+            'discoveredLines' => $discoveredLines,
+            'error'           => $msg !== '' ? $msg : 'خط ارسال اختصاصی پیامک روی پنل SMS.ir فعال نیست.',
         ];
     }
 
@@ -529,13 +570,13 @@ class VarvasayelSmsService
             // 2. ORDER STATUS CHANGED (pending / processing / shipped without tracking / delivered):
             //    Send the exact copywritten Persian status message via optional dedicated status verify template
             //    or the account's real active SMS.ir line. NEVER fall back to shipping template 316905!
-            $statusTemplateId = (int)($this->config['status_template_id'] ?? 0);
+            $statusTemplateId = $this->resolveStatusTemplateId();
             if ($statusTemplateId > 0) {
                 $statusLabels = [
                     'pending'    => 'ثبت اولیه و بررسی',
-                    'processing' => 'در حال بسته‌بندی',
-                    'shipped'    => 'تحویل به پست',
-                    'delivered'  => 'تحویل شده به مشتری',
+                    'processing' => 'بسته‌بندی و آماده‌سازی',
+                    'shipped'    => 'تحویل به پست و ارسال',
+                    'delivered'  => 'تحویل داده شده',
                 ];
                 $stLabel = $statusLabels[$statusKey] ?? 'بروزرسانی شد';
                 $verifyStatusRes = $this->sendSmsIrVerify($apiKey, $receptor, $statusTemplateId, [
@@ -548,6 +589,10 @@ class VarvasayelSmsService
                     [
                         ['name' => 'ORDERCODE', 'value' => $cleanOrderCode],
                         ['name' => 'STATUS', 'value' => $stLabel],
+                    ],
+                    [
+                        ['name' => 'OrderCode', 'value' => $cleanOrderCode],
+                        ['name' => 'Status', 'value' => $stLabel],
                     ],
                 ]);
                 if (!empty($verifyStatusRes['ok'])) {

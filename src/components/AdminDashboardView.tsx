@@ -546,6 +546,103 @@ export function AdminDashboardView({
   };
   const [isTestingGateway, setIsTestingGateway] = useState(false);
 
+  // SMS.ir Status Template & Active Line Config State (persisted to MySQL settings.sms_config)
+  const [smsStatusInfo, setSmsStatusInfo] = useState<{
+    enabled: boolean;
+    provider: string;
+    otpTemplateId: number;
+    orderTemplateId: number;
+    shippingTemplateId: number;
+    statusTemplateId: number;
+    sender: string;
+    discoveredLines: string[];
+  } | null>(null);
+  const [smsStatusTemplateDraft, setSmsStatusTemplateDraft] = useState('');
+  const [smsSenderDraft, setSmsSenderDraft] = useState('');
+  const [isLoadingSmsStatus, setIsLoadingSmsStatus] = useState(false);
+  const [isSavingSmsConfig, setIsSavingSmsConfig] = useState(false);
+  const [copiedSmsTemplateText, setCopiedSmsTemplateText] = useState(false);
+
+  const SMS_STATUS_TEMPLATE_SAMPLE =
+    'مشتری گرامی وروسایل، وضعیت سفارش شما با کد #ORDERCODE# به «#STATUS#» تغییر یافت.\nپیگیری آنلاین: varvasayel.ir';
+
+  const fetchSmsStatusInfo = async () => {
+    setIsLoadingSmsStatus(true);
+    try {
+      const res = await fetch('/api/store.php?action=sms_status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.sms) {
+        setSmsStatusInfo(data.sms);
+        setSmsStatusTemplateDraft(
+          data.sms.statusTemplateId > 0 ? String(data.sms.statusTemplateId) : ''
+        );
+        setSmsSenderDraft(String(data.sms.sender || ''));
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setIsLoadingSmsStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'settings') {
+      fetchSmsStatusInfo();
+    }
+  }, [activeSection]);
+
+  const handleSaveSmsSettings = async () => {
+    setIsSavingSmsConfig(true);
+    try {
+      const cleanTplDigits = smsStatusTemplateDraft
+        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+        .replace(/[^0-9]/g, '');
+      const cleanSenderDigits = smsSenderDraft
+        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+        .replace(/[^0-9]/g, '');
+
+      const res = await fetch('/api/store.php?action=admin_update_sms_config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          statusTemplateId: cleanTplDigits ? Number(cleanTplDigits) : 0,
+          sender: cleanSenderDigits,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.sms) {
+        setSmsStatusInfo(data.sms);
+        setSmsStatusTemplateDraft(
+          data.sms.statusTemplateId > 0 ? String(data.sms.statusTemplateId) : ''
+        );
+        setSmsSenderDraft(String(data.sms.sender || ''));
+        showToast(
+          data.sms.statusTemplateId > 0
+            ? `قالب خدماتی تغییر وضعیت (#${data.sms.statusTemplateId}) ذخیره شد؛ از این پس پیامک تغییر وضعیت بدون نیاز به خط اختصاصی ارسال می‌شود ✓`
+            : 'تنظیمات خط ارسال پیامک SMS.ir ذخیره شد ✓'
+        );
+      } else {
+        showToast(data?.error || 'خطا در ذخیره تنظیمات پیامک.');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور جهت ذخیره تنظیمات پیامک.');
+    } finally {
+      setIsSavingSmsConfig(false);
+    }
+  };
+
   useEffect(() => {
     if (!gwDraftDirty) {
       setGwDraft(gatewayConfig);
@@ -7771,6 +7868,165 @@ jobs:
                         }
                         className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
                       />
+                    </div>
+                  </div>
+                </div>
+
+                {/* SMS.ir Order Status & Tracking Notification Settings */}
+                <div className="rounded-[28px] bg-white border border-[#E2E8F0] p-5 sm:p-7 space-y-5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-black text-[#141229] flex items-center gap-2">
+                        <MessageSquare className="w-5 h-5 text-[#6D28D9]" />
+                        <span>تنظیمات پیامک اطلاع‌رسانی سفارش (SMS.ir)</span>
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        قالب‌های خدماتی ارسال سریع از بلک‌لیست تبلیغاتی عبور می‌کنند و به خط اختصاصی فعال نیاز ندارند.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={fetchSmsStatusInfo}
+                      disabled={isLoadingSmsStatus}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 px-3 py-1.5 text-xs font-extrabold text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSmsStatus ? 'animate-spin' : ''}`} />
+                      <span>استعلام وضعیت خطوط</span>
+                    </button>
+                  </div>
+
+                  {/* Active Templates Overview Badges */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+                      <span className="text-[11px] font-bold text-emerald-700 block">
+                        قالب ورود (OTP) ✓
+                      </span>
+                      <span className="font-mono font-black text-sm text-emerald-950">
+                        #{smsStatusInfo?.otpTemplateId || 368274}
+                      </span>
+                    </div>
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+                      <span className="text-[11px] font-bold text-emerald-700 block">
+                        قالب ثبت سفارش ✓
+                      </span>
+                      <span className="font-mono font-black text-sm text-emerald-950">
+                        #{smsStatusInfo?.orderTemplateId || 169959}
+                      </span>
+                    </div>
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+                      <span className="text-[11px] font-bold text-emerald-700 block">
+                        قالب کد رهگیری پستی ✓
+                      </span>
+                      <span className="font-mono font-black text-sm text-emerald-950">
+                        #{smsStatusInfo?.shippingTemplateId || 316905}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-2xl border px-3.5 py-2.5 ${
+                        smsStatusInfo?.statusTemplateId
+                          ? 'border-emerald-200 bg-emerald-50/70'
+                          : 'border-amber-200 bg-amber-50/80'
+                      }`}
+                    >
+                      <span
+                        className={`text-[11px] font-bold block ${
+                          smsStatusInfo?.statusTemplateId ? 'text-emerald-700' : 'text-amber-800'
+                        }`}
+                      >
+                        {smsStatusInfo?.statusTemplateId
+                          ? 'قالب تغییر وضعیت ✓'
+                          : 'قالب تغییر وضعیت (تنظیم‌نشده)'}
+                      </span>
+                      <span className="font-mono font-black text-sm text-[#141229]">
+                        {smsStatusInfo?.statusTemplateId
+                          ? `#${smsStatusInfo.statusTemplateId}`
+                          : 'نیازمند ثبت شناسه'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick Copy Box for SMS.ir Template Registration */}
+                  <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-[#141229]">
+                        راهنمای ۲ دقیقه‌ای فعال‌سازی پیامک تغییر وضعیت (رایگان و عبور از بلک‌لیست):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(SMS_STATUS_TEMPLATE_SAMPLE).catch(() => {});
+                          setCopiedSmsTemplateText(true);
+                          window.setTimeout(() => setCopiedSmsTemplateText(false), 2000);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-violet-50 border border-violet-200 text-[#6D28D9] px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer"
+                      >
+                        {copiedSmsTemplateText ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>متن قالب کپی شد ✓</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>کپی متن قالب برای app.sms.ir</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-[11.5px] text-slate-600 leading-relaxed">
+                      در پنل <strong>app.sms.ir</strong> وارد بخش <strong>ارسال سریع ← قالب‌ها ← افزودن قالب جدید</strong> شوید، متن زیر را ثبت کنید و پس از تایید، شناسه عددی ۶ رقمی قالب را در کادر زیر وارد و ذخیره نمایید:
+                    </p>
+                    <pre
+                      dir="rtl"
+                      className="rounded-xl bg-white border border-slate-200 p-3 text-xs font-bold text-[#141229] whitespace-pre-wrap leading-relaxed select-all"
+                    >
+                      {SMS_STATUS_TEMPLATE_SAMPLE}
+                    </pre>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-end">
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        شناسه قالب خدماتی تغییر وضعیت (Status Template ID)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        inputMode="numeric"
+                        placeholder="مثلاً: 482910"
+                        value={smsStatusTemplateDraft}
+                        onChange={(e) => setSmsStatusTemplateDraft(e.target.value)}
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono font-bold text-left"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                        شماره خط اختصاصی فعال (اختیاری)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        inputMode="numeric"
+                        placeholder={
+                          smsStatusInfo?.discoveredLines?.[0]
+                            ? `خط یافت‌شده: ${smsStatusInfo.discoveredLines[0]}`
+                            : 'مثلاً: 3000...'
+                        }
+                        value={smsSenderDraft}
+                        onChange={(e) => setSmsSenderDraft(e.target.value)}
+                        className="ds-input w-full !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono font-bold text-left"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={handleSaveSmsSettings}
+                        disabled={isSavingSmsConfig}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-xs font-black transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isSavingSmsConfig ? 'در حال ذخیره...' : 'ذخیره تنظیمات پیامک'}</span>
+                      </button>
                     </div>
                   </div>
                 </div>

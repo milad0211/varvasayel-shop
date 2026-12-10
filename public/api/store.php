@@ -4418,7 +4418,7 @@ if ($method === 'POST') {
         $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
         echo json_encode([
             'ok'  => true,
-            'sms' => $smsSvc->getStatusSummary(),
+            'sms' => $smsSvc->getStatusSummary(true),
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -4431,24 +4431,31 @@ if ($method === 'POST') {
             echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $apiKey = trim((string)($body['apiKey'] ?? $body['api_key'] ?? ''));
-        $enabled = array_key_exists('enabled', $body) ? (bool)$body['enabled'] : ($apiKey !== '');
+        $existingDbSms = pdoGetSetting($pdo, 'sms_config', []);
+        if (!is_array($existingDbSms)) $existingDbSms = [];
+
+        $incomingKey = trim((string)($body['apiKey'] ?? $body['api_key'] ?? ''));
+        $preservedKey = $incomingKey !== '' ? $incomingKey : trim((string)($existingDbSms['api_key'] ?? ''));
+        $statusTplRaw = (int)($body['statusTemplateId'] ?? $body['status_template_id'] ?? ($existingDbSms['status_template_id'] ?? 0));
+        $senderRaw = trim((string)($body['sender'] ?? ($existingDbSms['sender'] ?? '')));
+
         $smsCfg = [
-            'enabled'              => $enabled && $apiKey !== '',
-            'provider'             => strtolower(trim((string)($body['provider'] ?? 'smsir'))) ?: 'smsir',
-            'api_key'              => $apiKey,
-            'template_id'          => max(1, (int)($body['templateId'] ?? $body['template_id'] ?? 368274)),
-            'order_template_id'    => max(1, (int)($body['orderTemplateId'] ?? $body['order_template_id'] ?? 169959)),
-            'shipping_template_id' => max(1, (int)($body['shippingTemplateId'] ?? $body['shipping_template_id'] ?? 316905)),
-            'otp_param_name'       => trim((string)($body['otpParamName'] ?? $body['otp_param_name'] ?? 'CODE')) ?: 'CODE',
-            'sender'               => trim((string)($body['sender'] ?? '500033243106671')),
+            'enabled'              => array_key_exists('enabled', $body) ? (bool)$body['enabled'] : true,
+            'provider'             => strtolower(trim((string)($body['provider'] ?? ($existingDbSms['provider'] ?? 'smsir')))) ?: 'smsir',
+            'api_key'              => $preservedKey,
+            'template_id'          => max(1, (int)($body['templateId'] ?? $body['template_id'] ?? ($existingDbSms['template_id'] ?? 368274))),
+            'order_template_id'    => max(1, (int)($body['orderTemplateId'] ?? $body['order_template_id'] ?? ($existingDbSms['order_template_id'] ?? 169959))),
+            'shipping_template_id' => max(1, (int)($body['shippingTemplateId'] ?? $body['shipping_template_id'] ?? ($existingDbSms['shipping_template_id'] ?? 316905))),
+            'status_template_id'   => max(0, $statusTplRaw),
+            'otp_param_name'       => trim((string)($body['otpParamName'] ?? $body['otp_param_name'] ?? ($existingDbSms['otp_param_name'] ?? 'CODE'))) ?: 'CODE',
+            'sender'               => $senderRaw,
         ];
         pdoSetSetting($pdo, $dbDriver, 'sms_config', $smsCfg);
         require_once __DIR__ . '/sms_service.php';
         $smsSvc = new VarvasayelSmsService($appConfig, $pdo);
         echo json_encode([
             'ok'  => true,
-            'sms' => $smsSvc->getStatusSummary(),
+            'sms' => $smsSvc->getStatusSummary(true),
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }

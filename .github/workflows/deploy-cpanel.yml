@@ -67,6 +67,7 @@ jobs:
           SMS_IR_OTP_TEMPLATE_ID: ${{ secrets.SMS_IR_OTP_TEMPLATE_ID }}
           SMS_IR_ORDER_TEMPLATE_ID: ${{ secrets.SMS_IR_ORDER_TEMPLATE_ID }}
           SMS_IR_SHIPPING_TEMPLATE_ID: ${{ secrets.SMS_IR_SHIPPING_TEMPLATE_ID }}
+          SMS_IR_STATUS_TEMPLATE_ID: ${{ secrets.SMS_IR_STATUS_TEMPLATE_ID }}
           SMS_IR_LINE_NUMBER: ${{ secrets.SMS_IR_LINE_NUMBER }}
           CRON_SECRET_KEY: ${{ secrets.CRON_SECRET_KEY }}
         run: |
@@ -77,6 +78,7 @@ jobs:
               const otpTpl = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 368274) || 368274;
               const ordTpl = Number(process.env.SMS_IR_ORDER_TEMPLATE_ID || 169959) || 169959;
               const shpTpl = Number(process.env.SMS_IR_SHIPPING_TEMPLATE_ID || 316905) || 316905;
+              const stTpl  = Number(process.env.SMS_IR_STATUS_TEMPLATE_ID || 0) || 0;
               const line = esc(process.env.SMS_IR_LINE_NUMBER || "500033243106671");
               const apiKey = esc(process.env.SMS_IR_API_KEY);
               const php = [
@@ -89,6 +91,7 @@ jobs:
                 "    \x27template_id\x27          => " + otpTpl + ",",
                 "    \x27order_template_id\x27    => " + ordTpl + ",",
                 "    \x27shipping_template_id\x27 => " + shpTpl + ",",
+                "    \x27status_template_id\x27   => " + stTpl + ",",
                 "    \x27otp_param_name\x27       => \x27CODE\x27,",
                 "    \x27sender\x27               => \x27" + line + "\x27,",
                 "];",
