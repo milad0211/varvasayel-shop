@@ -43,6 +43,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  Unlock,
   Upload,
   UserCheck,
   Users,
@@ -95,6 +96,7 @@ import {
   ProductReview,
   SupportTicket,
   ThemeConfig,
+  TicketMessage,
 } from '../types';
 
 export type AdminSection =
@@ -435,7 +437,7 @@ export function AdminDashboardView({
   const [qaAnswerDrafts, setQaAnswerDrafts] = useState<Record<string, string>>({});
 
   // Support Tickets State
-  const [ticketFilter, setTicketFilter] = useState<'all' | 'pending' | 'answered'>('all');
+  const [ticketFilter, setTicketFilter] = useState<'all' | 'pending' | 'answered' | 'closed'>('all');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   // Coupons State (with global limit, per-customer limit, financial guardrails & usage analytics)
@@ -798,6 +800,40 @@ export function AdminDashboardView({
     () => tickets.filter((t) => t.status === 'pending').length,
     [tickets]
   );
+  const answeredTicketsCount = useMemo(
+    () => tickets.filter((t) => t.status === 'answered').length,
+    [tickets]
+  );
+  const closedTicketsCount = useMemo(
+    () => tickets.filter((t) => t.status === 'closed').length,
+    [tickets]
+  );
+
+  const getTicketThreadMessages = (tck: SupportTicket): TicketMessage[] => {
+    if (Array.isArray(tck.messages) && tck.messages.length > 0) {
+      return tck.messages;
+    }
+    const list: TicketMessage[] = [];
+    if (tck.userMessage && tck.userMessage.trim()) {
+      list.push({
+        id: `${tck.id}-init-user`,
+        sender: 'customer',
+        senderName: tck.customerName || 'مشتری',
+        text: tck.userMessage,
+        createdAt: tck.createdAt,
+      });
+    }
+    if (tck.adminReply && tck.adminReply.trim()) {
+      list.push({
+        id: `${tck.id}-init-admin`,
+        sender: 'admin',
+        senderName: `واحد پشتیبانی ${config.storeName}`,
+        text: tck.adminReply,
+        createdAt: tck.repliedAt || tck.createdAt,
+      });
+    }
+    return list;
+  };
   const pendingReviewsCount = useMemo(
     () => moderationReviews.filter((r) => r.status === 'pending').length,
     [moderationReviews]
@@ -2073,7 +2109,50 @@ export function AdminDashboardView({
     }
   };
 
+  const handleCloseOrReopenTicket = async (
+    ticket: SupportTicket,
+    mode: 'close' | 'reopen'
+  ) => {
+    const closingNote = mode === 'close' ? (replyDrafts[ticket.id] ?? '').trim() : '';
+    try {
+      const res = await fetch('/api/store.php?action=admin_reply_ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          ticketId: ticket.id,
+          mode,
+          adminReply: closingNote,
+          ticket,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.tickets)) {
+        onUpdateTickets(data.tickets);
+        if (closingNote) {
+          setReplyDrafts((prev) => ({ ...prev, [ticket.id]: '' }));
+        }
+        showToast(
+          mode === 'close'
+            ? `تیکت #${ticket.id} با موفقیت بسته شد و امکان ارسال پیام جدید برای مشتری قفل گردید ✓`
+            : `تیکت #${ticket.id} مجدداً بازگشایی شد و گفتگو فعال گردید ✓`
+        );
+        return;
+      }
+      showToast(data?.error || 'خطا در تغییر وضعیت بستن/بازگشایی تیکت.');
+    } catch {
+      showToast('خطا در ارتباط با سرور هنگام بستن/بازگشایی تیکت.');
+    }
+  };
+
   const handleToggleTicketStatus = async (ticket: SupportTicket) => {
+    if (ticket.status === 'closed') {
+      await handleCloseOrReopenTicket(ticket, 'reopen');
+      return;
+    }
     const nextStatus = ticket.status === 'answered' ? 'pending' : 'answered';
     try {
       const res = await fetch('/api/store.php?action=admin_reply_ticket', {
@@ -7021,19 +7100,15 @@ jobs:
                       [
                         ['all', `همه (${toPersianDigits(tickets.length)})`],
                         ['pending', `در انتظار پاسخ (${toPersianDigits(pendingTicketsCount)})`],
-                        [
-                          'answered',
-                          `پاسخ داده شده (${toPersianDigits(
-                            tickets.length - pendingTicketsCount
-                          )})`,
-                        ],
-                      ] as ['all' | 'pending' | 'answered', string][]
+                        ['answered', `پاسخ داده شده (${toPersianDigits(answeredTicketsCount)})`],
+                        ['closed', `بسته شده (${toPersianDigits(closedTicketsCount)})`],
+                      ] as ['all' | 'pending' | 'answered' | 'closed', string][]
                     ).map(([key, label]) => (
                       <button
                         key={key}
                         type="button"
                         onClick={() => setTicketFilter(key)}
-                        className={`rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition-colors ${
+                        className={`rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
                           ticketFilter === key
                             ? 'bg-[#6D28D9] text-white'
                             : 'bg-[#FAF9F6] text-slate-600 hover:bg-slate-100'
@@ -7053,11 +7128,15 @@ jobs:
                   <div className="space-y-4">
                     {filteredTickets.map((tck) => {
                       const draftValue = replyDrafts[tck.id] ?? '';
+                      const thread = getTicketThreadMessages(tck);
+                      const isClosed = tck.status === 'closed';
                       return (
                         <div
                           key={tck.id}
                           className={`rounded-3xl border p-4 sm:p-5 space-y-4 transition-all ${
-                            tck.status === 'pending'
+                            isClosed
+                              ? 'border-slate-300 bg-slate-50/80'
+                              : tck.status === 'pending'
                               ? 'border-amber-300 bg-amber-50/35'
                               : 'border-[#E2E8F0] bg-[#FAF9F6]'
                           }`}
@@ -7079,119 +7158,192 @@ jobs:
                                   سفارش مرتبط: {tck.orderCode}
                                 </span>
                               )}
+                              <span className="rounded-lg bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
+                                {toPersianDigits(thread.length)} پیام در گفتگو
+                              </span>
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => handleToggleTicketStatus(tck)}
-                                className={`rounded-full border px-3 py-1 text-[11px] font-extrabold transition-colors ${
-                                  tck.status === 'answered'
+                                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-extrabold transition-colors cursor-pointer ${
+                                  isClosed
+                                    ? 'bg-slate-200 border-slate-300 text-slate-700'
+                                    : tck.status === 'answered'
                                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                                     : 'bg-amber-100 border-amber-300 text-amber-900'
                                 }`}
                               >
-                                {tck.status === 'answered'
-                                  ? 'پاسخ داده شده ✓'
-                                  : 'در انتظار پاسخ کارشناس'}
+                                {isClosed && <Lock className="w-3 h-3" />}
+                                <span>
+                                  {isClosed
+                                    ? 'بسته شده'
+                                    : tck.status === 'answered'
+                                    ? 'پاسخ داده شده ✓'
+                                    : 'در انتظار پاسخ کارشناس'}
+                                </span>
                               </button>
+
+                              {isClosed ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCloseOrReopenTicket(tck, 'reopen')}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-700 px-3 py-1 text-[11px] font-extrabold transition-colors cursor-pointer"
+                                >
+                                  <Unlock className="w-3.5 h-3.5" />
+                                  <span>بازگشایی تیکت</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCloseOrReopenTicket(tck, 'close')}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 px-3 py-1 text-[11px] font-extrabold transition-colors cursor-pointer"
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                  <span>بستن تیکت</span>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => handleDeleteTicket(tck.id)}
                                 title="حذف تیکت"
-                                className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-white"
+                                className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-white cursor-pointer"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
                           </div>
 
-                          {/* Customer Message & Info */}
-                          <div className="rounded-2xl bg-white border border-slate-200/90 p-3.5 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                              <span>
-                                فرستنده:{' '}
-                                <strong className="text-[#141229]">
-                                  {tck.customerName || 'مشتری مهمان'}
-                                </strong>{' '}
-                                ({tck.customerPhone || 'ثبت نشده'})
-                              </span>
-                              <span>زمان ثبت: {tck.createdAt}</span>
-                            </div>
-                            <p className="text-xs sm:text-[13px] text-slate-800 leading-relaxed font-medium">
-                              {tck.userMessage}
-                            </p>
+                          {/* Customer Metadata Bar */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+                            <span>
+                              مشتری:{' '}
+                              <strong className="text-[#141229]">
+                                {tck.customerName || 'مشتری مهمان'}
+                              </strong>{' '}
+                              ({tck.customerPhone || 'ثبت نشده'})
+                            </span>
+                            <span>
+                              شروع تیکت: {tck.createdAt}
+                              {tck.closedAt ? ` · بسته شده در: ${tck.closedAt}` : ''}
+                            </span>
                           </div>
 
-                          {/* Existing Admin Reply (if answered) */}
-                          {tck.adminReply && (
-                            <div className="rounded-2xl bg-[#F0FDFA] border border-teal-200 p-3.5 space-y-1">
-                              <div className="flex items-center justify-between text-[11px] font-extrabold text-[#0F766E]">
-                                <span>پاسخ ثبت‌شده واحد پشتیبانی {config.storeName}:</span>
-                                <span>ارسال شده به پنل مشتری ✓</span>
-                              </div>
-                              <p className="text-xs text-slate-700 leading-relaxed">
-                                {tck.adminReply}
-                              </p>
-                            </div>
-                          )}
-
-                          {/* Admin Reply Input & 1-Click Quick Templates */}
-                          <div className="space-y-2.5 pt-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] font-bold text-slate-500 ml-1">
-                                پاسخ آماده سریع:
-                              </span>
-                              {[
-                                'مرسوله شما تحویل پست پیشتاز شده و کد رهگیری ۲۴ رقمی در بخش پیگیری سفارش درج گردیده است.',
-                                'درخواست تعویض/مرجوعی ۷ روزه شما تایید شد. هماهنگی پیک رایگان توسط پشتیبانی انجام می‌شود.',
-                                'تراکنش بانکی شما تایید شده و فاکتور رسمی خرید در پنل کاربری شما قابل چاپ می‌باشد.',
-                              ].map((tpl, i) => (
-                                <button
-                                  key={i}
-                                  type="button"
-                                  onClick={() =>
-                                    setReplyDrafts((prev) => ({
-                                      ...prev,
-                                      [tck.id]: tpl,
-                                    }))
-                                  }
-                                  className="rounded-lg bg-white hover:bg-[#EDE9FE] border border-slate-200 px-2.5 py-1 text-[10.5px] font-bold text-slate-600 hover:text-[#5B21B6] transition-colors"
+                          {/* Full Chronological Two-Way Chat Thread */}
+                          <div className="space-y-2.5">
+                            {thread.map((msg) => {
+                              const isAdminMsg = msg.sender === 'admin';
+                              return (
+                                <div
+                                  key={msg.id}
+                                  className={`flex ${isAdminMsg ? 'justify-end' : 'justify-start'}`}
                                 >
-                                  قالب آماده {toPersianDigits(i + 1)}
-                                </button>
-                              ))}
-                            </div>
+                                  <div
+                                    className={`max-w-[92%] sm:max-w-[82%] rounded-2xl border p-3.5 text-xs leading-relaxed space-y-1.5 ${
+                                      isAdminMsg
+                                        ? 'bg-[#F0FDFA] border-teal-200 text-slate-800 rounded-tl-md'
+                                        : 'bg-white border-slate-200 text-slate-800 rounded-tr-md shadow-2xs'
+                                    }`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-3 text-[10.5px]">
+                                      <strong
+                                        className={
+                                          isAdminMsg ? 'text-[#0F766E]' : 'text-[#5B21B6]'
+                                        }
+                                      >
+                                        {isAdminMsg
+                                          ? `پشتیبانی ${config.storeName}`
+                                          : msg.senderName || tck.customerName || 'مشتری'}
+                                      </strong>
+                                      {msg.createdAt && (
+                                        <span className="text-slate-400">{msg.createdAt}</span>
+                                      )}
+                                    </div>
+                                    <p className="whitespace-pre-line font-medium">{msg.text}</p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
 
-                            <div className="flex flex-col sm:flex-row gap-2">
-                              <input
-                                type="text"
-                                value={draftValue}
-                                onChange={(e) =>
-                                  setReplyDrafts((prev) => ({
-                                    ...prev,
-                                    [tck.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder={
-                                  tck.adminReply
-                                    ? 'ویرایش یا ارسال مجدد پاسخ به مشتری...'
-                                    : 'پاسخ رسمی پشتیبانی را اینجا بنویسید...'
-                                }
-                                className="ds-input flex-1 !bg-white px-3.5 py-2.5 text-xs"
-                              />
+                          {/* Admin Reply Input OR Closed Lock Banner */}
+                          {isClosed ? (
+                            <div className="rounded-2xl bg-slate-200/70 border border-slate-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-bold text-slate-700">
+                              <span className="inline-flex items-center gap-1.5">
+                                <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                                <span>
+                                  این تیکت بسته شده است و مشتری دیگر امکان ارسال پیام جدید در آن را ندارد.
+                                </span>
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => handleSendTicketReply(tck.id)}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 text-xs font-extrabold shrink-0 transition-colors"
+                                onClick={() => handleCloseOrReopenTicket(tck, 'reopen')}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#141229] hover:bg-[#6D28D9] text-white px-3.5 py-1.5 text-xs font-extrabold transition-colors cursor-pointer"
                               >
-                                <Send className="w-3.5 h-3.5" />
-                                <span>
-                                  {tck.adminReply ? 'بروزرسانی پاسخ' : 'ثبت و ارسال پاسخ'}
-                                </span>
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>بازگشایی مجدد تیکت</span>
                               </button>
                             </div>
-                          </div>
+                          ) : (
+                            <div className="space-y-2.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-bold text-slate-500 ml-1">
+                                  پاسخ آماده سریع:
+                                </span>
+                                {[
+                                  'مرسوله شما تحویل پست پیشتاز شده و کد رهگیری ۲۴ رقمی در بخش پیگیری سفارش درج گردیده است.',
+                                  'درخواست تعویض/مرجوعی ۷ روزه شما تایید شد. هماهنگی پیک رایگان توسط پشتیبانی انجام می‌شود.',
+                                  'تراکنش بانکی شما تایید شده و فاکتور رسمی خرید در پنل کاربری شما قابل چاپ می‌باشد.',
+                                ].map((tpl, i) => (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() =>
+                                      setReplyDrafts((prev) => ({
+                                        ...prev,
+                                        [tck.id]: tpl,
+                                      }))
+                                    }
+                                    className="rounded-lg bg-white hover:bg-[#EDE9FE] border border-slate-200 px-2.5 py-1 text-[10.5px] font-bold text-slate-600 hover:text-[#5B21B6] transition-colors cursor-pointer"
+                                  >
+                                    قالب آماده {toPersianDigits(i + 1)}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  type="text"
+                                  value={draftValue}
+                                  onChange={(e) =>
+                                    setReplyDrafts((prev) => ({
+                                      ...prev,
+                                      [tck.id]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                      e.preventDefault();
+                                      handleSendTicketReply(tck.id);
+                                    }
+                                  }}
+                                  placeholder="پاسخ جدید پشتیبانی را در ادامه گفتگو بنویسید..."
+                                  className="ds-input flex-1 !bg-white px-3.5 py-2.5 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!draftValue.trim()}
+                                  onClick={() => handleSendTicketReply(tck.id)}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white px-5 py-2.5 text-xs font-extrabold shrink-0 transition-colors cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>ارسال پاسخ در گفتگو</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}

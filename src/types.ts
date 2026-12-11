@@ -218,6 +218,14 @@ export interface CustomerAddress {
   isDefault: boolean;
 }
 
+export interface TicketMessage {
+  id: string;
+  sender: 'customer' | 'admin';
+  senderName?: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface SupportTicket {
   id: string;
   customerId?: string;
@@ -230,6 +238,9 @@ export interface SupportTicket {
   createdAt: string;
   userMessage: string;
   adminReply?: string;
+  repliedAt?: string;
+  closedAt?: string;
+  messages?: TicketMessage[];
 }
 
 export interface CustomerProfile {

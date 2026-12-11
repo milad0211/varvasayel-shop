@@ -174,12 +174,27 @@ function mergeTicketsById(
     if (!existing) {
       byId.set(tck.id, tck);
       orderedIds.push(tck.id);
+      continue;
+    }
+    const existingMsgCount = Array.isArray(existing.messages) ? existing.messages.length : 0;
+    const incomingMsgCount = Array.isArray(tck.messages) ? tck.messages.length : 0;
+    if (incomingMsgCount > existingMsgCount) {
+      byId.set(tck.id, {
+        ...existing,
+        ...tck,
+        messages: tck.messages,
+      });
     } else if (!existing.adminReply && tck.adminReply) {
       // Never drop an existing admin reply when merging with a stale local ticket copy
       byId.set(tck.id, {
         ...existing,
         adminReply: tck.adminReply,
-        status: tck.status === 'answered' ? 'answered' : existing.status,
+        status:
+          existing.status === 'closed'
+            ? 'closed'
+            : tck.status === 'answered'
+            ? 'answered'
+            : existing.status,
       });
     }
   }
@@ -915,7 +930,7 @@ export default function App() {
             }
           : {}),
         ...(Array.isArray(serverData.tickets)
-          ? { tickets: mergeTicketsById(serverData.tickets, prev.tickets || []) }
+          ? { tickets: serverData.tickets }
           : {}),
         ...(Array.isArray(serverData.wishlistIds)
           ? { wishlistIds: sanitizeWishlistIds(serverData.wishlistIds, true) }
@@ -953,7 +968,12 @@ export default function App() {
       }
     };
     const handleCrossTabOrderPing = (e: StorageEvent) => {
-      if (e.key === 'varvasayel_orders_sync_ping' || e.key === STORAGE_KEYS.orders) {
+      if (
+        e.key === 'varvasayel_orders_sync_ping' ||
+        e.key === 'varvasayel_tickets_sync_ping' ||
+        e.key === STORAGE_KEYS.orders ||
+        e.key === STORAGE_KEYS.tickets
+      ) {
         refreshCustomerDataNow();
       }
     };
@@ -1141,7 +1161,7 @@ export default function App() {
 
   const handleUpdateCustomerProfile = (updated: CustomerProfile) => {
     const syncedTickets = Array.isArray(updated.tickets)
-      ? mergeTicketsById(allTickets, updated.tickets)
+      ? mergeTicketsById(updated.tickets, allTickets)
       : allTickets;
     const normalizedUpdated: CustomerProfile = {
       ...updated,
@@ -1149,7 +1169,7 @@ export default function App() {
     };
     setCustomerProfile(normalizedUpdated);
     syncUpdatedProfileToAccount(normalizedUpdated);
-    if (Array.isArray(updated.tickets) && updated.tickets.length > 0) {
+    if (Array.isArray(updated.tickets)) {
       setAllTickets(syncedTickets);
       try {
         window.localStorage.setItem(
@@ -1159,7 +1179,6 @@ export default function App() {
       } catch {
         // Ignore
       }
-      pushStateToServerNow({ tickets: syncedTickets });
     }
   };
 
@@ -1447,9 +1466,11 @@ export default function App() {
 
   const handleUpdateTickets = (updatedTickets: SupportTicket[]) => {
     lastLocalMutationRef.current = Date.now();
+    suppressNextAutoPushRef.current = true;
     setAllTickets(updatedTickets);
     try {
       window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify(updatedTickets));
+      window.localStorage.setItem('varvasayel_tickets_sync_ping', String(Date.now()));
     } catch {
       // Ignore
     }
@@ -1459,9 +1480,7 @@ export default function App() {
         tickets: updatedTickets,
       };
       setCustomerProfile(updated);
-      syncUpdatedProfileToAccount(updated);
     }
-    pushStateToServerNow({ tickets: updatedTickets, forceOverwrite: true });
   };
 
   const handleSubmitReview = (review: ProductReview) => {

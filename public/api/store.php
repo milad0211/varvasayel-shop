@@ -3935,6 +3935,50 @@ if ($method === 'POST') {
         exit;
     }
 
+    // Helper to ensure every ticket has a canonical chronological two-way `messages` array (100% backwards-compatible)
+    $normalizeTicketThreadPhp = static function (array $tck): array {
+        $msgs = [];
+        if (isset($tck['messages']) && is_array($tck['messages']) && count($tck['messages']) > 0) {
+            foreach ($tck['messages'] as $idx => $m) {
+                if (!is_array($m)) continue;
+                $txt = trim((string)($m['text'] ?? ''));
+                if ($txt === '') continue;
+                $sender = (($m['sender'] ?? '') === 'admin') ? 'admin' : 'customer';
+                $msgs[] = [
+                    'id'         => trim((string)($m['id'] ?? '')) ?: ('msg-' . $idx . '-' . substr(md5($txt), 0, 6)),
+                    'sender'     => $sender,
+                    'senderName' => trim((string)($m['senderName'] ?? ($sender === 'admin' ? 'واحد پشتیبانی وروسایل' : ($tck['customerName'] ?? 'مشتری')))),
+                    'text'       => $txt,
+                    'createdAt'  => trim((string)($m['createdAt'] ?? ($tck['createdAt'] ?? ''))),
+                ];
+            }
+        }
+        if (empty($msgs)) {
+            $firstUserMsg = trim((string)($tck['userMessage'] ?? ''));
+            if ($firstUserMsg !== '') {
+                $msgs[] = [
+                    'id'         => 'msg-init-user',
+                    'sender'     => 'customer',
+                    'senderName' => trim((string)($tck['customerName'] ?? 'مشتری وروسایل')),
+                    'text'       => $firstUserMsg,
+                    'createdAt'  => trim((string)($tck['createdAt'] ?? '')),
+                ];
+            }
+            $legacyAdminReply = trim((string)($tck['adminReply'] ?? ''));
+            if ($legacyAdminReply !== '') {
+                $msgs[] = [
+                    'id'         => 'msg-init-admin',
+                    'sender'     => 'admin',
+                    'senderName' => 'واحد پشتیبانی وروسایل',
+                    'text'       => $legacyAdminReply,
+                    'createdAt'  => trim((string)($tck['repliedAt'] ?? $tck['createdAt'] ?? '')),
+                ];
+            }
+        }
+        $tck['messages'] = $msgs;
+        return $tck;
+    };
+
     // 7G-1. CUSTOMER SUPPORT TICKET SUBMISSION IN PDO (?action=submit_ticket)
     if ($action === 'submit_ticket') {
         $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
@@ -3956,19 +4000,30 @@ if ($method === 'POST') {
         $resolvedTicketPhone = $authSession !== null && $authSession['phone'] !== ''
             ? (string)$authSession['phone']
             : mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24);
+        $customerDisplayName = mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100);
+        $createdAtFa = !isPlaceholderNowLabel((string)($rawTicket['createdAt'] ?? ''))
+            ? mb_substr(trim(strip_tags((string)$rawTicket['createdAt'])), 0, 48)
+            : formatMysqlTimestampToJalaliTehran(null, true);
         $ticketToSave = [
             'id'            => trim((string)($rawTicket['id'] ?? '')) ?: ('TCK-' . mt_rand(5000, 9999)),
             'customerId'    => $authSession !== null ? (string)$authSession['customerId'] : '',
             'subject'       => $subject,
             'department'    => $dept,
             'orderCode'     => !empty($rawTicket['orderCode']) ? mb_substr(trim(strip_tags((string)$rawTicket['orderCode'])), 0, 40) : null,
-            'customerName'  => mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100),
+            'customerName'  => $customerDisplayName,
             'customerPhone' => $resolvedTicketPhone,
             'status'        => 'pending',
-            'createdAt'     => !isPlaceholderNowLabel((string)($rawTicket['createdAt'] ?? ''))
-                ? mb_substr(trim(strip_tags((string)$rawTicket['createdAt'])), 0, 48)
-                : formatMysqlTimestampToJalaliTehran(null, true),
+            'createdAt'     => $createdAtFa,
             'userMessage'   => $userMessage,
+            'messages'      => [
+                [
+                    'id'         => 'msg-' . bin2hex(random_bytes(5)),
+                    'sender'     => 'customer',
+                    'senderName' => $customerDisplayName,
+                    'text'       => $userMessage,
+                    'createdAt'  => $createdAtFa,
+                ],
+            ],
         ];
 
         $tickets = pdoGetSetting($pdo, 'tickets', []);
@@ -3978,6 +4033,106 @@ if ($method === 'POST') {
         pdoSetSetting($pdo, $dbDriver, 'tickets', $filtered);
 
         echo json_encode(['ok' => true, 'ticket' => $ticketToSave], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 7G-1B. AUTHENTICATED CUSTOMER FOLLOW-UP REPLY ON AN EXISTING OPEN TICKET (?action=customer_reply_ticket)
+    if ($action === 'customer_reply_ticket') {
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        if ($authSession === null) {
+            http_response_code(401);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'UNAUTHORIZED',
+                'error' => 'برای ارسال پاسخ در تیکت، لطفاً ابتدا وارد حساب کاربری خود شوید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $ticketId = trim((string)($body['ticketId'] ?? ''));
+        $replyMsg = mb_substr(trim(strip_tags((string)($body['message'] ?? $body['text'] ?? ''))), 0, 2000);
+        if ($ticketId === '' || $replyMsg === '') {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'error' => 'شناسه تیکت و متن پیام الزامی است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $myCid = (string)$authSession['customerId'];
+        $myPh = (string)$authSession['phone'];
+        $myName = is_array($authSession['customerRow'] ?? null) && !empty($authSession['customerRow']['full_name'])
+            ? (string)$authSession['customerRow']['full_name']
+            : 'مشتری وروسایل';
+
+        $tickets = pdoGetSetting($pdo, 'tickets', []);
+        if (!is_array($tickets)) $tickets = [];
+
+        $foundIndex = -1;
+        foreach ($tickets as $idx => $tck) {
+            if (is_array($tck) && (string)($tck['id'] ?? '') === $ticketId) {
+                $foundIndex = $idx;
+                break;
+            }
+        }
+        if ($foundIndex < 0) {
+            http_response_code(404);
+            echo json_encode(['ok' => false, 'error' => 'تیکت مورد نظر یافت نشد.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $targetTck = $tickets[$foundIndex];
+        // Strict Anti-IDOR ownership check
+        $tckCid = trim((string)($targetTck['customerId'] ?? ''));
+        $tckPh = normalizeIranPhonePhp((string)($targetTck['customerPhone'] ?? ''));
+        $ownsTicket = ($tckCid !== '')
+            ? ($myCid !== '' && $tckCid === $myCid)
+            : ($myPh !== '' && $tckPh !== '' && $tckPh === $myPh);
+        if (!$ownsTicket) {
+            http_response_code(403);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'CROSS_ACCOUNT_TICKET_FORBIDDEN',
+                'error' => 'دسترسی غیرمجاز: شما فقط مجاز به ارسال پیام در تیکت‌های حساب کاربری خودتان هستید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if ((string)($targetTck['status'] ?? '') === 'closed') {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'TICKET_CLOSED',
+                'error' => 'این تیکت توسط واحد پشتیبانی بسته شده است و امکان ارسال پیام جدید در آن وجود ندارد. در صورت نیاز تیکت جدید ثبت کنید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $targetTck = $normalizeTicketThreadPhp($targetTck);
+        $nowFa = formatMysqlTimestampToJalaliTehran(null, true);
+        $targetTck['messages'][] = [
+            'id'         => 'msg-' . bin2hex(random_bytes(5)),
+            'sender'     => 'customer',
+            'senderName' => $myName,
+            'text'       => $replyMsg,
+            'createdAt'  => $nowFa,
+        ];
+        if ($tckCid === '' && $myCid !== '') {
+            $targetTck['customerId'] = $myCid;
+        }
+        $targetTck['status'] = 'pending';
+        $targetTck['updatedAt'] = $nowFa;
+
+        // Move active conversation to top of Admin queue
+        array_splice($tickets, $foundIndex, 1);
+        array_unshift($tickets, $targetTck);
+        pdoSetSetting($pdo, $dbDriver, 'tickets', $tickets);
+
+        echo json_encode([
+            'ok'     => true,
+            'ticket' => $targetTck,
+        ], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
@@ -4728,7 +4883,7 @@ if ($method === 'POST') {
         exit;
     }
 
-    // 7H-5) ADMIN-ONLY ATOMIC TICKET REPLY / STATUS / DELETE (?action=admin_reply_ticket)
+    // 7H-5) ADMIN-ONLY ATOMIC TICKET REPLY / CLOSE / REOPEN / STATUS / DELETE (?action=admin_reply_ticket)
     if ($action === 'admin_reply_ticket') {
         $token = getRequestAdminToken($body);
         if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
@@ -4738,8 +4893,8 @@ if ($method === 'POST') {
         }
         $ticketId = trim((string)($body['ticketId'] ?? ''));
         $mode = trim((string)($body['mode'] ?? 'reply'));
-        $replyText = trim((string)($body['adminReply'] ?? ''));
-        $nextStatus = in_array($body['status'] ?? '', ['pending', 'answered'], true)
+        $replyText = mb_substr(trim(strip_tags((string)($body['adminReply'] ?? ''))), 0, 2000);
+        $nextStatus = in_array($body['status'] ?? '', ['pending', 'answered', 'closed'], true)
             ? (string)$body['status']
             : ($replyText !== '' ? 'answered' : 'pending');
 
@@ -4748,11 +4903,59 @@ if ($method === 'POST') {
             echo json_encode(['ok' => false, 'error' => 'شناسه تیکت مشخص نشده است.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
+        if ($mode === 'reply' && $replyText === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'لطفاً متن پاسخ را وارد نمایید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
 
         $existingTickets = pdoGetSetting($pdo, 'tickets', []);
         if (!is_array($existingTickets)) {
             $existingTickets = [];
         }
+
+        $nowFa = formatMysqlTimestampToJalaliTehran(date('Y-m-d H:i:s'), true);
+        $applyAdminMutation = static function (array $tck) use ($mode, $replyText, $nextStatus, $nowFa, $normalizeTicketThreadPhp): array {
+            $tck = $normalizeTicketThreadPhp($tck);
+            if ($mode === 'reply') {
+                $tck['messages'][] = [
+                    'id'         => 'msg-' . bin2hex(random_bytes(5)),
+                    'sender'     => 'admin',
+                    'senderName' => 'واحد پشتیبانی وروسایل',
+                    'text'       => $replyText,
+                    'createdAt'  => $nowFa,
+                ];
+                $tck['adminReply'] = $replyText;
+                $tck['status'] = 'answered';
+                $tck['repliedAt'] = $nowFa;
+                unset($tck['closedAt']);
+            } elseif ($mode === 'close') {
+                if ($replyText !== '') {
+                    $tck['messages'][] = [
+                        'id'         => 'msg-' . bin2hex(random_bytes(5)),
+                        'sender'     => 'admin',
+                        'senderName' => 'واحد پشتیبانی وروسایل',
+                        'text'       => $replyText,
+                        'createdAt'  => $nowFa,
+                    ];
+                    $tck['adminReply'] = $replyText;
+                    $tck['repliedAt'] = $nowFa;
+                }
+                $tck['status'] = 'closed';
+                $tck['closedAt'] = $nowFa;
+            } elseif ($mode === 'reopen') {
+                $tck['status'] = 'pending';
+                unset($tck['closedAt']);
+            } elseif ($mode === 'status') {
+                $tck['status'] = $nextStatus;
+                if ($nextStatus === 'closed') {
+                    $tck['closedAt'] = $nowFa;
+                } else {
+                    unset($tck['closedAt']);
+                }
+            }
+            return $tck;
+        };
 
         $found = false;
         $updatedTickets = [];
@@ -4763,27 +4966,14 @@ if ($method === 'POST') {
                 if ($mode === 'delete') {
                     continue;
                 }
-                if ($mode === 'reply') {
-                    $tck['adminReply'] = $replyText;
-                    $tck['status'] = 'answered';
-                    $tck['repliedAt'] = formatMysqlTimestampToJalaliTehran(date('Y-m-d H:i:s'), true);
-                } elseif ($mode === 'status') {
-                    $tck['status'] = $nextStatus;
-                }
+                $tck = $applyAdminMutation($tck);
             }
             $updatedTickets[] = $tck;
         }
 
         // If ticket existed only in admin memory (e.g. submitted just now), upsert full ticket payload if supplied
         if (!$found && $mode !== 'delete' && isset($body['ticket']) && is_array($body['ticket']) && !empty($body['ticket']['id'])) {
-            $incomingTck = $body['ticket'];
-            if ($mode === 'reply') {
-                $incomingTck['adminReply'] = $replyText;
-                $incomingTck['status'] = 'answered';
-                $incomingTck['repliedAt'] = formatMysqlTimestampToJalaliTehran(date('Y-m-d H:i:s'), true);
-            } elseif ($mode === 'status') {
-                $incomingTck['status'] = $nextStatus;
-            }
+            $incomingTck = $applyAdminMutation($body['ticket']);
             array_unshift($updatedTickets, $incomingTck);
         }
 

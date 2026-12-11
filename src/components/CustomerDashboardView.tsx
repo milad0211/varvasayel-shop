@@ -13,6 +13,7 @@ import {
   Heart,
   HelpCircle,
   ImagePlus,
+  Lock,
   LogOut,
   MapPin,
   MessageSquarePlus,
@@ -22,6 +23,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Send,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -42,6 +44,7 @@ import {
   Product,
   SupportTicket,
   ThemeConfig,
+  TicketMessage,
 } from '../types';
 import {
   formatToman,
@@ -525,7 +528,7 @@ export function CustomerDashboardView({
   const [addrPostalCode, setAddrPostalCode] = useState('');
   const [addrFull, setAddrFull] = useState('');
 
-  // New Support Ticket Form State
+  // New Support Ticket Form & Two-Way Thread Reply State
   const [showTicketForm, setShowTicketForm] = useState(false);
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketDept, setTicketDept] = useState<SupportTicket['department']>('tracking');
@@ -534,6 +537,37 @@ export function CustomerDashboardView({
   );
   const [ticketMsg, setTicketMsg] = useState('');
   const [ticketSavedToast, setTicketSavedToast] = useState(false);
+  const [ticketReplyDrafts, setTicketReplyDrafts] = useState<Record<string, string>>({});
+  const [sendingTicketReplyId, setSendingTicketReplyId] = useState<string | null>(null);
+  const [ticketReplyFeedback, setTicketReplyFeedback] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
+
+  const getTicketThreadMessages = (tck: SupportTicket): TicketMessage[] => {
+    if (Array.isArray(tck.messages) && tck.messages.length > 0) {
+      return tck.messages;
+    }
+    const list: TicketMessage[] = [];
+    if (tck.userMessage && tck.userMessage.trim()) {
+      list.push({
+        id: `${tck.id}-init-user`,
+        sender: 'customer',
+        senderName: tck.customerName || customer.fullName || 'شما',
+        text: tck.userMessage,
+        createdAt: tck.createdAt,
+      });
+    }
+    if (tck.adminReply && tck.adminReply.trim()) {
+      list.push({
+        id: `${tck.id}-init-admin`,
+        sender: 'admin',
+        senderName: `واحد پشتیبانی ${config.storeName}`,
+        text: tck.adminReply,
+        createdAt: tck.repliedAt || tck.createdAt,
+      });
+    }
+    return list;
+  };
 
   const wishlistedProducts = products.filter((p) => wishlistIds.includes(p.id));
 
@@ -766,10 +800,17 @@ export function CustomerDashboardView({
     });
   };
 
-  const handleCreateTicket = (e: FormEvent) => {
+  const handleCreateTicket = async (e: FormEvent) => {
     e.preventDefault();
     if (!ticketSubject.trim() || !ticketMsg.trim()) return;
-    const newTicket: SupportTicket = {
+    const nowLabel = new Intl.DateTimeFormat('fa-IR', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date());
+    const draftTicket: SupportTicket = {
       id: `TCK-${Math.floor(4200 + Math.random() * 5000)}`,
       customerId: customer.id,
       subject: ticketSubject.trim(),
@@ -778,38 +819,119 @@ export function CustomerDashboardView({
       customerName: customer.fullName,
       customerPhone: myNormPhone ? toPersianDigits(myNormPhone) : customer.email || '—',
       status: 'pending',
-      createdAt: new Intl.DateTimeFormat('fa-IR', {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date()),
+      createdAt: nowLabel,
       userMessage: ticketMsg.trim(),
+      messages: [
+        {
+          id: `msg-${Date.now()}`,
+          sender: 'customer',
+          senderName: customer.fullName,
+          text: ticketMsg.trim(),
+          createdAt: nowLabel,
+        },
+      ],
     };
-    const nextTickets = [newTicket, ...customerTickets];
+
+    let savedTicket: SupportTicket = draftTicket;
+    try {
+      const tTok = getCustomerSessionToken();
+      const tHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (tTok) tHeaders.Authorization = `Bearer ${tTok}`;
+      const res = await fetch('/api/store.php?action=submit_ticket', {
+        method: 'POST',
+        credentials: 'include',
+        headers: tHeaders,
+        body: JSON.stringify({ ticket: draftTicket }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.ticket) {
+        savedTicket = data.ticket as SupportTicket;
+      }
+    } catch {
+      // Fallback to local ticket if offline
+    }
+
+    const nextTickets = [savedTicket, ...customerTickets.filter((t) => t.id !== savedTicket.id)];
     onUpdateCustomer({
       ...customer,
       addresses: customerAddresses,
       tickets: nextTickets,
-    });
-    // Also persist directly to server via authenticated customer ticket endpoint
-    const tTok = getCustomerSessionToken();
-    const tHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (tTok) tHeaders.Authorization = `Bearer ${tTok}`;
-    fetch('/api/store.php?action=submit_ticket', {
-      method: 'POST',
-      credentials: 'include',
-      headers: tHeaders,
-      body: JSON.stringify({ ticket: newTicket }),
-    }).catch(() => {
-      // ignore if offline
     });
     setTicketSubject('');
     setTicketMsg('');
     setShowTicketForm(false);
     setTicketSavedToast(true);
     window.setTimeout(() => setTicketSavedToast(false), 3000);
+  };
+
+  const handleSendCustomerTicketReply = async (tck: SupportTicket) => {
+    if (tck.status === 'closed') return;
+    const textVal = (ticketReplyDrafts[tck.id] ?? '').trim();
+    if (!textVal) return;
+
+    setSendingTicketReplyId(tck.id);
+    setTicketReplyFeedback((prev) => {
+      const next = { ...prev };
+      delete next[tck.id];
+      return next;
+    });
+
+    try {
+      const token = getCustomerSessionToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/store.php?action=customer_reply_ticket', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          ticketId: tck.id,
+          message: textVal,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.ticket) {
+        const updatedTck = data.ticket as SupportTicket;
+        const nextTickets = [
+          updatedTck,
+          ...customerTickets.filter((item) => item.id !== updatedTck.id),
+        ];
+        onUpdateCustomer({
+          ...customer,
+          addresses: customerAddresses,
+          tickets: nextTickets,
+        });
+        setTicketReplyDrafts((prev) => ({ ...prev, [tck.id]: '' }));
+        setTicketReplyFeedback((prev) => ({
+          ...prev,
+          [tck.id]: {
+            ok: true,
+            text: 'پیام شما در ادامه همین گفتگو ثبت شد و برای کارشناس پشتیبانی ارسال گردید ✓',
+          },
+        }));
+      } else {
+        setTicketReplyFeedback((prev) => ({
+          ...prev,
+          [tck.id]: {
+            ok: false,
+            text: data?.error || 'خطا در ارسال پیام در تیکت. لطفاً مجدداً تلاش کنید.',
+          },
+        }));
+        if (data?.code === 'TICKET_CLOSED') {
+          onRefreshCustomerOrders?.();
+        }
+      }
+    } catch {
+      setTicketReplyFeedback((prev) => ({
+        ...prev,
+        [tck.id]: {
+          ok: false,
+          text: 'خطا در ارتباط با سرور برای ارسال پیام.',
+        },
+      }));
+    } finally {
+      setSendingTicketReplyId(null);
+    }
   };
 
   const handleCopyCoupon = async (code: string) => {
@@ -2431,60 +2553,161 @@ export function CustomerDashboardView({
                   </div>
                 )}
 
-                <div className="space-y-3.5">
-                  {customerTickets.map((tck) => (
-                    <div
-                      key={tck.id}
-                      className="rounded-2xl border border-[#E8E6F2] bg-[#FAF9F6] p-4 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-num text-xs font-black text-[#6D28D9]">
-                            #{tck.id}
-                          </span>
-                          <h3 className="text-xs sm:text-sm font-black text-[#141229]">
-                            {tck.subject}
-                          </h3>
-                          {tck.orderCode && (
-                            <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-mono-num text-slate-600">
-                              سفارش: {tck.orderCode}
+                <div className="space-y-4">
+                  {customerTickets.map((tck) => {
+                    const thread = getTicketThreadMessages(tck);
+                    const isClosed = tck.status === 'closed';
+                    const replyDraft = ticketReplyDrafts[tck.id] ?? '';
+                    const isSendingReply = sendingTicketReplyId === tck.id;
+                    const fb = ticketReplyFeedback[tck.id];
+
+                    return (
+                      <div
+                        key={tck.id}
+                        className={`rounded-3xl border p-4 sm:p-5 space-y-4 ${
+                          isClosed
+                            ? 'border-slate-200 bg-slate-50/80'
+                            : 'border-[#E8E6F2] bg-[#FAF9F6]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/70">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono-num text-xs font-black text-[#6D28D9] bg-[#EDE9FE] px-2.5 py-0.5 rounded-lg">
+                              #{tck.id}
                             </span>
-                          )}
-                        </div>
-                        <span
-                          className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
-                            tck.status === 'answered'
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                              : 'bg-amber-50 border-amber-200 text-amber-800'
-                          }`}
-                        >
-                          {tck.status === 'answered'
-                            ? 'پاسخ داده شده ✓'
-                            : 'در انتظار پاسخ کارشناس'}
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-slate-700 leading-relaxed">
-                        {tck.userMessage}
-                      </p>
-
-                      {tck.adminReply ? (
-                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5 text-xs text-slate-800 leading-relaxed space-y-1">
-                          <strong className="text-[#0F766E] flex items-center gap-1.5">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <h3 className="text-xs sm:text-sm font-black text-[#141229]">
+                              {tck.subject}
+                            </h3>
+                            {tck.orderCode && (
+                              <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-mono-num text-slate-600">
+                                سفارش: {tck.orderCode}
+                              </span>
+                            )}
+                            <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
+                              {toPersianDigits(thread.length)} پیام در گفتگو
+                            </span>
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                              isClosed
+                                ? 'bg-slate-200/80 border-slate-300 text-slate-700'
+                                : tck.status === 'answered'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-amber-50 border-amber-200 text-amber-800'
+                            }`}
+                          >
+                            {isClosed && <Lock className="w-3 h-3" />}
                             <span>
-                              پاسخ واحد پشتیبانی {config.storeName} ({toPersianDigits(config.supportPhone)}):
+                              {isClosed
+                                ? 'بسته شده'
+                                : tck.status === 'answered'
+                                ? 'پاسخ داده شده ✓'
+                                : 'در انتظار پاسخ کارشناس'}
                             </span>
-                          </strong>
-                          <p className="whitespace-pre-line">{tck.adminReply}</p>
+                          </span>
                         </div>
-                      ) : (
-                        <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-2.5 text-[11px] font-medium text-amber-900">
-                          این تیکت در صف بررسی واحد پشتیبانی قرار دارد و پاسخ کارشناس به‌صورت لحظه‌ای در همین بخش نمایش داده می‌شود.
+
+                        {/* Chronological Two-Way Chat Thread */}
+                        <div className="space-y-2.5">
+                          {thread.map((msg) => {
+                            const isAdminMsg = msg.sender === 'admin';
+                            return (
+                              <div
+                                key={msg.id}
+                                className={`flex ${isAdminMsg ? 'justify-end' : 'justify-start'}`}
+                              >
+                                <div
+                                  className={`max-w-[92%] sm:max-w-[82%] rounded-2xl border p-3.5 text-xs leading-relaxed space-y-1.5 ${
+                                    isAdminMsg
+                                      ? 'bg-emerald-50/90 border-emerald-200 text-slate-800 rounded-tl-md'
+                                      : 'bg-white border-[#DDD6FE] text-slate-800 rounded-tr-md shadow-2xs'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-3 text-[10.5px]">
+                                    <strong
+                                      className={`flex items-center gap-1 ${
+                                        isAdminMsg ? 'text-[#0F766E]' : 'text-[#5B21B6]'
+                                      }`}
+                                    >
+                                      {isAdminMsg && (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                      )}
+                                      <span>
+                                        {isAdminMsg
+                                          ? `پشتیبانی ${config.storeName} (${toPersianDigits(config.supportPhone)})`
+                                          : 'شما'}
+                                      </span>
+                                    </strong>
+                                    {msg.createdAt && (
+                                      <span className="text-slate-400 font-medium">
+                                        {msg.createdAt}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="whitespace-pre-line">{msg.text}</p>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {/* Follow-Up Reply Composer (Open Tickets) OR Closed Lock Notice */}
+                        {isClosed ? (
+                          <div className="rounded-2xl bg-slate-200/60 border border-slate-300/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span>
+                                این تیکت توسط واحد پشتیبانی بسته شده است{tck.closedAt ? ` (${tck.closedAt})` : ''}. برای موضوع جدید، تیکت جدید ثبت فرمایید.
+                              </span>
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={replyDraft}
+                                onChange={(e) =>
+                                  setTicketReplyDrafts((prev) => ({
+                                    ...prev,
+                                    [tck.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    handleSendCustomerTicketReply(tck);
+                                  }
+                                }}
+                                placeholder="پیام یا پاسخ تکمیلی خود را در ادامه همین تیکت بنویسید..."
+                                className="ds-input flex-1 !bg-white px-3.5 py-2.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSendingReply || !replyDraft.trim()}
+                                onClick={() => handleSendCustomerTicketReply(tck)}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-50 text-white px-4 py-2.5 text-xs font-extrabold shrink-0 transition-colors cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>
+                                  {isSendingReply ? 'در حال ارسال...' : 'ارسال پاسخ در همین تیکت'}
+                                </span>
+                              </button>
+                            </div>
+                            {fb && (
+                              <p
+                                className={`text-[11px] font-bold ${
+                                  fb.ok ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                • {fb.text}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
