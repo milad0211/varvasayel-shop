@@ -365,7 +365,7 @@ export async function updateCustomerAccountPassword(
   }
 }
 
-interface LockoutState {
+export interface LockoutState {
   failedCount: number;
   lockedUntil: number;
 }

@@ -43,7 +43,7 @@ import {
   setLockoutState,
   evaluatePasswordStrength,
 } from '../utils/customerAuthHelpers';
-import type { RegisteredCustomerAccount } from '../utils/customerAuthHelpers';
+import type { LockoutState, RegisteredCustomerAccount } from '../utils/customerAuthHelpers';
 export * from '../utils/customerAuthHelpers';
 
 interface CustomerAuthViewProps {
