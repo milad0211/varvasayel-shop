@@ -26,6 +26,7 @@ import {
   toPersianDigits,
 } from '../utils/format';
 import { SafeImage } from './SafeImage';
+import { getProductHref } from '../utils/urlRouter';
 
 interface BlogViewProps {
   config: ThemeConfig;
@@ -96,6 +97,71 @@ export const BlogView: React.FC<BlogViewProps> = ({
     () => posts.find((p) => p.id === activePostId) ?? null,
     [posts, activePostId]
   );
+
+  const productsById = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [products]);
+
+  const renderInlineText = (rawText: string): React.ReactNode => {
+    const text = rawText || '';
+    if (!text.includes('[[product:')) return text;
+    const nodes: React.ReactNode[] = [];
+    const regex = /\[\[product:([^|\]]+)\|([^\]]+)\]\]/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let tokenIdx = 0;
+    while ((match = regex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(text.slice(lastIndex, match.index));
+      }
+      const prodId = match[1].trim();
+      const anchorText = match[2].trim();
+      const linkedProduct = productsById.get(prodId);
+      if (linkedProduct) {
+        nodes.push(
+          <a
+            key={`inline-prod-${prodId}-${tokenIdx++}`}
+            href={getProductHref(linkedProduct)}
+            onClick={(e) => {
+              e.preventDefault();
+              onSelectProduct(linkedProduct);
+            }}
+            className="font-extrabold text-[#5B21B6] underline decoration-[#C4B5FD] decoration-2 underline-offset-4 hover:text-[#0D9488] hover:decoration-[#0D9488] transition-colors"
+            title={`مشاهده مشخصات و قیمت ${linkedProduct.title}`}
+          >
+            {anchorText}
+          </a>
+        );
+      } else {
+        nodes.push(anchorText);
+      }
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < text.length) {
+      nodes.push(text.slice(lastIndex));
+    }
+    return nodes;
+  };
+
+  const renderRichParagraphs = (rawText: string, className: string) => {
+    const paragraphs = (rawText || '')
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return (
+      <div className="space-y-4">
+        {paragraphs.map((para, idx) => (
+          <p key={idx} className={className}>
+            {renderInlineText(para)}
+          </p>
+        ))}
+      </div>
+    );
+  };
 
   const handleOpenArticle = (postId: string) => {
     setActivePostId(postId);
@@ -262,9 +328,10 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 <BookOpen className="w-4 h-4" />
                 <span>مقدمه و بررسی تخصصی</span>
               </div>
-              <p className="text-sm sm:text-base leading-8 text-slate-700 font-medium">
-                {activePost.content}
-              </p>
+              {renderRichParagraphs(
+                activePost.content,
+                'text-sm sm:text-base leading-8 text-slate-700 font-medium'
+              )}
             </div>
 
             {/* Structured Sections + Comparison Tables */}
@@ -279,19 +346,20 @@ export const BlogView: React.FC<BlogViewProps> = ({
                   <span>{sec.heading}</span>
                 </h2>
 
-                <p className="text-sm sm:text-[15px] leading-8 text-slate-600">
-                  {sec.body}
-                </p>
+                {renderRichParagraphs(
+                  sec.body,
+                  'text-sm sm:text-[15px] leading-8 text-slate-600'
+                )}
 
                 {sec.bullets && sec.bullets.length > 0 && (
                   <ul className="space-y-2.5 rounded-2xl bg-[#FAF9FF] border border-[#EDE9FE] p-4 sm:p-5">
-                    {sec.bullets.map((bullet) => (
+                    {sec.bullets.map((bullet, bIdx) => (
                       <li
-                        key={bullet}
+                        key={`${sec.id}-b-${bIdx}`}
                         className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 leading-relaxed font-medium"
                       >
                         <CheckCircle2 className="w-4 h-4 text-[#0D9488] shrink-0 mt-1" />
-                        <span>{bullet}</span>
+                        <span>{renderInlineText(bullet)}</span>
                       </li>
                     ))}
                   </ul>
@@ -317,7 +385,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                             {row.label}
                           </div>
                           <div className="sm:col-span-8 text-slate-700 font-medium">
-                            {row.value}
+                            {renderInlineText(row.value)}
                           </div>
                         </div>
                       ))}
@@ -355,9 +423,10 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 </span>
                 <span>جمع‌بندی و توصیه نهایی خرید</span>
               </div>
-              <p className="text-xs sm:text-sm leading-7 text-slate-700 font-medium">
-                {activePost.conclusion}
-              </p>
+              {renderRichParagraphs(
+                activePost.conclusion,
+                'text-xs sm:text-sm leading-7 text-slate-700 font-medium'
+              )}
             </div>
 
             {/* Article-Specific SEO FAQs */}
@@ -388,7 +457,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                         </button>
                         {isOpen && (
                           <p className="mt-2.5 pt-2.5 border-t border-slate-200/70 text-xs sm:text-sm text-slate-600 leading-7">
-                            {faq.a}
+                            {renderInlineText(faq.a)}
                           </p>
                         )}
                       </div>

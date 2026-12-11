@@ -40,26 +40,46 @@ $staticRoutes = [
     ['loc' => $baseUrl . '/privacy',               'changefreq' => 'monthly', 'priority' => '0.5'],
 ];
 
-$blogSlugs = [
-    'yalda-1405-best-practical-gifts-buying-guide',
-    'winter-1405-heater-humidifier-health-buying-guide',
-    'black-friday-iran-shopping-guide',
-    'best-gadgets-black-friday-deals',
-    'car-emergency-and-smart-accessories-checklist',
-    'smart-home-kitchen-practical-gadgets-guide',
-    'best-midrange-smartphones-buying-guide',
-    'best-fast-car-chargers-and-holders-guide',
-    'smart-home-and-kitchen-gadgets-guide',
-    'home-health-monitoring-blood-pressure-smartwatch',
-    'smart-kitchen-gadgets-buying-guide-pro',
-    'car-emergency-and-cleaning-accessories-checklist',
-    'water-saving-turbo-shower-head-review',
-    'home-blood-pressure-monitor-accuracy-guide',
-    'camping-solar-flashlight-and-thermos-guide',
-    'high-pressure-car-wash-spray-nozzle-guide',
-    'car-interior-organizer-accessories-guide',
-    'fascial-gun-muscle-massager-neck-heat-pad-guide',
-];
+$blogSlugDates = [];
+$blogSsrFile = __DIR__ . '/blog_posts_ssr.json';
+if (is_file($blogSsrFile)) {
+    $rawBlogJson = @file_get_contents($blogSsrFile);
+    $decodedBlogs = is_string($rawBlogJson) ? json_decode($rawBlogJson, true) : null;
+    if (is_array($decodedBlogs)) {
+        foreach ($decodedBlogs as $bp) {
+            if (is_array($bp) && !empty($bp['slug'])) {
+                $s = trim((string)$bp['slug']);
+                $d = trim((string)($bp['dateIso'] ?? $today));
+                $blogSlugDates[$s] = (preg_match('/^\d{4}-\d{2}-\d{2}/', $d, $dm)) ? $dm[0] : $today;
+            }
+        }
+    }
+}
+
+if (empty($blogSlugDates)) {
+    $fallbackSlugs = [
+        'turbo-jet-fan-48v-buying-guide-car-home-cleaning',
+        'wireless-bulb-security-camera-v380-a9-buying-setup-guide',
+        'home-cordless-drill-47pcs-socket-wrench-toolbox-buying-guide',
+        'yalda-1405-best-practical-gifts-buying-guide',
+        'winter-1405-heater-humidifier-health-buying-guide',
+        'black-friday-iran-shopping-guide',
+        'best-gadgets-black-friday-deals',
+        'best-midrange-smartphones-buying-guide',
+        'best-fast-car-chargers-and-holders-guide',
+        'car-emergency-and-smart-accessories-checklist',
+        'high-pressure-car-wash-spray-nozzle-guide',
+        'car-interior-organizer-accessories-guide',
+        'smart-home-and-kitchen-gadgets-guide',
+        'home-health-monitoring-blood-pressure-smartwatch',
+        'smart-home-kitchen-practical-gadgets-guide',
+        'fascial-gun-muscle-massager-neck-heat-pad-guide',
+    ];
+    foreach ($fallbackSlugs as $s) {
+        $blogSlugDates[$s] = $today;
+    }
+}
+$blogSlugs = array_keys($blogSlugDates);
 
 $products = [];
 try {
@@ -118,11 +138,12 @@ foreach ($staticRoutes as $route) {
 // 2. Blog Posts
 foreach ($blogSlugs as $slug) {
     $loc = $baseUrl . '/blog/' . rawurlencode($slug);
+    $bLastmod = $blogSlugDates[$slug] ?? $today;
     echo "  <url>\n";
     echo "    <loc>" . htmlspecialchars($loc, ENT_XML1, 'UTF-8') . "</loc>\n";
-    echo "    <lastmod>{$today}</lastmod>\n";
+    echo "    <lastmod>{$bLastmod}</lastmod>\n";
     echo "    <changefreq>weekly</changefreq>\n";
-    echo "    <priority>0.80</priority>\n";
+    echo "    <priority>0.85</priority>\n";
     echo "  </url>\n";
 }
 

@@ -365,15 +365,36 @@ export function SeoHeadManager({
           ],
         });
 
+        const stripTokens = (txt: string) =>
+          (txt || '').replace(/\[\[product:[^|\]]+\|([^\]]+)\]\]/g, '$1');
+        const allProseText = [
+          selectedBlogPost.title,
+          selectedBlogPost.excerpt,
+          selectedBlogPost.content,
+          selectedBlogPost.conclusion,
+          selectedBlogPost.quote?.text || '',
+          ...selectedBlogPost.sections.flatMap((s) => [
+            s.heading,
+            s.body,
+            ...(s.bullets || []),
+            ...(s.specTable ? [s.specTable.title, ...s.specTable.rows.flatMap((r) => [r.label, r.value])] : []),
+          ]),
+          ...selectedBlogPost.faqs.flatMap((f) => [f.q, f.a]),
+        ]
+          .map(stripTokens)
+          .join(' ');
+        const computedWordCount = allProseText.trim().split(/\s+/).filter(Boolean).length;
+
         jsonLdGraph.push({
           '@type': 'BlogPosting',
           headline: selectedBlogPost.title,
-          description: selectedBlogPost.excerpt,
+          description: stripTokens(selectedBlogPost.excerpt),
           image: [blogImageUrl],
-          datePublished: selectedBlogPost.dateIso || '2026-11-26T08:00:00+03:30',
-          dateModified: selectedBlogPost.dateIso || '2026-11-26T08:00:00+03:30',
+          datePublished: selectedBlogPost.dateIso || '2026-12-11T08:00:00+03:30',
+          dateModified: selectedBlogPost.dateIso || '2026-12-11T08:00:00+03:30',
           articleSection: selectedBlogPost.category,
           keywords: selectedBlogPost.seoKeywords.join(', '),
+          wordCount: computedWordCount,
           author: {
             '@type': 'Person',
             name: selectedBlogPost.author,
@@ -389,10 +410,10 @@ export function SeoHeadManager({
             '@type': 'FAQPage',
             mainEntity: selectedBlogPost.faqs.map((f) => ({
               '@type': 'Question',
-              name: f.q,
+              name: stripTokens(f.q),
               acceptedAnswer: {
                 '@type': 'Answer',
-                text: f.a,
+                text: stripTokens(f.a),
               },
             })),
           });

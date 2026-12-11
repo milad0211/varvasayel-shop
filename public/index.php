@@ -98,26 +98,35 @@ $staticPages = [
     '/tracking' => ['پیگیری آنلاین سفارش | وروسایل', 'استعلام لحظه‌ای وضعیت سفارش و کد رهگیری پستی در فروشگاه اینترنتی وروسایل.'],
 ];
 
-$blogPages = [
-    'yalda-1405-best-practical-gifts-buying-guide'      => ['راهنمای جامع خرید بهترین هدیه شب یلدا ۱۴۰۵؛ ۱۵ انتخاب کاربردی برای همه سنین | وروسایل', 'بهترین ایده‌های کاربردی خرید هدیه شب یلدا ۱۴۰۵ بر اساس بودجه برای خانم‌ها، آقایان، والدین و دورهمی خانوادگی با ارسال سریع سراسری از وروسایل.', '/assets/images/blog_black_friday_gadgets.jpg'],
-    'winter-1405-heater-humidifier-health-buying-guide' => ['راهنمای خرید هیتر برقی کم‌مصرف، بخور سرد و فشارسنج خانگی برای زمستان ۱۴۰۵ | وروسایل', 'نکات طلایی انتخاب هیتر برقی ریموت‌دار ایمن، بخور سرد رومیزی طرح شعله و فشارسنج خانگی دقیق برای زمستان و مراقبت از سلامت خانواده در وروسایل.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
-    'black-friday-iran-shopping-guide'                  => ['راهنمای جامع خرید بلک فرایدی؛ چطور در جمعه سیاه بیشترین تخفیف واقعی را بگیریم؟ | وروسایل', 'ترفندهای طلایی شکار تخفیف واقعی در بلک فرایدی ایران، مقایسه قیمت واقعی و خرید مطمئن با پرداخت امن شاپرک و ارسال سریع در فروشگاه وروسایل.', '/assets/images/blog_black_friday_guide.jpg'],
-    'best-gadgets-black-friday-deals'                   => ['بهترین گجت‌ها و لوازم کاربردی برای خرید در بلک فرایدی با تخفیف شگفت‌انگیز | وروسایل', 'گلچین پرفروش‌ترین گجت‌های هوشمند، ساعت و هیترهای کم‌مصرف برای شکار در بلک فرایدی همراه با بررسی ارزش خرید و ارسال سریع.', '/assets/images/blog_black_friday_gadgets.jpg'],
-    'car-emergency-and-smart-accessories-checklist'      => ['چک‌لیست کاربردی‌ترین لوازم جانبی و تجهیزات اضطراری خودرو | وروسایل', 'از پمپ باد فندکی اتوماتیک و جاروبرقی پرتابل تا ضربه‌گیرهای اسپرت درب خودرو و هولدرهای بدون لرزش؛ ابزارهای نجات‌بخش در سفر و ترافیک.', '/assets/images/blog_car_emergency_gear.jpg'],
-    'smart-home-kitchen-practical-gadgets-guide'        => ['۷ گجت مدرن و ارزان‌قیمت خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه روزمره | وروسایل', 'معرفی فویل آلومینیومی نسوز پشت چسبدار، سردوش‌های افزایش فشار توربو فیلتردار و گجت‌های کم‌مصرف برای تحول آشپزخانه و خانه.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
-    'best-midrange-smartphones-buying-guide'            => ['راهنمای جامع خرید بهترین گوشی‌های میان‌رده و خوش‌قیمت بازار | مجله وروسایل', 'بررسی و مقایسه دقیق بهترین گوشی‌های میان‌رده شیائومی، سامسونگ و موتورولا از نظر کیفیت دوربین، تراشه، دوام باتری و لوازم جانبی محافظتی.', '/assets/images/blog_black_friday_gadgets.jpg'],
-    'best-fast-car-chargers-and-holders-guide'          => ['راهنمای خرید بهترین شارژر فندکی و هولدر موبایل خودرو | مجله وروسایل', 'بررسی تفاوت پروتکل‌های شارژ سریع PD 3.0 و QC 4.0 در شارژرهای فندکی و معرفی استانداردترین پایه‌های نگهدارنده مغناطیسی خودرو.', '/assets/images/blog_car_emergency_gear.jpg'],
-    'smart-home-and-kitchen-gadgets-guide'              => ['۱۰ وسیله کاربردی خانه و آشپزخانه برای صرفه‌جویی در زمان و هزینه | مجله وروسایل', 'از سردوش‌های توربوفن فیلتردار و شیشه‌پاک‌کن مغناطیسی تا هیترهای سرامیکی کم‌مصرف؛ معرفی کاربردی‌ترین ابزارهای مدرن برای هر خانه.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
-    'home-health-monitoring-blood-pressure-smartwatch'  => ['راهنمای پایش سلامت در خانه؛ مقایسه فشارسنج دیجیتال مچی و ساعت هوشمند | مجله وروسایل', 'چگونه فشار خون، ضربان قلب و کیفیت خواب را در منزل با دقت بالا پایش کنیم؟ بررسی نکات کلیدی خرید فشارسنج سخنگو و ساعت هوشمند.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
-    'smart-kitchen-gadgets-buying-guide-pro'            => ['راهنمای خرید گجت‌های کاربردی آشپزخانه | مجله وروسایل', 'نکات کلیدی انتخاب ابزارها و لوازم هوشمند و کاربردی آشپزخانه برای صرفه‌جویی در زمان و فضا.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
-    'car-emergency-and-cleaning-accessories-checklist'  => ['راهنمای لوازم ضروری و نظافت خودرو | مجله وروسایل', 'معرفی کاربردی‌ترین تجهیزات اضطراری، پمپ باد فندکی، جاروبرقی و هولدر موبایل برای هر خودرو.', '/assets/images/blog_car_emergency_gear.jpg'],
-    'water-saving-turbo-shower-head-review'             => ['بررسی سردوش حمام توربو کم‌مصرف | مجله وروسایل', 'مزایا، نحوه کاهش مصرف آب و افزایش فشار پاشش در سردوش‌های توربو فیلتردار.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
-    'home-blood-pressure-monitor-accuracy-guide'        => ['راهنمای اندازه‌گیری دقیق فشار خون در منزل | مجله وروسایل', 'نکات استاندارد برای انتخاب و استفاده صحیح از فشارسنج دیجیتال خانگی با دقت بالا.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
-    'camping-solar-flashlight-and-thermos-guide'        => ['راهنمای انتخاب چراغ قوه خورشیدی و تجهیزات کمپینگ | مجله وروسایل', 'معیارهای مهم خرید چراغ کمپینگ شارژی، فلاسک و لوازم ضروری سفر و طبیعت‌گردی.', '/assets/images/blog_black_friday_gadgets.jpg'],
-    'high-pressure-car-wash-spray-nozzle-guide'         => ['راهنمای خرید سرشلنگ کارواش فشار قوی و شستشوی اصولی خودرو در منزل | مجله وروسایل', 'مقایسه انواع سرشلنگ‌های فلزی و توربو کارواش خانگی برای صرفه‌جویی در مصرف آب و شستشوی بی‌نقص بدنه خودرو.', '/assets/images/blog_carwash_nozzle_guide.jpg'],
-    'car-interior-organizer-accessories-guide'          => ['راهنمای انتخاب نظم‌دهنده صندوق و داخل کابین خودرو | مجله وروسایل', 'معرفی بهترین باکس‌های نظم‌دهنده صندوق عقب، جیب بغل صندلی و اکسسوری‌های مرتب‌سازی فضای داخلی خودرو.', '/assets/images/blog_car_organizer_accessories.jpg'],
-    'fascial-gun-muscle-massager-neck-heat-pad-guide'   => ['راهنمای خرید ماساژور تفنگی عضلات و کمربند گرم‌کننده گردن و کمر | مجله وروسایل', 'بررسی تخصصی مزایای ماساژور تفنگی (Fascial Gun) برای رفع گرفتگی عضلات پس از کار و ورزش همراه با نکات خرید مدل مناسب.', '/assets/images/blog_fascial_gun_massager_guide.jpg'],
-];
+$blogPostsBySlug = [];
+$blogPages = [];
+$blogSsrPath = __DIR__ . '/api/blog_posts_ssr.json';
+if (is_file($blogSsrPath)) {
+    $rawBlogSsr = @file_get_contents($blogSsrPath);
+    $decodedBlogSsr = is_string($rawBlogSsr) ? json_decode($rawBlogSsr, true) : null;
+    if (is_array($decodedBlogSsr)) {
+        foreach ($decodedBlogSsr as $bp) {
+            if (!is_array($bp) || empty($bp['slug'])) {
+                continue;
+            }
+            $s = trim((string)$bp['slug']);
+            $blogPostsBySlug[$s] = $bp;
+            $blogPages[$s] = [
+                trim((string)($bp['title'] ?? '')) . ' | مجله تخصصی وروسایل',
+                trim((string)($bp['excerpt'] ?? '')),
+                (string)($bp['visualKey'] ?? $defaultLogo),
+            ];
+        }
+    }
+}
+if (empty($blogPages)) {
+    $blogPages = [
+        'turbo-jet-fan-48v-buying-guide-car-home-cleaning'             => ['راهنمای جامع خرید جت فن شارژی توربو ۴۸ ولت | مجله وروسایل', 'همه‌چیز درباره خرید جت فن شارژی توربو ۴۸ ولت و خشک‌کردن بدون خط‌وخش خودرو و تجهیزات دیجیتال.', '/assets/images/blog_carwash_nozzle_guide.jpg'],
+        'wireless-bulb-security-camera-v380-a9-buying-setup-guide'     => ['راهنمای خرید و نصب دوربین مداربسته لامپی بی‌سیم V380 و مینی A9 | مجله وروسایل', 'مقایسه دقیق دوربین لامپی بی‌سیم V380 با دوربین مینی A9، آموزش نصب در سرپیچ و نگهداری.', '/assets/images/blog_smart_home_gadgets_1794599979340.jpg'],
+        'home-cordless-drill-47pcs-socket-wrench-toolbox-buying-guide' => ['راهنمای خرید دریل شارژی ۴۷ تکه و جعبه بکس ۴۶ پارچه خانگی | مجله وروسایل', 'چگونه بهترین ابزارآلات خانگی شامل دریل پیچ‌گوشتی شارژی ۴۷ تکه و جعبه بکس CR-V را انتخاب کنیم.', '/assets/images/blog_kitchen_home_gadgets.jpg'],
+        'yalda-1405-best-practical-gifts-buying-guide'                 => ['راهنمای جامع خرید بهترین هدیه شب یلدا ۱۴۰۵ | مجله وروسایل', 'بهترین ایده‌های کاربردی خرید هدیه شب یلدا ۱۴۰۵ بر اساس بودجه برای همه سنین با ارسال سریع.', '/assets/images/blog_black_friday_gadgets.jpg'],
+    ];
+}
 
 $faqSchemaItems = [
     ['نحوه ارسال سفارش‌ها در فروشگاه وروسایل چگونه است؟', 'تمامی سفارش‌ها در سریع‌ترین زمان بسته‌بندی شده و از طریق پست پیشتاز یا تیپاکس به سراسر ایران ارسال می‌شوند. سفارش‌های بالای ۳٬۵۰۰٬۰۰۰ تومان مشمول ارسال رایگان هستند.'],
@@ -282,52 +291,220 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
     }
 } elseif (preg_match('#^/blog/([^/]+)$#i', $cleanPath, $m)) {
     $slug = urldecode($m[1]);
+    $legacyBlogRedirects = [
+        'smart-kitchen-gadgets-buying-guide-pro'           => 'smart-home-kitchen-practical-gadgets-guide',
+        'car-emergency-and-cleaning-accessories-checklist' => 'car-emergency-and-smart-accessories-checklist',
+        'water-saving-turbo-shower-head-review'            => 'smart-home-and-kitchen-gadgets-guide',
+        'home-blood-pressure-monitor-accuracy-guide'       => 'home-health-monitoring-blood-pressure-smartwatch',
+        'camping-solar-flashlight-and-thermos-guide'       => 'car-emergency-and-smart-accessories-checklist',
+    ];
+    if (isset($legacyBlogRedirects[$slug])) {
+        header('Location: ' . $baseUrl . '/blog/' . rawurlencode($legacyBlogRedirects[$slug]), true, 301);
+        exit;
+    }
     if (isset($blogPages[$slug])) {
-        $bTitle = $blogPages[$slug][0];
+        $fullPost = $blogPostsBySlug[$slug] ?? null;
+        $rawTitle = is_array($fullPost) && !empty($fullPost['title']) ? (string)$fullPost['title'] : $blogPages[$slug][0];
+        $bTitle = is_array($fullPost) ? ($rawTitle . ' | مجله تخصصی راهنمای خرید وروسایل') : $blogPages[$slug][0];
         $bDesc = $blogPages[$slug][1];
         $bImg = $resolveAbsoluteImage((string)($blogPages[$slug][2] ?? $defaultLogo));
         $bUrl = $baseUrl . '/blog/' . rawurlencode($slug);
+        $bDateIso = is_array($fullPost) && !empty($fullPost['dateIso']) ? (string)$fullPost['dateIso'] : '2026-12-11';
+        if (strlen($bDateIso) === 10) {
+            $bDateIso .= 'T09:00:00+03:30';
+        }
+        $bCategory = is_array($fullPost) && !empty($fullPost['category']) ? (string)$fullPost['category'] : 'مجله و راهنمای خرید';
+        $bAuthor = is_array($fullPost) && !empty($fullPost['author']) ? (string)$fullPost['author'] : 'تحریریه تخصصی وروسایل';
+        $bAuthorRole = is_array($fullPost) && !empty($fullPost['authorRole']) ? (string)$fullPost['authorRole'] : 'تیم تخصصی بررسی و راهنمای خرید';
+        $bKeywords = (is_array($fullPost) && !empty($fullPost['seoKeywords']) && is_array($fullPost['seoKeywords']))
+            ? implode(', ', array_map('strval', $fullPost['seoKeywords']))
+            : '';
+        $bWordCount = is_array($fullPost) && !empty($fullPost['wordCount']) ? (int)$fullPost['wordCount'] : 0;
+
+        // Build product lookup map (id => canonical URL & title) for semantic internal links
+        $productLinksMap = [];
+        if (is_array($fullPost)) {
+            try {
+                $conn = connectVarvasayelPdo($appConfig);
+                /** @var PDO $pdo */
+                $pdo = $conn['pdo'];
+                $pStmt = $pdo->query("SELECT id, title, final_price, in_stock FROM products");
+                if ($pStmt) {
+                    foreach ($pStmt->fetchAll(PDO::FETCH_ASSOC) as $pr) {
+                        $pid = trim((string)($pr['id'] ?? ''));
+                        if ($pid === '') continue;
+                        $pt = trim((string)($pr['title'] ?? ''));
+                        $ps = $buildProductSlug($pt);
+                        $productLinksMap[$pid] = [
+                            'title' => $pt,
+                            'price' => (int)($pr['final_price'] ?? 0),
+                            'url'   => $baseUrl . '/product/' . rawurlencode($pid) . ($ps !== '' ? ('/' . rawurlencode($ps)) : ''),
+                        ];
+                    }
+                }
+            } catch (Throwable $e) {
+                // Non-fatal fallback
+            }
+        }
+
+        $stripInlineTokens = static fn(string $t): string => preg_replace('/\[\[product:[^|\]]+\|([^\]]+)\]\]/u', '$1', $t) ?? $t;
+        $renderRichInlineHtml = static function (string $t) use ($esc, $productLinksMap): string {
+            $escaped = $esc($t);
+            return preg_replace_callback('/\[\[product:([^|\]]+)\|([^\]]+)\]\]/u', static function ($mt) use ($esc, $productLinksMap) {
+                $pid = trim((string)$mt[1]);
+                $anchor = (string)$mt[2];
+                if (isset($productLinksMap[$pid])) {
+                    return '<a href="' . $esc($productLinksMap[$pid]['url']) . '">' . $anchor . '</a>';
+                }
+                return $anchor;
+            }, $escaped) ?? $escaped;
+        };
+        $renderParagraphsHtml = static function (string $t) use ($renderRichInlineHtml): string {
+            $parts = preg_split('/\R{2,}/u', trim($t)) ?: [];
+            $out = '';
+            foreach ($parts as $para) {
+                $para = trim($para);
+                if ($para !== '') {
+                    $out .= '<p>' . $renderRichInlineHtml($para) . '</p>';
+                }
+            }
+            return $out;
+        };
+
         $meta['title'] = $bTitle;
-        $meta['description'] = $bDesc;
+        $meta['description'] = $stripInlineTokens($bDesc);
         $meta['canonical'] = $bUrl;
         $meta['og_type'] = 'article';
         $meta['og_image'] = $bImg;
-        $meta['json_ld'] = [
-            '@context' => 'https://schema.org',
-            '@graph'   => [
-                [
-                    '@type'            => 'BlogPosting',
-                    'headline'         => $bTitle,
-                    'description'      => $bDesc,
-                    'mainEntityOfPage' => $bUrl,
-                    'image'            => [$bImg],
-                    'datePublished'    => '2026-11-26T08:00:00+03:30',
-                    'dateModified'     => date('Y-m-d') . 'T08:00:00+03:30',
-                    'inLanguage'       => 'fa-IR',
-                    'author'           => ['@type' => 'Organization', 'name' => 'تحریریه تخصصی وروسایل', 'url' => $baseUrl],
-                    'publisher'        => [
-                        '@type' => 'Organization',
-                        'name'  => 'فروشگاه اینترنتی وروسایل',
-                        'url'   => $baseUrl,
-                        'logo'  => ['@type' => 'ImageObject', 'url' => $defaultLogo],
-                    ],
-                ],
-                [
-                    '@type'           => 'BreadcrumbList',
-                    'itemListElement' => [
-                        ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
-                        ['@type' => 'ListItem', 'position' => 2, 'name' => 'مجله وروسایل', 'item' => $baseUrl . '/blog'],
-                        ['@type' => 'ListItem', 'position' => 3, 'name' => $bTitle, 'item' => $bUrl],
-                    ],
+
+        $blogPostingNode = [
+            '@type'            => 'BlogPosting',
+            'headline'         => $rawTitle,
+            'description'      => $stripInlineTokens($bDesc),
+            'mainEntityOfPage' => $bUrl,
+            'image'            => [$bImg],
+            'datePublished'    => $bDateIso,
+            'dateModified'     => $bDateIso,
+            'articleSection'   => $bCategory,
+            'inLanguage'       => 'fa-IR',
+            'author'           => ['@type' => 'Person', 'name' => $bAuthor, 'jobTitle' => $bAuthorRole],
+            'publisher'        => [
+                '@type' => 'Organization',
+                'name'  => 'فروشگاه اینترنتی وروسایل',
+                'url'   => $baseUrl,
+                'logo'  => ['@type' => 'ImageObject', 'url' => $defaultLogo],
+            ],
+        ];
+        if ($bKeywords !== '') {
+            $blogPostingNode['keywords'] = $bKeywords;
+        }
+        if ($bWordCount > 0) {
+            $blogPostingNode['wordCount'] = $bWordCount;
+        }
+
+        $blogGraph = [
+            $blogPostingNode,
+            [
+                '@type'           => 'BreadcrumbList',
+                'itemListElement' => [
+                    ['@type' => 'ListItem', 'position' => 1, 'name' => 'صفحه اصلی', 'item' => $baseUrl . '/'],
+                    ['@type' => 'ListItem', 'position' => 2, 'name' => 'مجله وروسایل', 'item' => $baseUrl . '/blog'],
+                    ['@type' => 'ListItem', 'position' => 3, 'name' => $rawTitle, 'item' => $bUrl],
                 ],
             ],
         ];
-        $meta['noscript_seo'] =
-            '<article style="max-width:860px;margin:24px auto;padding:16px">' .
-            '<h1>' . $esc($bTitle) . '</h1>' .
-            '<p>' . $esc($bDesc) . '</p>' .
-            '<p><a href="' . $baseUrl . '/blog">بازگشت به مجله وروسایل</a> | <a href="' . $baseUrl . '/shop/all">مشاهده همه محصولات</a></p>' .
-            '</article>';
+
+        $articleHtml = '<article dir="rtl" style="max-width:860px;margin:24px auto;padding:16px;line-height:1.9">';
+        $articleHtml .= '<h1>' . $esc($rawTitle) . '</h1>';
+        $articleHtml .= '<p><strong>دسته‌بندی:</strong> ' . $esc($bCategory) . ' | <strong>نویسنده:</strong> ' . $esc($bAuthor) . '</p>';
+
+        if (is_array($fullPost)) {
+            $articleHtml .= $renderParagraphsHtml((string)($fullPost['content'] ?? $bDesc));
+
+            if (!empty($fullPost['sections']) && is_array($fullPost['sections'])) {
+                foreach ($fullPost['sections'] as $sec) {
+                    if (!is_array($sec)) continue;
+                    $articleHtml .= '<section>';
+                    if (!empty($sec['heading'])) {
+                        $articleHtml .= '<h2>' . $esc((string)$sec['heading']) . '</h2>';
+                    }
+                    if (!empty($sec['body'])) {
+                        $articleHtml .= $renderParagraphsHtml((string)$sec['body']);
+                    }
+                    if (!empty($sec['bullets']) && is_array($sec['bullets'])) {
+                        $articleHtml .= '<ul>';
+                        foreach ($sec['bullets'] as $bl) {
+                            $articleHtml .= '<li>' . $renderRichInlineHtml((string)$bl) . '</li>';
+                        }
+                        $articleHtml .= '</ul>';
+                    }
+                    if (!empty($sec['specTable']['rows']) && is_array($sec['specTable']['rows'])) {
+                        $articleHtml .= '<table><caption>' . $esc((string)($sec['specTable']['title'] ?? '')) . '</caption><tbody>';
+                        foreach ($sec['specTable']['rows'] as $rw) {
+                            $articleHtml .= '<tr><th>' . $esc((string)($rw['label'] ?? '')) . '</th><td>' . $renderRichInlineHtml((string)($rw['value'] ?? '')) . '</td></tr>';
+                        }
+                        $articleHtml .= '</tbody></table>';
+                    }
+                    $articleHtml .= '</section>';
+                }
+            }
+
+            if (!empty($fullPost['quote']['text'])) {
+                $articleHtml .= '<blockquote><p>' . $esc((string)$fullPost['quote']['text']) . '</p></blockquote>';
+            }
+
+            if (!empty($fullPost['conclusion'])) {
+                $articleHtml .= '<h2>جمع‌بندی و توصیه نهایی خرید</h2>' . $renderParagraphsHtml((string)$fullPost['conclusion']);
+            }
+
+            if (!empty($fullPost['faqs']) && is_array($fullPost['faqs'])) {
+                $faqEntities = [];
+                $articleHtml .= '<h2>سوالات متداول</h2>';
+                foreach ($fullPost['faqs'] as $fq) {
+                    $qStr = trim((string)($fq['q'] ?? ''));
+                    $aStr = trim((string)($fq['a'] ?? ''));
+                    if ($qStr !== '' && $aStr !== '') {
+                        $faqEntities[] = [
+                            '@type'          => 'Question',
+                            'name'           => $stripInlineTokens($qStr),
+                            'acceptedAnswer' => ['@type' => 'Answer', 'text' => $stripInlineTokens($aStr)],
+                        ];
+                        $articleHtml .= '<h3>' . $esc($qStr) . '</h3><p>' . $renderRichInlineHtml($aStr) . '</p>';
+                    }
+                }
+                if (!empty($faqEntities)) {
+                    $blogGraph[] = [
+                        '@type'      => 'FAQPage',
+                        'mainEntity' => $faqEntities,
+                    ];
+                }
+            }
+
+            if (!empty($fullPost['relatedProductIds']) && is_array($fullPost['relatedProductIds'])) {
+                $relItemsHtml = '';
+                foreach ($fullPost['relatedProductIds'] as $rPid) {
+                    $rPid = trim((string)$rPid);
+                    if (isset($productLinksMap[$rPid])) {
+                        $pm = $productLinksMap[$rPid];
+                        $relItemsHtml .= '<li><a href="' . $esc($pm['url']) . '">' . $esc($pm['title']) . '</a> — ' . number_format((int)$pm['price']) . ' تومان</li>';
+                    }
+                }
+                if ($relItemsHtml !== '') {
+                    $articleHtml .= '<h2>محصولات مرتبط معرفی‌شده در این راهنما</h2><ul>' . $relItemsHtml . '</ul>';
+                }
+            }
+        } else {
+            $articleHtml .= '<p>' . $esc($bDesc) . '</p>';
+        }
+
+        $articleHtml .= '<p><a href="' . $baseUrl . '/blog">بازگشت به مجله وروسایل</a> | <a href="' . $baseUrl . '/shop/all">مشاهده همه محصولات</a></p>';
+        $articleHtml .= '</article>';
+
+        $meta['json_ld'] = [
+            '@context' => 'https://schema.org',
+            '@graph'   => $blogGraph,
+        ];
+        $meta['noscript_seo'] = $articleHtml;
     } else {
         http_response_code(404);
         $meta['title'] = 'مقاله یافت نشد | وروسایل';
