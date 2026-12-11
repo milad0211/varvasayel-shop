@@ -49,7 +49,8 @@ $appConfig = loadVarvasayelAppConfig();
 $esc = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
 
 $buildProductSlug = static function (string $title): string {
-    $slug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', trim($title)) ?? trim($title);
+    $lower = function_exists('mb_strtolower') ? mb_strtolower(trim($title), 'UTF-8') : strtolower(trim($title));
+    $slug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', $lower) ?? $lower;
     $slug = preg_replace('/-+/u', '-', $slug) ?? $slug;
     return trim($slug, '-');
 };
@@ -547,6 +548,9 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
         $meta['title'] = $categories[$catKey][0] . ' | خرید آنلاین با ارسال سریع - وروسایل';
         $meta['description'] = $categories[$catKey][1];
         $meta['canonical'] = $catCanonical;
+        if (isset($_GET['q']) && trim((string)$_GET['q']) !== '') {
+            $meta['robots'] = 'noindex, follow';
+        }
 
         $catProductsHtml = '';
         $catItemList = [];
@@ -637,7 +641,16 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
 
             $pImage = $resolveAbsoluteImage((string)($prod['image_url'] ?? ''));
             $cleanTitleSlug = $buildProductSlug($pTitle);
-            $canonicalUrl = $baseUrl . '/product/' . rawurlencode((string)$prod['id']) . ($cleanTitleSlug !== '' ? ('/' . rawurlencode($cleanTitleSlug)) : '');
+            $canonicalPath = '/product/' . rawurlencode((string)$prod['id']) . ($cleanTitleSlug !== '' ? ('/' . rawurlencode($cleanTitleSlug)) : '');
+            $canonicalUrl = $baseUrl . $canonicalPath;
+
+            // 301 Redirect slugless (/product/wc-882) or uppercase/stale-slug URLs to exact lowercase canonical URL
+            $decodedCleanPath = rawurldecode($cleanPath);
+            $expectedDecodedPath = '/product/' . (string)$prod['id'] . ($cleanTitleSlug !== '' ? ('/' . $cleanTitleSlug) : '');
+            if ($decodedCleanPath !== $expectedDecodedPath) {
+                header('Location: ' . $canonicalUrl, true, 301);
+                exit;
+            }
             $catKey = (string)($prod['category'] ?? 'home_living');
             $catName = $categories[$catKey][0] ?? 'محصولات';
 

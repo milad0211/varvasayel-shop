@@ -153,7 +153,8 @@ foreach ($products as $prod) {
     if ($pid === '') continue;
 
     $pTitle = trim((string)($prod['title'] ?? ''));
-    $titleSlug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', $pTitle) ?? $pTitle;
+    $pLower = function_exists('mb_strtolower') ? mb_strtolower($pTitle, 'UTF-8') : strtolower($pTitle);
+    $titleSlug = preg_replace('/[\s_،,؛;٫\/\\|()+×*!؟?«»"\']+/u', '-', $pLower) ?? $pLower;
     $titleSlug = preg_replace('/-+/u', '-', $titleSlug) ?? $titleSlug;
     $titleSlug = trim($titleSlug, '-');
 
