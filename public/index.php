@@ -185,9 +185,32 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
         $pdo = $conn['pdo'];
         $stmt = $pdo->query("SELECT id, title, final_price, image_url FROM products WHERE in_stock = 1 ORDER BY featured DESC, id ASC LIMIT 24");
         $topProducts = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
-        if (!empty($topProducts[0]['image_url'])) {
-            $heroPreloadUrl = $resolveAbsoluteImage((string)$topProducts[0]['image_url']);
+        $heroProd = null;
+        foreach ($topProducts as $tpItem) {
+            if (($tpItem['id'] ?? '') === 'src-heater-10') {
+                $heroProd = $tpItem;
+                break;
+            }
+        }
+        if ($heroProd === null && !empty($topProducts[0])) {
+            $heroProd = $topProducts[0];
+        }
+        if (is_array($heroProd) && !empty($heroProd['image_url'])) {
+            $heroPreloadUrl = $resolveAbsoluteImage((string)$heroProd['image_url']);
             $meta['extra_meta'] .= '    <link rel="preload" as="image" fetchpriority="high" href="' . $esc($heroPreloadUrl) . '" />' . "\n";
+            $hTitle = trim((string)($heroProd['title'] ?? 'پیشنهاد ویژه وروسایل'));
+            $hPrice = number_format((int)($heroProd['final_price'] ?? 0));
+            $meta['hero_ssr_html'] =
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px;align-items:stretch">' .
+                '<div style="background:#fff;border:1px solid #E8E6F2;border-radius:32px;padding:24px;display:flex;align-items:center;justify-content:space-between;gap:20px;box-shadow:0 18px 45px -18px rgba(30,27,75,.1)">' .
+                '<div style="flex:1;min-width:0">' .
+                '<span style="display:inline-block;background:#EDE9FE;color:#5B21B6;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;margin-bottom:8px">پیشنهاد ویژه امروز وروسایل</span>' .
+                '<div style="font-size:19px;font-weight:900;color:#1E1B4B;line-height:1.5;margin-bottom:12px">' . $esc($hTitle) . '</div>' .
+                '<div style="font-size:20px;font-weight:900;color:#141229">' . $esc($hPrice) . ' <span style="font-size:12px;color:#64748B">تومان</span></div>' .
+                '</div>' .
+                '<div style="width:190px;height:190px;border-radius:22px;overflow:hidden;flex-shrink:0;background:#F5F3FF;border:1px solid #EDE9FE">' .
+                '<img src="' . $esc($heroPreloadUrl) . '" alt="' . $esc($hTitle) . '" width="190" height="190" loading="eager" decoding="sync" fetchpriority="high" style="width:100%;height:100%;object-fit:cover;display:block" />' .
+                '</div></div></div>';
         }
         $pos = 1;
         foreach ($topProducts as $tp) {
@@ -820,6 +843,7 @@ if ($meta['json_ld'] !== null) {
 }
 
 $html = str_replace('</head>', $headAdditions . '  </head>', $html);
+$html = str_replace('<!-- HERO_SSR_SLOT -->', (string)($meta['hero_ssr_html'] ?? ''), $html);
 if ($meta['noscript_seo'] !== '') {
     $html = str_replace('<noscript>', '<noscript>' . "\n" . $meta['noscript_seo'], $html);
 }

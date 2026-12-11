@@ -3,13 +3,11 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { AdminSection } from './components/AdminDashboardView';
 import {
-  AdminSecurityGate,
   clearAdminSession,
   getAdminAuthHeaders,
   isAdminSessionActive,
-} from './components/AdminSecurityGate';
+} from './utils/adminAuthHelpers';
 import {
-  CustomerAuthView,
   fetchAuthenticatedCustomerData,
   getCustomerSessionToken,
   loadRegisteredAccounts,
@@ -18,7 +16,7 @@ import {
   saveRegisteredAccounts,
   syncCustomerWishlistToServer,
   syncUpdatedProfileToAccount,
-} from './components/CustomerAuthView';
+} from './utils/customerAuthHelpers';
 import type { CustomerTab } from './components/CustomerDashboardView';
 import { GlobalFooter } from './components/GlobalFooter';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -28,6 +26,16 @@ import { SeoHeadManager } from './components/SeoHeadManager';
 import { StorefrontView } from './components/StorefrontView';
 
 // Lazy-loaded routes & widgets for ultra-fast initial FCP/LCP (<2s)
+const AdminSecurityGate = lazy(() =>
+  import('./components/AdminSecurityGate').then((m) => ({
+    default: m.AdminSecurityGate,
+  }))
+);
+const CustomerAuthView = lazy(() =>
+  import('./components/CustomerAuthView').then((m) => ({
+    default: m.CustomerAuthView,
+  }))
+);
 const ProductDetailView = lazy(() =>
   import('./components/ProductDetailView').then((m) => ({
     default: m.ProductDetailView,
@@ -777,13 +785,19 @@ export default function App() {
     const isHome =
       typeof window !== 'undefined' &&
       (window.location.pathname === '/' || window.location.pathname === '');
-    const timer = isHome
-      ? window.setTimeout(() => {
-          pullLatestFromServer();
-        }, 350)
-      : null;
-    if (!isHome) {
+    let triggered = false;
+    const triggerPull = () => {
+      if (triggered) return;
+      triggered = true;
       pullLatestFromServer();
+    };
+    const timer = isHome ? window.setTimeout(triggerPull, 2200) : null;
+    if (!isHome) {
+      triggerPull();
+    } else if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', triggerPull, { once: true, passive: true });
+      window.addEventListener('keydown', triggerPull, { once: true, passive: true });
+      window.addEventListener('scroll', triggerPull, { once: true, passive: true });
     }
 
     if (
@@ -808,6 +822,11 @@ export default function App() {
     }
     return () => {
       if (timer !== null) window.clearTimeout(timer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pointerdown', triggerPull);
+        window.removeEventListener('keydown', triggerPull);
+        window.removeEventListener('scroll', triggerPull);
+      }
     };
   }, [pullLatestFromServer]);
 

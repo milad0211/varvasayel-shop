@@ -175,27 +175,27 @@ export function StorefrontView({
     },
   ];
 
-  // Hero slider items
+  // Hero slider items (all 4 guaranteed in bootstrap + live catalog -> zero LCP swap / zero CLS)
   const heroProducts = [
-    products.find((p) => p.id === 'src-pan-01') ?? products[0],
-    products.find((p) => p.id === 'src-jacket-02') ?? products[1],
-    products.find((p) => p.id === 'src-heater-10') ?? products[2],
-    products.find((p) => p.id === 'sup-watch-11') ?? products[3],
+    products.find((p) => p.id === 'src-heater-10') ?? products[0],
+    products.find((p) => p.id === 'wc-3043') ?? products[1],
+    products.find((p) => p.id === 'src-bp-09') ?? products[2],
+    products.find((p) => p.id === 'src-jacket-02') ?? products[3],
   ].filter((p): p is Product => Boolean(p));
 
   // Spotlight products for interactive anatomy section
   const spotlightProducts = [
-    products.find((p) => p.id === 'sup-watch-11') ?? products[0],
+    products.find((p) => p.id === 'src-heater-10') ?? products[0],
     products.find((p) => p.id === 'src-bp-09') ?? products[1],
-    products.find((p) => p.id === 'src-heater-10') ?? products[2],
-    products.find((p) => p.id === 'sup-car-16') ?? products[3],
+    products.find((p) => p.id === 'wc-3043') ?? products[2],
+    products.find((p) => p.id === 'wc-891') ?? products[3],
   ].filter((p): p is Product => Boolean(p));
 
   useEffect(() => {
     if (heroPaused || heroProducts.length <= 1) return;
     const timer = window.setInterval(() => {
       setHeroSlide((prev) => (prev + 1) % heroProducts.length);
-    }, 5200);
+    }, 14000);
     return () => window.clearInterval(timer);
   }, [heroPaused, heroProducts.length]);
 
