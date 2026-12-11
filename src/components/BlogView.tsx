@@ -737,17 +737,19 @@ export const BlogView: React.FC<BlogViewProps> = ({
           </div>
 
           {/* Editorial Headline ("Best of the week" Dribbble Style) + Category Filter Pills */}
-          <div className="mt-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-baseline gap-3">
-              <h2 className="text-2xl sm:text-4xl font-black text-[#141229] tracking-tight">
-                برترین‌های هفته
-              </h2>
-              <span className="text-xs font-bold text-[#6D28D9]">
-                ({toPersianDigits(filteredPosts.length)} مقاله تخصصی)
-              </span>
+          <div className="mt-6 flex flex-col gap-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <div className="flex items-baseline gap-3">
+                <h2 className="text-2xl sm:text-4xl font-black text-[#141229] tracking-tight">
+                  برترین‌های هفته
+                </h2>
+                <span className="text-xs font-bold text-[#6D28D9]">
+                  ({toPersianDigits(filteredPosts.length)} مقاله تخصصی)
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="flex flex-wrap items-center gap-2">
               {categories.map((cat) => {
                 const active = selectedCategory === cat;
                 return (
