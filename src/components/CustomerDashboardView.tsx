@@ -380,33 +380,47 @@ export function CustomerDashboardView({
     return normalizeIranPhone(customer.phone);
   }, [customer.phone]);
 
-  // Filter orders strictly to only those belonging to the logged-in customer (excluding legacy demo codes)
+  // Filter orders strictly to only those belonging to the logged-in customer account (zero cross-customer leak)
   const customerOrders = useMemo(() => {
     const demoCodes = new Set(['VRV-10482', 'VRV-10924', 'VRV-10815']);
-    const myName = (customer.fullName || '').trim().toLowerCase();
+    const myCid = (customer.id || '').trim();
     return orders.filter((o) => {
       if (!o || demoCodes.has(o.trackingCode)) return false;
-      const ordPhone = normalizeIranPhone(o.customerPhone || '');
-      if (myNormPhone && ordPhone === myNormPhone) return true;
-      if (!myNormPhone && myName && (o.customerName || '').trim().toLowerCase() === myName) {
-        return true;
+      const ordOwner = (o.ownerCustomerId || '').trim();
+      if (ordOwner !== '') {
+        return Boolean(myCid && myCid !== 'guest' && ordOwner === myCid);
       }
-      return false;
+      const ordPhone = normalizeIranPhone(o.customerPhone || '');
+      return Boolean(myNormPhone && ordPhone === myNormPhone);
     });
-  }, [orders, myNormPhone, customer.fullName]);
+  }, [orders, myNormPhone, customer.id]);
 
-  // Filter tickets strictly to only those belonging to the logged-in customer (excluding legacy demo tickets)
+  // Confirmed paid/COD orders (excludes abandoned gateway drafts `pending_payment` / `failed` / `awaiting_receipt` / `receipt_rejected`)
+  const confirmedCustomerOrders = useMemo(
+    () =>
+      customerOrders.filter(
+        (o) => o.paymentStatus === 'paid' || o.paymentMethod === 'cod'
+      ),
+    [customerOrders]
+  );
+
+  // Filter tickets strictly to only those belonging to the logged-in customer account
   const customerTickets = useMemo(() => {
     const demoTicketIds = new Set(['TCK-4105', 'TCK-4091']);
-    const myName = (customer.fullName || '').trim().toLowerCase();
+    const myCid = (customer.id || '').trim();
     return (customer.tickets || []).filter((t) => {
       if (!t || demoTicketIds.has(t.id)) return false;
+      const tCid = (t.customerId || '').trim();
+      if (tCid !== '') {
+        return Boolean(myCid && myCid !== 'guest' && tCid === myCid);
+      }
       const tPhone = normalizeIranPhone(t.customerPhone || '');
-      if (myNormPhone && tPhone === myNormPhone) return true;
-      if (myName && (t.customerName || '').trim().toLowerCase() === myName) return true;
-      return false;
+      if (myNormPhone) {
+        return tPhone === myNormPhone;
+      }
+      return Boolean(customer.email && (t.customerPhone || '').trim().toLowerCase() === customer.email.trim().toLowerCase());
     });
-  }, [customer.tickets, myNormPhone, customer.fullName]);
+  }, [customer.tickets, myNormPhone, customer.id, customer.email]);
 
   // Filter out legacy demo addresses
   const customerAddresses = useMemo(() => {
@@ -420,18 +434,18 @@ export function CustomerDashboardView({
     );
   }, [customer.addresses]);
 
-  // Real purchase total and real earned loyalty points from actual orders
+  // Real purchase total and real earned loyalty points strictly from confirmed paid orders
   const totalPurchasedAmount = useMemo(
-    () => customerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
-    [customerOrders]
+    () => confirmedCustomerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
+    [confirmedCustomerOrders]
   );
   const earnedLoyaltyPoints = useMemo(
     () =>
-      customerOrders.reduce(
+      confirmedCustomerOrders.reduce(
         (sum, o) => sum + Math.max(10, Math.round((Number(o.total) || 0) / 50000)),
         0
       ),
-    [customerOrders]
+    [confirmedCustomerOrders]
   );
 
   // Profile Edit State
@@ -459,11 +473,8 @@ export function CustomerDashboardView({
     text: string;
   } | null>(null);
 
-  // Live Server Order Tracking Lookup State
+  // Live Server Order Tracking Lookup State (strictly scoped to the authenticated customer's own account)
   const [lookupTrackingCode, setLookupTrackingCode] = useState('');
-  const [lookupPhone, setLookupPhone] = useState(
-    isPlaceholderCustomerPhone(customer.phone) ? '' : customer.phone
-  );
   const [isLookingUpOrder, setIsLookingUpOrder] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookedUpOrder, setLookedUpOrder] = useState<Order | null>(null);
@@ -482,7 +493,9 @@ export function CustomerDashboardView({
       lastCustomerKeyRef.current = custKey;
       setFullName(customer.fullName);
       setPhone(cleanPhone);
-      setLookupPhone(cleanPhone);
+      setLookedUpOrder(null);
+      setLookupError(null);
+      setLookupTrackingCode('');
       setEmail(customer.email);
       setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
       setCity(customer.city);
@@ -497,7 +510,6 @@ export function CustomerDashboardView({
       setNationalCode(customer.nationalCode === '—' ? '' : customer.nationalCode);
       setCity(customer.city);
     }
-    setLookupPhone((prev) => prev || cleanPhone);
     setQuickCityInput((prev) => prev || customer.city || '');
   }, [customer]);
 
@@ -533,17 +545,20 @@ export function CustomerDashboardView({
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
     setProfileErrorMsg(null);
-    const trimmedPhone = phone.trim();
-    let formattedPhone = '';
-    if (trimmedPhone) {
-      const norm = normalizeIranPhone(trimmedPhone);
-      if (!/^09\d{9}$/.test(norm) || norm === '09120000000') {
-        setProfileErrorMsg(
-          'لطفاً یک شماره موبایل واقعی ۱۱ رقمی (شروع با ۰۹) وارد نمایید.'
-        );
-        return;
+    // Preserve verified account phone if already verified; only allow setting phone if account had none (Google auth)
+    let formattedPhone = myNormPhone ? toPersianDigits(myNormPhone) : '';
+    if (!myNormPhone) {
+      const trimmedPhone = phone.trim();
+      if (trimmedPhone) {
+        const norm = normalizeIranPhone(trimmedPhone);
+        if (!/^09\d{9}$/.test(norm) || norm === '09120000000') {
+          setProfileErrorMsg(
+            'لطفاً یک شماره موبایل واقعی ۱۱ رقمی (شروع با ۰۹) وارد نمایید.'
+          );
+          return;
+        }
+        formattedPhone = toPersianDigits(norm);
       }
-      formattedPhone = toPersianDigits(norm);
     }
     onUpdateCustomer({
       ...customer,
@@ -617,31 +632,36 @@ export function CustomerDashboardView({
     e.preventDefault();
     setLookupError(null);
     setLookedUpOrder(null);
-    const code = lookupTrackingCode.trim().toUpperCase();
-    const normPh = normalizeIranPhone(lookupPhone);
+    const code = lookupTrackingCode
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .trim()
+      .toUpperCase();
     if (!code) {
-      setLookupError('لطفاً کد رهگیری سفارش (مثلاً VRV-10500) را وارد نمایید.');
-      return;
-    }
-    if (!/^09\d{9}$/.test(normPh)) {
-      setLookupError('لطفاً شماره موبایل ۱۱ رقمی ثبت‌شده در سفارش را وارد نمایید.');
+      setLookupError('لطفاً کد رهگیری سفارش خود (مثلاً VRV-72451) را وارد نمایید.');
       return;
     }
     setIsLookingUpOrder(true);
     try {
+      const token = getCustomerSessionToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
       const res = await fetch('/api/store.php?action=track_order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           trackingCode: code,
-          customerPhone: normPh,
+          authenticatedOnly: true,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
         const freshOrder = data.orders[0] as Order;
         setLookedUpOrder(freshOrder);
-        // Immediately mirror fresh live status & tracking code into the customer's Orders list too
+        // Immediately mirror fresh live status & tracking code into this customer's Orders list
         onOrderReceiptUpdated?.(freshOrder.trackingCode, {
           status: freshOrder.status,
           postalTrackingCode: freshOrder.postalTrackingCode,
@@ -652,19 +672,10 @@ export function CustomerDashboardView({
           receiptNote: freshOrder.receiptNote,
         });
       } else {
-        // Also check local orders state with strict 11-digit phone match
-        const localMatch = orders.find(
-          (o) =>
-            o.trackingCode.toUpperCase() === code &&
-            normalizeIranPhone(o.customerPhone) === normPh
+        setLookupError(
+          data?.error ||
+            'سفارشی با این کد در حساب کاربری شما یافت نشد. شما فقط به کدهای سفارش ثبت‌شده در حساب خودتان دسترسی دارید.'
         );
-        if (localMatch) {
-          setLookedUpOrder(localMatch);
-        } else {
-          setLookupError(
-            data?.error || 'سفارشی با این کد رهگیری و شماره موبایل یافت نشد.'
-          );
-        }
       }
     } catch {
       setLookupError('خطا در برقراری ارتباط با سرور رهگیری سفارش.');
@@ -760,6 +771,7 @@ export function CustomerDashboardView({
     if (!ticketSubject.trim() || !ticketMsg.trim()) return;
     const newTicket: SupportTicket = {
       id: `TCK-${Math.floor(4200 + Math.random() * 5000)}`,
+      customerId: customer.id,
       subject: ticketSubject.trim(),
       department: ticketDept,
       orderCode: ticketOrderCode || undefined,
@@ -781,10 +793,14 @@ export function CustomerDashboardView({
       addresses: customerAddresses,
       tickets: nextTickets,
     });
-    // Also persist directly to server via public customer ticket endpoint
+    // Also persist directly to server via authenticated customer ticket endpoint
+    const tTok = getCustomerSessionToken();
+    const tHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (tTok) tHeaders.Authorization = `Bearer ${tTok}`;
     fetch('/api/store.php?action=submit_ticket', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: tHeaders,
       body: JSON.stringify({ ticket: newTicket }),
     }).catch(() => {
       // ignore if offline
@@ -972,7 +988,7 @@ export function CustomerDashboardView({
                   <span className="text-[11px] font-normal text-slate-300">تومان</span>
                 </p>
                 <span className="block text-[10.5px] text-slate-300">
-                  در {toPersianDigits(customerOrders.length)} سفارش · ۷ روز ضمانت اصالت
+                  در {toPersianDigits(confirmedCustomerOrders.length)} سفارش قطعی · ۷ روز ضمانت اصالت
                 </span>
               </div>
 
@@ -1021,15 +1037,20 @@ export function CustomerDashboardView({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-300 mb-1">
-                      شماره موبایل ۱۱ رقمی (۰۹...)
+                      {myNormPhone ? 'شماره موبایل تاییدشده حساب' : 'شماره موبایل ۱۱ رقمی (۰۹...)'}
                     </label>
                     <input
                       type="tel"
                       dir="ltr"
                       placeholder="09123456789"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      className="w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-mono-num text-left text-white focus:outline-none"
+                      readOnly={Boolean(myNormPhone)}
+                      onChange={(e) => {
+                        if (!myNormPhone) setPhone(e.target.value);
+                      }}
+                      className={`w-full rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-mono-num text-left text-white focus:outline-none ${
+                        myNormPhone ? 'opacity-75 cursor-not-allowed' : ''
+                      }`}
                     />
                   </div>
                   <div>
@@ -1212,7 +1233,7 @@ export function CustomerDashboardView({
                     </span>
                     <p className="text-xl font-black text-[#6D28D9] tabular-nums">
                       {toPersianDigits(
-                        customerOrders.filter((o) => o.status !== 'delivered').length
+                        confirmedCustomerOrders.filter((o) => o.status !== 'delivered').length
                       )}{' '}
                       مرسوله
                     </p>
@@ -1240,7 +1261,7 @@ export function CustomerDashboardView({
                   </div>
                 </div>
 
-                {/* Live Server Order Lookup & Postal Tracking Card */}
+                {/* Live Server Order Lookup & Postal Tracking Card (Strictly Locked to Logged-In Account) */}
                 <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-5 sm:p-7 space-y-4 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                     <div className="flex items-center gap-3">
@@ -1249,15 +1270,15 @@ export function CustomerDashboardView({
                       </div>
                       <div>
                         <h2 className="text-base sm:text-lg font-black text-[#141229]">
-                          استعلام و رهگیری لحظه‌ای مرسوله پستی با کد سفارش
+                          استعلام و رهگیری لحظه‌ای سفارش‌های من با کد سفارش
                         </h2>
                         <p className="text-xs text-slate-500">
-                          با وارد کردن کد رهگیری سفارش (VRV) و شماره موبایل خریدار، وضعیت دقیق بسته‌بندی و ارسال را مشاهده کنید
+                          کد سفارش اختصاصی حساب خودتان (VRV) را وارد کنید (امکان استعلام کد سفارش سایر مشتریان به دلایل امنیتی مسدود است)
                         </p>
                       </div>
                     </div>
                     <span className="rounded-full bg-[#ECFDF5] border border-emerald-200 px-3 py-1 text-xs font-extrabold text-emerald-800">
-                      متصل به سامانه رهگیری سرور ✓
+                      قفل امنیتی روی حساب {customer.fullName} ✓
                     </span>
                   </div>
 
@@ -1270,23 +1291,15 @@ export function CustomerDashboardView({
                       dir="ltr"
                       value={lookupTrackingCode}
                       onChange={(e) => setLookupTrackingCode(e.target.value)}
-                      placeholder="کد سفارش (مثلاً VRV-10520)"
-                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-left"
-                    />
-                    <input
-                      type="tel"
-                      dir="ltr"
-                      value={lookupPhone}
-                      onChange={(e) => setLookupPhone(e.target.value)}
-                      placeholder="شماره موبایل سفارش (0912...)"
-                      className="ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-bold text-left"
+                      placeholder="کد سفارش من (مثلاً VRV-72451)"
+                      className="sm:col-span-2 ds-input !bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-mono-num font-black text-left"
                     />
                     <button
                       type="submit"
                       disabled={isLookingUpOrder}
                       className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-60 text-white px-4 py-2.5 text-xs font-extrabold transition-colors cursor-pointer"
                     >
-                      {isLookingUpOrder ? 'در حال استعلام از سرور...' : 'استعلام وضعیت مرسوله'}
+                      {isLookingUpOrder ? 'در حال استعلام از سرور...' : 'استعلام سفارش من'}
                     </button>
                   </form>
 
@@ -1403,7 +1416,17 @@ export function CustomerDashboardView({
                   {customerOrders.length > 0 ? (
                     <div className="space-y-3">
                       {customerOrders.slice(0, 2).map((order) => {
-                        const st = STATUS_LABELS[order.status];
+                        const isUnpaidGateway =
+                          order.paymentMethod === 'online' &&
+                          (order.paymentStatus === 'pending_payment' ||
+                            order.paymentStatus === 'failed');
+                        const st = isUnpaidGateway
+                          ? {
+                              label: 'پرداخت ناتمام درگاه',
+                              bg: 'bg-rose-50 border-rose-200',
+                              color: 'text-rose-700',
+                            }
+                          : STATUS_LABELS[order.status];
                         return (
                           <div
                             key={order.trackingCode}
@@ -1522,14 +1545,26 @@ export function CustomerDashboardView({
                     </div>
                   )}
                   {customerOrders.map((order) => {
-                    const st = STATUS_LABELS[order.status];
+                    const isUnpaidGateway =
+                      order.paymentMethod === 'online' &&
+                      (order.paymentStatus === 'pending_payment' ||
+                        order.paymentStatus === 'failed');
+                    const st = isUnpaidGateway
+                      ? {
+                          label: 'پرداخت ناتمام درگاه',
+                          bg: 'bg-rose-50 border-rose-200',
+                          color: 'text-rose-700',
+                        }
+                      : STATUS_LABELS[order.status];
                     const statusOrder: Order['status'][] = [
                       'pending',
                       'processing',
                       'shipped',
                       'delivered',
                     ];
-                    const currentStageIdx = statusOrder.indexOf(order.status);
+                    const currentStageIdx = isUnpaidGateway
+                      ? -1
+                      : statusOrder.indexOf(order.status);
 
                     return (
                       <div
@@ -1872,10 +1907,18 @@ export function CustomerDashboardView({
                                 ? 'روش پرداخت / شماره پیگیری فیش:'
                                 : 'شماره تراکنش بانکی شاپرک (RefID):'}
                             </span>
-                            <span className="font-mono-num font-black text-emerald-700">
+                            <span
+                              className={`font-mono-num font-black ${
+                                isUnpaidGateway
+                                  ? 'text-rose-600'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
                               {order.paymentMethod === 'card_to_card'
                                 ? toPersianDigits(order.receiptRef || 'کارت‌به‌کارت')
-                                : toPersianDigits(order.paymentRefId || 'پرداخت تاییدشده')}
+                                : isUnpaidGateway
+                                ? 'پرداخت تکمیل نشده (درگاه ناتمام)'
+                                : toPersianDigits(order.paymentRefId || 'پرداخت تاییدشده ✓')}
                             </span>
                           </div>
                           <div>
@@ -1883,9 +1926,11 @@ export function CustomerDashboardView({
                               روش تسویه:
                             </span>
                             <span className="font-extrabold text-[#141229]">
-                              {order.paymentMethod === 'online'
-                                ? 'درگاه آنلاین شاپرک'
-                                : 'پرداخت آنلاین بانکی'}
+                              {order.paymentMethod === 'card_to_card'
+                                ? 'کارت‌به‌کارت بانکی'
+                                : order.paymentMethod === 'cod'
+                                ? 'پرداخت هنگام تحویل'
+                                : 'درگاه آنلاین شاپرک'}
                             </span>
                           </div>
                           <div>

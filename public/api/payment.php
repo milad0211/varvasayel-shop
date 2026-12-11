@@ -33,7 +33,7 @@ if (in_array($reqOrigin, $allowedOrigins, true)) {
     header('Access-Control-Allow-Credentials: true');
 }
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token, X-Customer-Token');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: SAMEORIGIN');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -194,11 +194,45 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         ];
     }
 
-    $orderCode = trim((string)($body['orderId'] ?? $body['order_code'] ?? ('VRV-' . mt_rand(10500, 99999))));
+    $requestedOrderCode = strtoupper(trim((string)($body['orderId'] ?? $body['order_code'] ?? '')));
+    if ($requestedOrderCode !== '' && !preg_match('/^VRV-[A-Z0-9]{4,12}$/', $requestedOrderCode)) {
+        $requestedOrderCode = '';
+    }
+    $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+    $ownerCustomerId = $authSession !== null
+        ? (string)$authSession['customerId']
+        : ('guest_' . bin2hex(random_bytes(8)));
+    $accountPhone = $authSession !== null ? (string)($authSession['phone'] ?? '') : '';
     $now = time();
 
     $pdo->beginTransaction();
     try {
+        // 0. Guarantee collision-free order_code & prevent cross-customer draft overwrite
+        $existingOrder = null;
+        if ($requestedOrderCode !== '') {
+            $chkReq = $pdo->prepare("SELECT id, payment_status, owner_customer_id FROM orders WHERE order_code = :code LIMIT 1");
+            $chkReq->execute([':code' => $requestedOrderCode]);
+            $foundOrd = $chkReq->fetch(PDO::FETCH_ASSOC);
+            if ($foundOrd) {
+                $canReuseOwnPendingDraft = (
+                    (string)($foundOrd['payment_status'] ?? '') === 'pending_payment'
+                    && $authSession !== null
+                    && (string)($foundOrd['owner_customer_id'] ?? '') !== ''
+                    && (string)$foundOrd['owner_customer_id'] === $ownerCustomerId
+                );
+                if ($canReuseOwnPendingDraft) {
+                    $existingOrder = $foundOrd;
+                    $orderCode = $requestedOrderCode;
+                } else {
+                    $orderCode = generateCollisionFreeOrderCodePdo($pdo);
+                }
+            } else {
+                $orderCode = $requestedOrderCode;
+            }
+        } else {
+            $orderCode = generateCollisionFreeOrderCodePdo($pdo);
+        }
+
         // 1. Purge expired 15-minute reservations
         $purgeStmt = $pdo->prepare("DELETE FROM stock_reservations WHERE expires_at <= :now OR status != 'reserved'");
         $purgeStmt->execute([':now' => $now]);
@@ -284,22 +318,16 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
         // 2. Resolve customer mobile FIRST so coupon per-customer limits are strictly enforced
         $customerName = mb_substr(trim(strip_tags((string)($body['customerName'] ?? 'خریدار وروسایل'))), 0, 120);
         $mobile = normalizeIranPhonePhp((string)($body['mobile'] ?? $body['phone'] ?? ''));
-        if ($mobile === '' && !empty($_COOKIE['vrv_customer_session']) && strpos((string)$_COOKIE['vrv_customer_session'], '.') !== false) {
-            [$pB64, $sig] = explode('.', (string)$_COOKIE['vrv_customer_session'], 2);
-            $custSecret = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? $appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
-            if ($custSecret !== '' && hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
-                $decSess = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
-                if (is_array($decSess) && !empty($decSess['phone']) && (int)($decSess['exp'] ?? 0) >= time()) {
-                    $mobile = normalizeIranPhonePhp((string)$decSess['phone']);
-                }
-            }
+        if ($mobile === '' && $accountPhone !== '') {
+            $mobile = $accountPhone;
         }
+        $couponIdentityPhone = $accountPhone !== '' ? $accountPhone : $mobile;
 
         // 2B. Authoritative coupon validation with global capacity, per-customer limit, min order & max discount cap
         $couponCode = normalizeCouponCodePhp((string)($body['couponCode'] ?? ''));
         $couponDiscountAmount = 0;
         if ($couponCode !== '') {
-            $couponEval = evaluateCouponForOrderPdo($pdo, $couponCode, $mobile, $subtotal, $orderCode);
+            $couponEval = evaluateCouponForOrderPdo($pdo, $couponCode, $couponIdentityPhone, $subtotal, $orderCode);
             if (empty($couponEval['valid'])) {
                 $pdo->rollBack();
                 return [
@@ -365,11 +393,7 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             ':exp'   => $now + 900,
         ]);
 
-        // 5. Upsert pending order in `orders` and `order_items` so `verify` has the authoritative total_amount in DB
-        $chkOrd = $pdo->prepare("SELECT id FROM orders WHERE order_code = :code LIMIT 1");
-        $chkOrd->execute([':code' => $orderCode]);
-        $existingOrder = $chkOrd->fetch();
-
+        // 5. Upsert pending order in `orders` and `order_items` so `verify` has the authoritative total_amount & owner_customer_id in DB
         $city = mb_substr(trim(strip_tags((string)($body['city'] ?? ''))), 0, 80);
         $address = mb_substr(trim(strip_tags((string)($body['address'] ?? ''))), 0, 300);
         $postalCode = preg_replace('/[^0-9]/', '', toEnglishDigitsPhp((string)($body['postalCode'] ?? '')));
@@ -383,39 +407,42 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             $orderDbId = (int)$existingOrder['id'];
             $updOrd = $pdo->prepare("
                 UPDATE orders
-                SET customer_name = :cn, phone = :ph, city = :ct, address = :ad, postal_code = :pc,
+                SET owner_customer_id = :ocid, account_phone = :aph,
+                    customer_name = :cn, phone = :ph, city = :ct, address = :ad, postal_code = :pc,
                     shipping_method = :sm, payment_type = :pt, payment_method_raw = :pm,
                     coupon_code = :cc, discount_amount = :da, subtotal = :sub,
                     shipping_cost = :sc, total_amount = :tot
                 WHERE id = :id
             ");
             $updOrd->execute([
-                ':cn'  => $customerName,
-                ':ph'  => $mobile,
-                ':ct'  => $city,
-                ':ad'  => $address,
-                ':pc'  => $postalCode,
-                ':sm'  => $shippingMethod,
-                ':pt'  => $paymentType,
-                ':pm'  => $rawPayMethod,
-                ':cc'  => $couponCode !== '' ? $couponCode : null,
-                ':da'  => $discountAmount,
-                ':sub' => $subtotal,
-                ':sc'  => $shippingCost,
-                ':tot' => $totalAmountToman,
-                ':id'  => $orderDbId,
+                ':ocid' => $ownerCustomerId,
+                ':aph'  => $accountPhone !== '' ? $accountPhone : null,
+                ':cn'   => $customerName,
+                ':ph'   => $mobile,
+                ':ct'   => $city,
+                ':ad'   => $address,
+                ':pc'   => $postalCode,
+                ':sm'   => $shippingMethod,
+                ':pt'   => $paymentType,
+                ':pm'   => $rawPayMethod,
+                ':cc'   => $couponCode !== '' ? $couponCode : null,
+                ':da'   => $discountAmount,
+                ':sub'  => $subtotal,
+                ':sc'   => $shippingCost,
+                ':tot'  => $totalAmountToman,
+                ':id'   => $orderDbId,
             ]);
             $delItems = $pdo->prepare("DELETE FROM order_items WHERE order_id = :oid");
             $delItems->execute([':oid' => $orderDbId]);
         } else {
             $insOrd = $pdo->prepare("
                 INSERT INTO orders (
-                    order_code, customer_name, phone, city, address, postal_code,
+                    order_code, owner_customer_id, account_phone, customer_name, phone, city, address, postal_code,
                     shipping_method, payment_type, payment_method_raw, payment_status,
                     payment_gateway, coupon_code, discount_amount, subtotal,
                     shipping_cost, total_amount, status, tracking_code, created_at_label
                 ) VALUES (
-                    :code, :cn, :ph, :ct, :ad, :pc,
+                    :code, :ocid, :aph, :cn, :ph, :ct, :ad, :pc,
                     :sm, :pt, :pm, 'pending_payment',
                     :gw, :cc, :da, :sub,
                     :sc, :tot, 'pending', :tcode, :clabel
@@ -423,6 +450,8 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             ");
             $insOrd->execute([
                 ':code'   => $orderCode,
+                ':ocid'   => $ownerCustomerId,
+                ':aph'    => $accountPhone !== '' ? $accountPhone : null,
                 ':cn'     => $customerName,
                 ':ph'     => $mobile,
                 ':ct'     => $city,
@@ -468,6 +497,8 @@ function calculateAndCreatePendingOrderPdo(PDO $pdo, string $driver, array $appC
             'ok'               => true,
             'orderDbId'        => $orderDbId,
             'orderCode'        => $orderCode,
+            'ownerCustomerId'  => $ownerCustomerId,
+            'accountPhone'     => $accountPhone,
             'subtotalToman'    => $subtotal,
             'discountToman'    => $discountAmount,
             'shippingToman'    => $shippingCost,
@@ -621,6 +652,8 @@ if ($action === 'create_card_order') {
 
     $createdOrderSnapshot = [
         'trackingCode'      => $orderCode,
+        'ownerCustomerId'   => (string)($orderRow['owner_customer_id'] ?? $computed['ownerCustomerId'] ?? ''),
+        'accountPhone'      => (string)($orderRow['account_phone'] ?? $computed['accountPhone'] ?? ''),
         'createdAt'         => !isPlaceholderNowLabel($orderRow['created_at_label'] ?? null)
             ? (string)$orderRow['created_at_label']
             : formatMysqlTimestampToJalaliTehran((string)($orderRow['created_at'] ?? ''), true),
@@ -688,9 +721,16 @@ if ($action === 'request') {
     $description = 'سفارش ' . $orderId . ' از فروشگاه اینترنتی وروسایل (varvasayel.ir)';
     $canonicalOrigin = 'https://varvasayel.ir';
     $rawCb = trim((string)($body['callbackUrl'] ?? ''));
-    $callbackUrl = ($rawCb !== '' && preg_match('#^https://(?:www\.)?varvasayel\.ir/#i', $rawCb))
-        ? $rawCb
-        : ($canonicalOrigin . '/?payment_callback=1');
+    if ($rawCb !== '' && preg_match('#^https://(?:www\.)?varvasayel\.ir/#i', $rawCb)) {
+        // Strip any client-side draft order_code so only the authoritative server order_code is appended
+        $strippedCb = preg_replace('/([?&])order_code=[^&]*(&|$)/', '$1', $rawCb) ?? $rawCb;
+        $callbackUrl = rtrim($strippedCb, '?&');
+        if (strpos($callbackUrl, '?') === false) {
+            $callbackUrl .= '?payment_callback=1';
+        }
+    } else {
+        $callbackUrl = $canonicalOrigin . '/?payment_callback=1';
+    }
 
     if ($paymentMethod !== 'online') {
         $snappLive = (($gw['snappPayMode'] ?? 'disabled_notice') === 'live') && !empty($gw['snappPayClientId']);
@@ -1178,6 +1218,8 @@ if ($action === 'verify') {
 
         $verifiedOrderSnapshot = [
             'trackingCode'     => (string)$orderRow['order_code'],
+            'ownerCustomerId'  => (string)($orderRow['owner_customer_id'] ?? ''),
+            'accountPhone'     => (string)($orderRow['account_phone'] ?? ''),
             'createdAt'        => !isPlaceholderNowLabel($orderRow['created_at_label'] ?? null)
                 ? (string)$orderRow['created_at_label']
                 : formatMysqlTimestampToJalaliTehran((string)($orderRow['created_at'] ?? ''), true),

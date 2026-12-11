@@ -40,10 +40,7 @@ import {
 import { sanitizeUserText } from '../utils/productSocialProof';
 import {
   getCustomerSessionToken,
-  hashCustomerPassword,
-  loadRegisteredAccounts,
   normalizeIranPhone,
-  saveRegisteredAccounts,
 } from './CustomerAuthView';
 import { PasargadBankCard } from './PasargadBankCard';
 import { SafeImage } from './SafeImage';
@@ -126,7 +123,7 @@ export function CartDrawer({
   const lastSyncedCustomerKeyRef = useRef('');
 
   useEffect(() => {
-    const custKey = `${customer?.id ?? ''}|${customer?.phone ?? ''}`;
+    const custKey = `${isCustomerLoggedIn ? 'auth' : 'guest'}|${customer?.id ?? ''}|${customer?.phone ?? ''}|${customer?.email ?? ''}`;
     const customerChanged = custKey !== lastSyncedCustomerKeyRef.current;
 
     // Never overwrite fields the customer is currently typing in (especially during mobile focus/background polling!)
@@ -134,20 +131,21 @@ export function CartDrawer({
       return;
     }
 
-    const defAddr =
-      customer?.addresses.find((a) => a.isDefault) ?? customer?.addresses[0];
+    const defAddr = isCustomerLoggedIn
+      ? customer?.addresses.find((a) => a.isDefault) ?? customer?.addresses[0]
+      : undefined;
 
     if (customerChanged) {
       lastSyncedCustomerKeyRef.current = custKey;
       userEditedShippingRef.current = false;
       setSelectedAddressId(defAddr?.id ?? 'new');
-      setCustomerName(defAddr?.recipientName ?? customer?.fullName ?? '');
-      setCustomerPhone(defAddr?.phone ?? customer?.phone ?? '');
-      setCity(defAddr?.city ?? customer?.city ?? '');
-      setPostalCode(defAddr?.postalCode ?? '');
-      setAddress(defAddr?.fullAddress ?? '');
-    } else if (!userEditedShippingRef.current) {
-      // Only fill still-empty fields if user hasn't started typing yet
+      setCustomerName(isCustomerLoggedIn ? (defAddr?.recipientName ?? customer?.fullName ?? '') : '');
+      setCustomerPhone(isCustomerLoggedIn ? (defAddr?.phone ?? customer?.phone ?? '') : '');
+      setCity(isCustomerLoggedIn ? (defAddr?.city ?? customer?.city ?? '') : '');
+      setPostalCode(isCustomerLoggedIn ? (defAddr?.postalCode ?? '') : '');
+      setAddress(isCustomerLoggedIn ? (defAddr?.fullAddress ?? '') : '');
+    } else if (!userEditedShippingRef.current && isCustomerLoggedIn) {
+      // Only fill still-empty fields if logged-in user hasn't started typing yet
       setSelectedAddressId((prev) => (prev === 'new' && defAddr?.id ? defAddr.id : prev));
       setCustomerName((prev) => prev || defAddr?.recipientName || customer?.fullName || '');
       setCustomerPhone((prev) => prev || defAddr?.phone || customer?.phone || '');
@@ -155,7 +153,7 @@ export function CartDrawer({
       setPostalCode((prev) => prev || defAddr?.postalCode || '');
       setAddress((prev) => prev || defAddr?.fullAddress || '');
     }
-  }, [customer]);
+  }, [customer, isCustomerLoggedIn]);
 
   const callbackProcessedRef = useRef(false);
 
@@ -233,11 +231,15 @@ export function CartDrawer({
     }
 
     const gwToVerify = gwParam || parsedDraft?.gateway || 'zibal';
+    const verifyTok = getCustomerSessionToken();
+    const verifyHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (verifyTok) verifyHeaders.Authorization = `Bearer ${verifyTok}`;
 
     setIsProcessingGateway(true);
     fetch('/api/payment.php?action=verify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: verifyHeaders,
       body: JSON.stringify({
         gateway: gwToVerify,
         authority: authToVerify,
@@ -252,12 +254,12 @@ export function CartDrawer({
       .then((vData) => {
         if (vData?.ok && vData?.verified) {
           const baseOrder: Order =
-            parsedDraft?.order ||
-            (vData.order as Order) || {
+            (vData.order as Order) ||
+            parsedDraft?.order || {
               trackingCode:
                 vData.orderCode ||
                 orderCodeToVerify ||
-                `VRV-${Math.floor(10500 + Math.random() * 89000)}`,
+                `VRV-${Math.floor(100000 + Math.random() * 900000)}`,
               createdAt: formatJalaliDateTime(new Date()),
               customerName: customerName || 'خریدار وروسایل',
               customerPhone: customerPhone || '',
@@ -564,7 +566,14 @@ export function CartDrawer({
     setStep('payment');
   };
 
-  const ensureCustomerAccountAndAddress = (): CustomerProfile => {
+  const buildUpdatedAuthenticatedCustomerAddress = (): CustomerProfile | undefined => {
+    // STRICT SECURITY ISOLATION:
+    // NEVER auto-login an unauthenticated guest into any customer account without password/SMS-OTP verification,
+    // and NEVER switch a logged-in user's account ID/phone to another registered account!
+    if (!isCustomerLoggedIn || !customer || customer.id === 'guest') {
+      return undefined;
+    }
+
     const cleanName = sanitizeUserText(customerName, 80).trim();
     const normalizedPhone = normalizeIranPhone(customerPhone);
     const cleanCity = sanitizeUserText(city, 50).trim();
@@ -582,72 +591,22 @@ export function CartDrawer({
       city: cleanCity,
       postalCode: cleanPostal,
       fullAddress: cleanAddress,
-      isDefault: true,
+      isDefault: customer.addresses.length === 0,
     };
 
-    if (isCustomerLoggedIn && customer && customer.phone) {
-      const hasAddr = customer.addresses.some(
-        (a) => a.fullAddress === cleanAddress && a.city === cleanCity
-      );
-      const updatedAddresses = hasAddr
-        ? customer.addresses
-        : [newAddrObj, ...customer.addresses];
-      return {
-        ...customer,
-        fullName: customer.fullName || cleanName,
-        city: cleanCity,
-        addresses: updatedAddresses,
-      };
-    }
+    const hasAddr = customer.addresses.some(
+      (a) => a.fullAddress === cleanAddress && a.city === cleanCity
+    );
+    const updatedAddresses = hasAddr
+      ? customer.addresses
+      : [newAddrObj, ...customer.addresses];
 
-    // Guest auto-registration / account linking in Relational DB & local accounts
-    const accounts = loadRegisteredAccounts();
-    const existingAcc = accounts.find((a) => a.phone === normalizedPhone);
-    if (existingAcc) {
-      const hasAddr = existingAcc.profile.addresses.some(
-        (a) => a.fullAddress === cleanAddress
-      );
-      const updatedProfile: CustomerProfile = {
-        ...existingAcc.profile,
-        fullName: existingAcc.profile.fullName || cleanName,
-        city: cleanCity,
-        addresses: hasAddr
-          ? existingAcc.profile.addresses
-          : [newAddrObj, ...existingAcc.profile.addresses],
-      };
-      saveRegisteredAccounts(
-        accounts.map((a) =>
-          a.phone === normalizedPhone ? { ...a, profile: updatedProfile } : a
-        )
-      );
-      return updatedProfile;
-    }
-
-    const defaultPass = normalizedPhone.slice(-6);
-    const newId = `cust_${normalizedPhone}`;
-    const newProfile: CustomerProfile = {
-      id: newId,
-      fullName: cleanName,
-      phone: normalizedPhone,
-      email: '',
-      nationalCode: '',
-      city: cleanCity,
-      memberSince: '۱۴۰۵',
-      loyaltyPoints: 0,
-      addresses: [newAddrObj],
-      tickets: [],
+    return {
+      ...customer,
+      fullName: customer.fullName || cleanName,
+      city: customer.city || cleanCity,
+      addresses: updatedAddresses,
     };
-    saveRegisteredAccounts([
-      ...accounts,
-      {
-        id: newId,
-        phone: normalizedPhone,
-        passwordHash: hashCustomerPassword(normalizedPhone, defaultPass),
-        createdAt: new Date().toISOString(),
-        profile: newProfile,
-      },
-    ]);
-    return newProfile;
   };
 
   const handleUploadCheckoutReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -668,9 +627,13 @@ export function CartDrawer({
       const fd = new FormData();
       fd.append('file', file);
       if (receiptRef.trim()) fd.append('receiptRef', receiptRef.trim());
+      const upTok = getCustomerSessionToken();
+      const upHeaders: Record<string, string> = {};
+      if (upTok) upHeaders.Authorization = `Bearer ${upTok}`;
       const res = await fetch('/api/store.php?action=upload_receipt', {
         method: 'POST',
         credentials: 'include',
+        headers: upHeaders,
         body: fd,
       });
       const data = await res.json().catch(() => null);
@@ -698,12 +661,15 @@ export function CartDrawer({
         const cleanCity = sanitizeUserText(city, 50).trim() || 'تهران';
         const cleanAddress = sanitizeUserText(address, 300).trim();
         const cleanPostal = normalizeIranPhone(postalCode) || '—';
-        const draftTrackingCode = `VRV-${Math.floor(10500 + Math.random() * 89000)}`;
+        const draftTrackingCode = `VRV-${Math.floor(100000 + Math.random() * 900000)}`;
+        const cTok = getCustomerSessionToken();
+        const cardHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (cTok) cardHeaders.Authorization = `Bearer ${cTok}`;
 
         const res = await fetch('/api/payment.php?action=create_card_order', {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+          headers: cardHeaders,
           body: JSON.stringify({
             mobile: normalizedPhone,
             customerName: cleanName,
@@ -724,10 +690,11 @@ export function CartDrawer({
         });
         const data = await res.json().catch(() => null);
         if (res.ok && data?.ok && data.order) {
-          const linkedCustomer = ensureCustomerAccountAndAddress();
+          const linkedCustomer = buildUpdatedAuthenticatedCustomerAddress();
           const createdOrder: Order = {
             ...data.order,
-            trackingCode: String(data.orderCode || draftTrackingCode),
+            trackingCode: String(data.orderCode || data.order.trackingCode || draftTrackingCode),
+            ownerCustomerId: data.order.ownerCustomerId || (isCustomerLoggedIn ? customer?.id : undefined),
             paymentMethod: 'card_to_card',
             paymentStatus: data.paymentStatus || (receiptImageUrl || receiptRef.trim() ? 'pending_receipt_review' : 'awaiting_receipt'),
           };
@@ -756,12 +723,15 @@ export function CartDrawer({
       const cleanCity = sanitizeUserText(city, 50).trim() || 'تهران';
       const cleanAddress = sanitizeUserText(address, 300).trim();
       const cleanPostal = normalizeIranPhone(postalCode) || '—';
-      const draftTrackingCode = `VRV-${Math.floor(10500 + Math.random() * 89000)}`;
+      const draftTrackingCode = `VRV-${Math.floor(100000 + Math.random() * 900000)}`;
+      const cTok = getCustomerSessionToken();
+      const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cTok) reqHeaders.Authorization = `Bearer ${cTok}`;
 
       const res = await fetch('/api/payment.php?action=request', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
           amountToman: total,
           paymentMethod,
@@ -778,24 +748,24 @@ export function CartDrawer({
           })),
           couponCode: appliedCoupon?.code || '',
           shippingMethod,
-          description: `خرید از ${config.storeName} (${resolvedItems.length} قلم کالا - سفارش ${draftTrackingCode})`,
-          callbackUrl: `${window.location.origin}/?payment_callback=1&order_code=${encodeURIComponent(
-            draftTrackingCode
-          )}`,
+          description: `خرید از ${config.storeName} (${resolvedItems.length} قلم کالا)`,
+          callbackUrl: `${window.location.origin}/?payment_callback=1`,
           gatewayConfigOverride: gatewayConfig,
         }),
       });
       const data = await res.json().catch(() => null);
 
       if (data?.ok && data?.paymentUrl) {
-        const linkedCustomer = ensureCustomerAccountAndAddress();
+        const linkedCustomer = buildUpdatedAuthenticatedCustomerAddress();
+        const authoritativeOrderCode = String(data.orderCode || draftTrackingCode);
         const serverValidatedTotal =
           typeof data.amountToman === 'number' && data.amountToman > 0
             ? data.amountToman
             : total;
 
         const pendingOrderDraft: Order = {
-          trackingCode: draftTrackingCode,
+          trackingCode: authoritativeOrderCode,
+          ownerCustomerId: isCustomerLoggedIn ? customer?.id : undefined,
           createdAt: formatJalaliDateTime(new Date()),
           customerName: cleanName,
           customerPhone: normalizedPhone,
@@ -804,7 +774,7 @@ export function CartDrawer({
           postalCode: cleanPostal,
           shippingMethod,
           paymentMethod,
-          paymentStatus: 'paid',
+          paymentStatus: 'pending_payment',
           paymentGateway: data.gateway || gatewayConfig.activeProvider,
           paymentAuthority: String(data.authority || ''),
           paymentRefId: '',
@@ -1033,7 +1003,11 @@ export function CartDrawer({
                     className="ds-btn-primary w-full py-3.5 text-xs sm:text-sm font-black flex items-center justify-center gap-2"
                   >
                     <UserCheck className="w-4 h-4" />
-                    <span>ورود به پنل کاربری و پیگیری مرسوله در سفارش‌های من</span>
+                    <span>
+                      {isCustomerLoggedIn
+                        ? 'مشاهده و پیگیری مرسوله در سفارش‌های من'
+                        : 'ورود با کد پیامکی به پنل شخصی و پیگیری سفارش'}
+                    </span>
                   </button>
                 </div>
               ) : resolvedItems.length === 0 ? (

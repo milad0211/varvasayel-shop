@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS `products` (
 CREATE TABLE IF NOT EXISTS `orders` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_code` VARCHAR(64) NOT NULL,
+  `owner_customer_id` VARCHAR(80) NULL DEFAULT NULL,
+  `account_phone` VARCHAR(20) NULL DEFAULT NULL,
   `customer_name` VARCHAR(120) NOT NULL,
   `phone` VARCHAR(32) NOT NULL,
   `city` VARCHAR(80) NOT NULL DEFAULT '',
@@ -68,6 +70,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_orders_order_code` (`order_code`),
+  KEY `idx_orders_owner_customer` (`owner_customer_id`),
   KEY `idx_orders_tracking_code` (`tracking_code`),
   KEY `idx_orders_phone` (`phone`),
   KEY `idx_orders_status` (`status`)

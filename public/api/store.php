@@ -503,6 +503,8 @@ function loadAllOrdersFromPdo(PDO $pdo): array {
         $orders[] = [
             'trackingCode'       => $orderCode,
             'orderCode'          => $orderCode,
+            'ownerCustomerId'    => (string)($o['owner_customer_id'] ?? ''),
+            'accountPhone'       => (string)($o['account_phone'] ?? ''),
             'postalTrackingCode' => $postalTrack,
             'createdAt'          => $resolvedCreatedAt,
             'createdAtIso'       => $rawCreatedTs !== '' ? $rawCreatedTs : date('c'),
@@ -922,11 +924,35 @@ function executeOrderTransactionPdo(
         }
 
         // Mode === 'commit': Check if order already exists in `orders` (created by payment.php?action=request or verified by payment.php?action=verify)
-        $trackingCode = trim((string)($incomingOrder['trackingCode'] ?? ('VRV-' . mt_rand(10500, 99999))));
-        $chkExistingOrd = $pdo->prepare("SELECT id, payment_status, status FROM orders WHERE order_code = :code LIMIT 1" . $forUpdateClause);
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        $resolvedOwnerCustomerId = $authSession !== null
+            ? (string)$authSession['customerId']
+            : ('guest_' . bin2hex(random_bytes(8)));
+        $resolvedAccountPhone = $authSession !== null ? (string)($authSession['phone'] ?? '') : '';
+
+        $trackingCode = strtoupper(trim((string)($incomingOrder['trackingCode'] ?? '')));
+        if ($trackingCode === '' || !preg_match('/^VRV-[A-Z0-9]{4,12}$/', $trackingCode)) {
+            $trackingCode = generateCollisionFreeOrderCodePdo($pdo);
+        }
+        $chkExistingOrd = $pdo->prepare("SELECT id, payment_status, status, owner_customer_id, account_phone FROM orders WHERE order_code = :code LIMIT 1" . $forUpdateClause);
         $chkExistingOrd->execute([':code' => $trackingCode]);
         $existingOrderRow = $chkExistingOrd->fetch();
         $alreadyStockDeductedByPaymentVerify = $existingOrderRow && in_array((string)($existingOrderRow['payment_status'] ?? ''), ['paid', 'verified', 'paid_late_out_of_stock_needs_refund'], true);
+
+        if ($existingOrderRow && !$alreadyStockDeductedByPaymentVerify) {
+            $existingOwner = trim((string)($existingOrderRow['owner_customer_id'] ?? ''));
+            $canUpdateExistingDraft = (
+                (string)($existingOrderRow['payment_status'] ?? '') === 'pending_payment'
+                && (
+                    ($authSession !== null && $existingOwner !== '' && $existingOwner === $resolvedOwnerCustomerId)
+                    || ($authSession === null && strpos($existingOwner, 'guest_') === 0 && !empty($incomingOrder['paymentRefId']))
+                )
+            );
+            if (!$canUpdateExistingDraft) {
+                $existingOrderRow = null;
+                $trackingCode = generateCollisionFreeOrderCodePdo($pdo);
+            }
+        }
 
         $lateCallbackOutOfStock = false;
         if (!$alreadyStockDeductedByPaymentVerify) {
@@ -985,9 +1011,17 @@ function executeOrderTransactionPdo(
 
         if ($existingOrderRow) {
             $orderDbId = (int)$existingOrderRow['id'];
+            $finalOwnerId = trim((string)($existingOrderRow['owner_customer_id'] ?? '')) !== ''
+                ? (string)$existingOrderRow['owner_customer_id']
+                : $resolvedOwnerCustomerId;
+            $finalAccountPhone = trim((string)($existingOrderRow['account_phone'] ?? '')) !== ''
+                ? (string)$existingOrderRow['account_phone']
+                : $resolvedAccountPhone;
             $updExistingOrd = $pdo->prepare("
                 UPDATE orders
-                SET customer_name = CASE WHEN :customer_name != '' THEN :customer_name2 ELSE customer_name END,
+                SET owner_customer_id = :owner_customer_id,
+                    account_phone = :account_phone,
+                    customer_name = CASE WHEN :customer_name != '' THEN :customer_name2 ELSE customer_name END,
                     phone = CASE WHEN :phone != '' THEN :phone2 ELSE phone END,
                     city = CASE WHEN :city != '' THEN :city2 ELSE city END,
                     address = CASE WHEN :address != '' THEN :address2 ELSE address END,
@@ -1005,6 +1039,8 @@ function executeOrderTransactionPdo(
                 WHERE id = :id
             ");
             $updExistingOrd->execute([
+                ':owner_customer_id'  => $finalOwnerId,
+                ':account_phone'      => $finalAccountPhone !== '' ? $finalAccountPhone : null,
                 ':customer_name'      => $customerName,
                 ':customer_name2'     => $customerName,
                 ':phone'              => $customerPhone,
@@ -1027,6 +1063,8 @@ function executeOrderTransactionPdo(
                 ':total_amount'       => $computedTotal,
                 ':id'                 => $orderDbId,
             ]);
+            $resolvedOwnerCustomerId = $finalOwnerId;
+            $resolvedAccountPhone = $finalAccountPhone;
             if (!$alreadyStockDeductedByPaymentVerify) {
                 $delOldItems = $pdo->prepare("DELETE FROM order_items WHERE order_id = :oid");
                 $delOldItems->execute([':oid' => $orderDbId]);
@@ -1052,12 +1090,12 @@ function executeOrderTransactionPdo(
         } else {
             $insOrd = $pdo->prepare("
                 INSERT INTO orders (
-                    order_code, customer_name, phone, city, address, postal_code,
+                    order_code, owner_customer_id, account_phone, customer_name, phone, city, address, postal_code,
                     shipping_method, payment_type, payment_method_raw, payment_status,
                     payment_gateway, coupon_code, discount_amount, subtotal,
                     shipping_cost, total_amount, status, tracking_code, created_at_label
                 ) VALUES (
-                    :order_code, :customer_name, :phone, :city, :address, :postal_code,
+                    :order_code, :owner_customer_id, :account_phone, :customer_name, :phone, :city, :address, :postal_code,
                     :shipping_method, :payment_type, :payment_method_raw, :payment_status,
                     :payment_gateway, :coupon_code, :discount_amount, :subtotal,
                     :shipping_cost, :total_amount, 'pending', :tracking_code, :created_at_label
@@ -1065,6 +1103,8 @@ function executeOrderTransactionPdo(
             ");
             $insOrd->execute([
                 ':order_code'         => $trackingCode,
+                ':owner_customer_id'  => $resolvedOwnerCustomerId,
+                ':account_phone'      => $resolvedAccountPhone !== '' ? $resolvedAccountPhone : null,
                 ':customer_name'      => $customerName,
                 ':phone'              => $customerPhone,
                 ':city'               => $city,
@@ -1201,6 +1241,8 @@ function executeOrderTransactionPdo(
 
         $cleanOrder = [
             'trackingCode'         => $trackingCode,
+            'ownerCustomerId'      => $resolvedOwnerCustomerId,
+            'accountPhone'         => $resolvedAccountPhone,
             'postalTrackingCode'   => $postalTrackingCode,
             'createdAt'            => $createdAtLabel,
             'customerName'         => $customerName,
@@ -1684,41 +1726,20 @@ if ($method === 'GET' && $action === 'get_analytics') {
 }
 
 if ($action === 'customer_data') {
-    $customerSecret = getCustomerJwtSecret($appConfig);
-    $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
-    $bearerToken = stripos($authHeader, 'Bearer ') === 0 ? trim(substr($authHeader, 7)) : '';
-    $cToken = trim((string)($bearerToken !== '' ? $bearerToken : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? $_GET['customerToken'] ?? '')));
-    if ($cToken === '' || strpos($cToken, '.') === false) {
+    $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+    if ($authSession === null) {
         http_response_code(401);
-        echo json_encode(['ok' => false, 'code' => 'MISSING_TOKEN', 'error' => 'نشست کاربری شما معتبر نیست.'], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-    [$pB64, $sig] = explode('.', $cToken, 2);
-    if (!hash_equals(hash_hmac('sha256', $pB64, $customerSecret), $sig)) {
-        http_response_code(401);
-        echo json_encode(['ok' => false, 'code' => 'INVALID_SIGNATURE', 'error' => 'امضای نشست کاربری نامعتبر است.'], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-    $dec = json_decode((string)base64_decode(str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '='), true), true);
-    if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
-        http_response_code(401);
-        echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است.'], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-    $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
-    $verKey = (string)($dec['phone'] ?: $dec['sub'] ?: '');
-    $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
-    if (((int)($dec['ver'] ?? 1)) < $currVer) {
-        http_response_code(401);
-        echo json_encode(['ok' => false, 'code' => 'SESSION_INVALIDATED_BY_PASSWORD_CHANGE', 'error' => 'نشست کاربری با تغییر رمز عبور ابطال شده است.'], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'نشست کاربری شما معتبر نیست یا منقضی شده است.'], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
+    $myCustomerId = (string)$authSession['customerId'];
+    $myPhone = (string)$authSession['phone'];
+
     $reqCustomerId = trim((string)($_GET['customerId'] ?? ''));
     $reqPhone = normalizeIranPhonePhp((string)($_GET['customerPhone'] ?? ''));
-    $tokenNormPhone = normalizeIranPhonePhp((string)($dec['phone'] ?? ''));
-    if (($reqCustomerId !== '' && !empty($dec['sub']) && $reqCustomerId !== $dec['sub']) ||
-        ($reqPhone !== '' && $tokenNormPhone !== '' && $reqPhone !== $tokenNormPhone)) {
+    if (($reqCustomerId !== '' && $myCustomerId !== '' && $reqCustomerId !== $myCustomerId) ||
+        ($reqPhone !== '' && $myPhone !== '' && $reqPhone !== $myPhone)) {
         http_response_code(403);
         echo json_encode([
             'ok'    => false,
@@ -1728,67 +1749,79 @@ if ($action === 'customer_data') {
         exit;
     }
 
-    $myPhone = $tokenNormPhone !== '' ? $tokenNormPhone : (string)($dec['phone'] ?? '');
+    // Strict per-account order ownership filter:
+    // - Whenever `ownerCustomerId` is set (e.g. `cust-...`, `google-...`, or `guest_...`), match ONLY exact `$myCustomerId`.
+    // - Only fall back to normalized `$myPhone` for pre-migration rows where `ownerCustomerId` is empty.
     $allOrders = loadAllOrdersFromPdo($pdo);
-    $myOrders = array_values(array_filter($allOrders, function ($o) use ($myPhone) {
-        if ($myPhone === '') return false;
+    $myOrders = array_values(array_filter($allOrders, static function ($o) use ($myCustomerId, $myPhone): bool {
+        $ordOwnerId = trim((string)($o['ownerCustomerId'] ?? ''));
+        if ($ordOwnerId !== '') {
+            return $myCustomerId !== '' && $ordOwnerId === $myCustomerId;
+        }
+        if ($myPhone === '') {
+            return false;
+        }
         $ordNorm = normalizeIranPhonePhp((string)($o['customerPhone'] ?? ''));
         return $ordNorm !== '' && $ordNorm === $myPhone;
     }));
+
     $allTickets = pdoGetSetting($pdo, 'tickets', []);
     $myTickets = is_array($allTickets)
-        ? array_values(array_filter($allTickets, function ($t) use ($myPhone) {
-            if ($myPhone === '') return false;
+        ? array_values(array_filter($allTickets, static function ($t) use ($myCustomerId, $myPhone): bool {
+            if (!is_array($t)) {
+                return false;
+            }
+            $tCustId = trim((string)($t['customerId'] ?? ''));
+            if ($tCustId !== '') {
+                return $myCustomerId !== '' && $tCustId === $myCustomerId;
+            }
+            if ($myPhone === '') {
+                return false;
+            }
             $tNorm = normalizeIranPhonePhp((string)($t['customerPhone'] ?? ''));
             return $tNorm !== '' && $tNorm === $myPhone;
         }))
         : [];
 
     $profileOut = null;
-    if ($myPhone !== '') {
-        try {
-            $stMe = $pdo->prepare("SELECT * FROM customers WHERE phone = :p LIMIT 1");
-            $stMe->execute([':p' => $myPhone]);
-            $meRow = $stMe->fetch(PDO::FETCH_ASSOC);
-            if (is_array($meRow)) {
-                $meAddresses = [];
-                if (!empty($meRow['addresses_json'])) {
-                    $decA = json_decode((string)$meRow['addresses_json'], true);
-                    if (is_array($decA)) $meAddresses = $decA;
-                }
-                $meWishlist = [];
-                if (!empty($meRow['wishlist_json'])) {
-                    $decW = json_decode((string)$meRow['wishlist_json'], true);
-                    if (is_array($decW)) {
-                        $meWishlist = array_values(array_unique(array_filter(array_map('strval', $decW), fn($v) => trim($v) !== '')));
-                    }
-                }
-                $meCreated = (string)($meRow['created_at'] ?? '');
-                $profileOut = [
-                    'id'            => (string)($meRow['id'] ?? ''),
-                    'fullName'      => (string)($meRow['full_name'] ?? 'کاربر وروسایل'),
-                    'phone'         => (string)($meRow['phone'] ?? ''),
-                    'email'         => (string)($meRow['email'] ?? ''),
-                    'nationalCode'  => (string)($meRow['national_code'] ?? ''),
-                    'city'          => (string)($meRow['city'] ?? ''),
-                    'memberSince'   => $meCreated !== '' ? substr($meCreated, 0, 10) : '۱۴۰۵',
-                    'loyaltyPoints' => (int)($meRow['loyalty_points'] ?? 0),
-                    'avatarUrl'     => (string)($meRow['avatar_url'] ?? ''),
-                    'addresses'     => $meAddresses,
-                    'wishlistIds'   => $meWishlist,
-                    'tickets'       => $myTickets,
-                ];
-            }
-        } catch (Throwable $eMe) {
-            // Ignore profile lookup errors
+    $meRow = $authSession['customerRow'] ?? null;
+    if (is_array($meRow)) {
+        $meAddresses = [];
+        if (!empty($meRow['addresses_json'])) {
+            $decA = json_decode((string)$meRow['addresses_json'], true);
+            if (is_array($decA)) $meAddresses = $decA;
         }
+        $meWishlist = [];
+        if (!empty($meRow['wishlist_json'])) {
+            $decW = json_decode((string)$meRow['wishlist_json'], true);
+            if (is_array($decW)) {
+                $meWishlist = array_values(array_unique(array_filter(array_map('strval', $decW), fn($v) => trim($v) !== '')));
+            }
+        }
+        $meCreated = (string)($meRow['created_at'] ?? '');
+        $rawDbPh = trim((string)($meRow['phone'] ?? ''));
+        $cleanDbPh = strpos($rawDbPh, 'g:') === 0 ? '' : $rawDbPh;
+        $profileOut = [
+            'id'            => (string)($meRow['id'] ?? $myCustomerId),
+            'fullName'      => (string)($meRow['full_name'] ?? 'کاربر وروسایل'),
+            'phone'         => $cleanDbPh,
+            'email'         => (string)($meRow['email'] ?? $authSession['email'] ?? ''),
+            'nationalCode'  => (string)($meRow['national_code'] ?? ''),
+            'city'          => (string)($meRow['city'] ?? ''),
+            'memberSince'   => $meCreated !== '' ? formatMysqlTimestampToJalaliTehran($meCreated, false) : '۱۴۰۵',
+            'loyaltyPoints' => (int)($meRow['loyalty_points'] ?? 0),
+            'avatarUrl'     => (string)($meRow['avatar_url'] ?? ''),
+            'addresses'     => $meAddresses,
+            'wishlistIds'   => $meWishlist,
+            'tickets'       => $myTickets,
+        ];
     }
 
     echo json_encode([
         'ok'             => true,
-        'customerId'     => $dec['sub'] ?? '',
+        'customerId'     => $myCustomerId,
         'customerPhone'  => $myPhone,
-        'sessionVersion' => (int)($dec['ver'] ?? 1),
+        'sessionVersion' => (int)$authSession['sessionVersion'],
         'profile'        => $profileOut,
         'wishlistIds'    => $profileOut ? $profileOut['wishlistIds'] : [],
         'orders'         => $myOrders,
@@ -2013,52 +2046,15 @@ if ($method === 'POST') {
     // server-side GD square re-encoding (strips EXIF GPS & any embedded payload), hardened /uploads/avatars/.htaccess,
     // rate-limiting (10/15m), and automatic deletion of the previous avatar file.
     if ($action === 'upload_customer_avatar' || $action === 'delete_customer_avatar') {
-        $customerSecret = getCustomerJwtSecret($appConfig);
-        $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
-        $bearerToken = stripos($authHeader, 'Bearer ') === 0 ? trim(substr($authHeader, 7)) : '';
-        $cToken = trim((string)($bearerToken !== '' ? $bearerToken : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? '')));
-
-        if ($cToken === '' || strpos($cToken, '.') === false) {
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        if ($authSession === null || empty($authSession['customerRow'])) {
             http_response_code(401);
             echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'برای تغییر تصویر پروفایل ابتدا وارد حساب کاربری خود شوید.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        [$pB64, $sig] = explode('.', $cToken, 2);
-        if (!hash_equals(hash_hmac('sha256', $pB64, $customerSecret), $sig)) {
-            http_response_code(401);
-            echo json_encode(['ok' => false, 'code' => 'INVALID_TOKEN', 'error' => 'نشست کاربری معتبر نیست. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-        $decSess = json_decode((string)base64_decode(str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '='), true), true);
-        if (!is_array($decSess) || empty($decSess['exp']) || (int)$decSess['exp'] < time()) {
-            http_response_code(401);
-            echo json_encode(['ok' => false, 'code' => 'TOKEN_EXPIRED', 'error' => 'نشست کاربری منقضی شده است. لطفاً مجدد وارد شوید.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-        $custPhone = normalizeIranPhonePhp((string)($decSess['phone'] ?? ''));
-        if ($custPhone === '' || !preg_match('/^09\d{9}$/', $custPhone)) {
-            http_response_code(401);
-            echo json_encode(['ok' => false, 'error' => 'شماره موبایل حساب کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-        $sessMap = pdoGetSetting($pdo, 'customer_sessions_v1', []);
-        $verKey = (string)($decSess['phone'] ?: $decSess['sub'] ?: '');
-        $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
-        if (((int)($decSess['ver'] ?? 1)) < $currVer) {
-            http_response_code(401);
-            echo json_encode(['ok' => false, 'error' => 'نشست کاربری با تغییر رمز عبور ابطال شده است.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
-        // Lookup customer row strictly by verified JWT phone (zero IDOR)
-        $cFind = $pdo->prepare("SELECT id, phone, avatar_url FROM customers WHERE phone = :p LIMIT 1");
-        $cFind->execute([':p' => $custPhone]);
-        $custRow = $cFind->fetch(PDO::FETCH_ASSOC);
-        if (!$custRow) {
-            http_response_code(404);
-            echo json_encode(['ok' => false, 'error' => 'حساب کاربری شما در دیتابیس یافت نشد.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
+        $custRow = $authSession['customerRow'];
+        $custId = (string)$custRow['id'];
+        $custPhone = (string)($authSession['phone'] !== '' ? $authSession['phone'] : $custId);
 
         $avatarsBaseDir = dirname(__DIR__) . '/uploads/avatars';
         $safeRemoveOldAvatar = static function (string $oldUrl) use ($avatarsBaseDir): void {
@@ -2079,8 +2075,8 @@ if ($method === 'POST') {
 
         if ($action === 'delete_customer_avatar') {
             $safeRemoveOldAvatar((string)($custRow['avatar_url'] ?? ''));
-            $uStmt = $pdo->prepare("UPDATE customers SET avatar_url = '', updated_at = CURRENT_TIMESTAMP WHERE phone = :p");
-            $uStmt->execute([':p' => $custPhone]);
+            $uStmt = $pdo->prepare("UPDATE customers SET avatar_url = '', updated_at = CURRENT_TIMESTAMP WHERE id = :id");
+            $uStmt->execute([':id' => $custId]);
             echo json_encode(['ok' => true, 'avatarUrl' => ''], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -2237,8 +2233,8 @@ if ($method === 'POST') {
         // Remove previous avatar file safely & persist new avatar_url in MySQL
         $safeRemoveOldAvatar((string)($custRow['avatar_url'] ?? ''));
         $publicAvatarUrl = '/uploads/avatars/' . $randName;
-        $updAvt = $pdo->prepare("UPDATE customers SET avatar_url = :avt, updated_at = CURRENT_TIMESTAMP WHERE phone = :p");
-        $updAvt->execute([':avt' => $publicAvatarUrl, ':p' => $custPhone]);
+        $updAvt = $pdo->prepare("UPDATE customers SET avatar_url = :avt, updated_at = CURRENT_TIMESTAMP WHERE id = :id");
+        $updAvt->execute([':avt' => $publicAvatarUrl, ':id' => $custId]);
 
         // Record rate-limit timestamp
         $rlEntries[] = $nowTs;
@@ -2262,25 +2258,14 @@ if ($method === 'POST') {
 
         // Identify verified customer session (if logged in) or admin session
         $isAdminUploader = verifyAdminJwtToken($pdo, $appConfig, getRequestAdminToken($_POST), false);
-        $verifiedCustomerPhone = '';
-        $custSecret = getCustomerJwtSecret($appConfig);
-        $authHdr = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
-        $bearerTok = stripos($authHdr, 'Bearer ') === 0 ? trim(substr($authHdr, 7)) : '';
-        $cTok = trim((string)($bearerTok !== '' ? $bearerTok : ($_COOKIE['vrv_customer_session'] ?? $_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? '')));
-        if ($cTok !== '' && strpos($cTok, '.') !== false) {
-            [$pB64, $sig] = explode('.', $cTok, 2);
-            if (hash_equals(hash_hmac('sha256', $pB64, $custSecret), $sig)) {
-                $decTok = json_decode((string)base64_decode(strtr($pB64, '-_', '+/'), true), true);
-                if (is_array($decTok) && !empty($decTok['exp']) && (int)$decTok['exp'] >= time()) {
-                    $verifiedCustomerPhone = normalizeIranPhonePhp((string)($decTok['phone'] ?? ''));
-                }
-            }
-        }
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        $verifiedCustomerId = $authSession !== null ? (string)$authSession['customerId'] : '';
+        $verifiedCustomerPhone = $authSession !== null ? (string)$authSession['phone'] : '';
 
-        // If attaching to an existing order, enforce ownership before writing file
+        // If attaching to an existing order, enforce strict per-account ownership before writing file
         $existingOrderRow = null;
         if ($orderCode !== '') {
-            $ordChk = $pdo->prepare("SELECT id, order_code, phone, payment_status FROM orders WHERE order_code = :c LIMIT 1");
+            $ordChk = $pdo->prepare("SELECT id, order_code, owner_customer_id, phone, payment_status FROM orders WHERE order_code = :c LIMIT 1");
             $ordChk->execute([':c' => $orderCode]);
             $existingOrderRow = $ordChk->fetch(PDO::FETCH_ASSOC);
             if (!$existingOrderRow) {
@@ -2288,13 +2273,24 @@ if ($method === 'POST') {
                 echo json_encode(['ok' => false, 'error' => 'سفارش مورد نظر یافت نشد.'], JSON_UNESCAPED_UNICODE);
                 exit;
             }
+            $ordOwnerId = trim((string)($existingOrderRow['owner_customer_id'] ?? ''));
+            $isRegisteredAccountOrder = ($ordOwnerId !== '' && strpos($ordOwnerId, 'guest_') !== 0);
             $orderPhoneNorm = normalizeIranPhonePhp((string)($existingOrderRow['phone'] ?? ''));
-            $ownsOrder = $isAdminUploader
-                || ($verifiedCustomerPhone !== '' && $orderPhoneNorm !== '' && $verifiedCustomerPhone === $orderPhoneNorm)
-                || ($rawPhone !== '' && $orderPhoneNorm !== '' && $rawPhone === $orderPhoneNorm);
+            if ($isAdminUploader) {
+                $ownsOrder = true;
+            } elseif ($isRegisteredAccountOrder) {
+                // Registered-account orders strictly require the exact authenticated owner's Customer JWT
+                $ownsOrder = ($verifiedCustomerId !== '' && $verifiedCustomerId === $ordOwnerId);
+            } elseif ($verifiedCustomerId !== '') {
+                // A logged-in customer cannot upload receipts onto someone else's guest order
+                $ownsOrder = ($ordOwnerId === '' && $verifiedCustomerPhone !== '' && $verifiedCustomerPhone === $orderPhoneNorm);
+            } else {
+                // Guest checkout receipt upload requires exact 11-digit order phone match
+                $ownsOrder = ($rawPhone !== '' && $orderPhoneNorm !== '' && $rawPhone === $orderPhoneNorm);
+            }
             if (!$ownsOrder) {
                 http_response_code(403);
-                echo json_encode(['ok' => false, 'error' => 'شما فقط مجاز به ارسال فیش برای سفارش‌های حساب خودتان هستید.'], JSON_UNESCAPED_UNICODE);
+                echo json_encode(['ok' => false, 'error' => 'دسترسی غیرمجاز: شما فقط مجاز به ارسال فیش برای سفارش‌های ثبت‌شده در حساب کاربری خودتان هستید.'], JSON_UNESCAPED_UNICODE);
                 exit;
             }
             if ((string)($existingOrderRow['payment_status'] ?? '') === 'paid') {
@@ -2694,14 +2690,16 @@ if ($method === 'POST') {
             }
         }
         $createdRaw = (string)($row['created_at'] ?? '');
+        $rawDtoPh = trim((string)($row['phone'] ?? ''));
+        $cleanDtoPh = strpos($rawDtoPh, 'g:') === 0 ? '' : $rawDtoPh;
         return [
             'id'            => (string)($row['id'] ?? ''),
             'fullName'      => (string)($row['full_name'] ?? 'کاربر وروسایل'),
-            'phone'         => (string)($row['phone'] ?? ''),
+            'phone'         => $cleanDtoPh,
             'email'         => (string)($row['email'] ?? ''),
             'nationalCode'  => (string)($row['national_code'] ?? ''),
             'city'          => (string)($row['city'] ?? ''),
-            'memberSince'   => $createdRaw !== '' ? substr($createdRaw, 0, 10) : '۱۴۰۵',
+            'memberSince'   => $createdRaw !== '' ? formatMysqlTimestampToJalaliTehran($createdRaw, false) : '۱۴۰۵',
             'loyaltyPoints' => (int)($row['loyalty_points'] ?? 0),
             'avatarUrl'     => (string)($row['avatar_url'] ?? ''),
             'addresses'     => $addresses,
@@ -2717,9 +2715,51 @@ if ($method === 'POST') {
         return is_array($row) ? $row : null;
     };
 
+    $claimVerifiedPriorGuestOrders = static function (PDO $pdoConn, string $newCustomerId, string $verifiedPhone, string $verifiedFullName): void {
+        if ($newCustomerId === '' || !preg_match('/^09\d{9}$/', $verifiedPhone)) {
+            return;
+        }
+        try {
+            $normCustName = normalizePersianPersonNamePhp($verifiedFullName);
+            $stG = $pdoConn->prepare("
+                SELECT id, customer_name
+                FROM orders
+                WHERE phone = :p
+                  AND payment_status NOT IN ('pending_payment', 'failed')
+                  AND (owner_customer_id IS NULL OR owner_customer_id = '' OR owner_customer_id LIKE 'guest_%')
+            ");
+            $stG->execute([':p' => $verifiedPhone]);
+            $guestRows = $stG->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($guestRows)) {
+                return;
+            }
+            $updG = $pdoConn->prepare("UPDATE orders SET owner_customer_id = :cid, account_phone = :aph WHERE id = :id");
+            foreach ($guestRows as $gr) {
+                $normOrdName = normalizePersianPersonNamePhp((string)($gr['customer_name'] ?? ''));
+                $compatible = (
+                    $normCustName === ''
+                    || $normOrdName === ''
+                    || $normOrdName === $normCustName
+                    || (function_exists('mb_strpos')
+                        ? (mb_strpos($normCustName, $normOrdName) !== false || mb_strpos($normOrdName, $normCustName) !== false)
+                        : (strpos($normCustName, $normOrdName) !== false || strpos($normOrdName, $normCustName) !== false))
+                );
+                if ($compatible) {
+                    $updG->execute([
+                        ':cid' => $newCustomerId,
+                        ':aph' => $verifiedPhone,
+                        ':id'  => (int)$gr['id'],
+                    ]);
+                }
+            }
+        } catch (Throwable $eClaim) {
+            // Non-blocking
+        }
+    };
+
     $hydrateFromLatestOrder = static function (PDO $pdoConn, string $phone): array {
         try {
-            $st = $pdoConn->prepare("SELECT customer_name, city, address, postal_code FROM orders WHERE phone = :p ORDER BY id DESC LIMIT 1");
+            $st = $pdoConn->prepare("SELECT customer_name, city, address, postal_code FROM orders WHERE phone = :p AND payment_status = 'paid' ORDER BY id DESC LIMIT 1");
             $st->execute([':p' => $phone]);
             $ord = $st->fetch(PDO::FETCH_ASSOC);
             if (is_array($ord)) {
@@ -3130,6 +3170,7 @@ if ($method === 'POST') {
                 ':city'      => $hydrated['city'],
                 ':addrs'     => $hydrated['addresses_json'],
             ]);
+            $claimVerifiedPriorGuestOrders($pdo, $newCid, $phone, (string)$hydrated['full_name']);
             $customerRow = $findCustomerByPhone($pdo, $phone) ?: [
                 'id'              => $newCid,
                 'phone'           => $phone,
@@ -3239,6 +3280,7 @@ if ($method === 'POST') {
             ':pwd_hash'  => $pwdHash,
             ':addrs'     => json_encode($addresses, JSON_UNESCAPED_UNICODE),
         ]);
+        $claimVerifiedPriorGuestOrders($pdo, $newCid, $phone, $fullName);
 
         $customerRow = $findCustomerByPhone($pdo, $phone);
         $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, $customerRow ?: [
@@ -3343,22 +3385,44 @@ if ($method === 'POST') {
             echo json_encode(['ok' => false, 'code' => 'INVALID_GOOGLE_ID_TOKEN', 'error' => 'امضای دیجیتال توکن گوگل توسط سرورهای Google OAuth2 تأیید نشد.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
-        $email = strtolower((string)$googleInfo['email']);
+        $email = strtolower(trim((string)$googleInfo['email']));
         $sub = (string)($googleInfo['sub'] ?? $email);
-        $customerId = 'google-' . $sub;
-        $exp = time() + (7 * 86400);
-        $payloadB64 = rtrim(strtr(base64_encode((string)json_encode(['sub' => $customerId, 'phone' => '', 'email' => $email, 'ver' => 1, 'exp' => $exp])), '+/', '-_'), '=');
-        $sig = hash_hmac('sha256', $payloadB64, $customerSecret);
-        $cToken = $payloadB64 . '.' . $sig;
-        echo json_encode([
+        $customerId = 'google-' . preg_replace('/[^A-Za-z0-9_-]/', '', $sub);
+        $googleName = mb_substr(trim((string)($googleInfo['name'] ?? '')), 0, 120) ?: 'کاربر گوگل وروسایل';
+
+        // Ensure Google-authenticated customer has a real isolated row in `customers`
+        $stG = $pdo->prepare("SELECT * FROM customers WHERE id = :id OR LOWER(email) = :em LIMIT 1");
+        $stG->execute([':id' => $customerId, ':em' => $email]);
+        $gCustRow = $stG->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($gCustRow)) {
+            $syntheticPhone = 'g:' . substr(hash('sha256', $email), 0, 14);
+            $pdo->prepare("
+                INSERT INTO customers (id, phone, full_name, email, national_code, city, password_hash, addresses_json, wishlist_json, loyalty_points, session_version)
+                VALUES (:id, :ph, :fn, :em, '', '', '', '[]', '[]', 0, 1)
+            ")->execute([
+                ':id' => $customerId,
+                ':ph' => $syntheticPhone,
+                ':fn' => $googleName,
+                ':em' => $email,
+            ]);
+            $stG->execute([':id' => $customerId, ':em' => $email]);
+            $gCustRow = $stG->fetch(PDO::FETCH_ASSOC);
+        }
+
+        $sessionBundle = $issueCustomerSessionLocal($pdo, $dbDriver, $customerSecret, is_array($gCustRow) ? $gCustRow : [
+            'id'              => $customerId,
+            'phone'           => 'g:' . substr(hash('sha256', $email), 0, 14),
+            'full_name'       => $googleName,
+            'email'           => $email,
+            'loyalty_points'  => 0,
+            'session_version' => 1,
+            'created_at'      => date('Y-m-d H:i:s'),
+        ]);
+        echo json_encode(array_merge([
             'ok'                     => true,
             'verifiedByGoogleServer' => true,
-            'customerId'             => $customerId,
             'email'                  => $email,
-            'customerToken'          => $cToken,
-            'sessionVersion'         => 1,
-            'expiresAt'              => $exp * 1000,
-        ], JSON_UNESCAPED_UNICODE);
+        ], $sessionBundle), JSON_UNESCAPED_UNICODE);
         exit;
     }
 
@@ -3511,14 +3575,15 @@ if ($method === 'POST') {
 
     // 7C-8) AUTHENTICATED PROFILE UPDATE SYNC TO MYSQL (?action=customer_update_profile)
     if ($action === 'customer_update_profile') {
-        $authClaims = $verifyCustomerTokenLocal($pdo, $customerSecret);
-        if (!$authClaims || $authClaims['phone'] === '') {
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        if ($authSession === null || empty($authSession['customerRow'])) {
             http_response_code(401);
             echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'نشست کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        $phone = $authClaims['phone'];
+        $existingCust = $authSession['customerRow'];
+        $myCid = (string)$existingCust['id'];
         $fullName = mb_substr(trim((string)($body['fullName'] ?? '')), 0, 120);
         $email = mb_substr(trim((string)($body['email'] ?? '')), 0, 191);
         $nationalCode = mb_substr(preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['nationalCode'] ?? ''))) ?? '', 0, 20);
@@ -3528,61 +3593,71 @@ if ($method === 'POST') {
             ? array_slice(array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim((string)$x), 0, 80), $body['wishlistIds']), fn($v) => $v !== ''))), 0, 200)
             : null;
 
-        $existingCust = $findCustomerByPhone($pdo, $phone);
-        if ($existingCust) {
-            $pdo->prepare("
-                UPDATE customers
-                SET full_name = :fn,
-                    email = :em,
-                    national_code = :nc,
-                    city = :ct,
-                    addresses_json = :addrs,
-                    wishlist_json = :wl,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE phone = :p
-            ")->execute([
-                ':fn'    => $fullName !== '' ? $fullName : (string)$existingCust['full_name'],
-                ':em'    => $email,
-                ':nc'    => $nationalCode,
-                ':ct'    => $city,
-                ':addrs' => $addresses !== null ? json_encode($addresses, JSON_UNESCAPED_UNICODE) : (string)($existingCust['addresses_json'] ?? '[]'),
-                ':wl'    => $wishlistIdsInput !== null ? json_encode($wishlistIdsInput, JSON_UNESCAPED_UNICODE) : (string)($existingCust['wishlist_json'] ?? '[]'),
-                ':p'     => $phone,
-            ]);
-            $updatedRow = $findCustomerByPhone($pdo, $phone);
-            echo json_encode([
-                'ok'      => true,
-                'profile' => $updatedRow ? $buildCustomerProfileDto($updatedRow) : null,
-            ], JSON_UNESCAPED_UNICODE);
-            exit;
+        // If this is a Google account (synthetic `g:...` phone) attempting to attach a phone number,
+        // strictly reject any phone that already belongs to another registered customer account!
+        $nextPhoneCol = (string)$existingCust['phone'];
+        $incomingPhone = normalizeIranPhonePhp((string)($body['phone'] ?? ''));
+        if (strpos($nextPhoneCol, 'g:') === 0 && preg_match('/^09\d{9}$/', $incomingPhone)) {
+            $dupChk = $pdo->prepare("SELECT id FROM customers WHERE phone = :p AND id != :id LIMIT 1");
+            $dupChk->execute([':p' => $incomingPhone, ':id' => $myCid]);
+            if ($dupChk->fetch()) {
+                http_response_code(409);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'PHONE_ALREADY_REGISTERED',
+                    'error' => 'این شماره موبایل متعلق به یک حساب کاربری ثبت‌شده دیگر است. برای دسترسی به آن حساب، از حساب فعلی خارج شوید و با شماره موبایل خود وارد شوید.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $nextPhoneCol = $incomingPhone;
         }
 
-        http_response_code(404);
-        echo json_encode(['ok' => false, 'error' => 'حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
+        $pdo->prepare("
+            UPDATE customers
+            SET phone = :ph,
+                full_name = :fn,
+                email = :em,
+                national_code = :nc,
+                city = :ct,
+                addresses_json = :addrs,
+                wishlist_json = :wl,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+        ")->execute([
+            ':ph'    => $nextPhoneCol,
+            ':fn'    => $fullName !== '' ? $fullName : (string)$existingCust['full_name'],
+            ':em'    => $email,
+            ':nc'    => $nationalCode,
+            ':ct'    => $city,
+            ':addrs' => $addresses !== null ? json_encode($addresses, JSON_UNESCAPED_UNICODE) : (string)($existingCust['addresses_json'] ?? '[]'),
+            ':wl'    => $wishlistIdsInput !== null ? json_encode($wishlistIdsInput, JSON_UNESCAPED_UNICODE) : (string)($existingCust['wishlist_json'] ?? '[]'),
+            ':id'    => $myCid,
+        ]);
+        $stReload = $pdo->prepare("SELECT * FROM customers WHERE id = :id LIMIT 1");
+        $stReload->execute([':id' => $myCid]);
+        $updatedRow = $stReload->fetch(PDO::FETCH_ASSOC);
+        echo json_encode([
+            'ok'      => true,
+            'profile' => is_array($updatedRow) ? $buildCustomerProfileDto($updatedRow) : null,
+        ], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
     // 7C-9) AUTHENTICATED CUSTOMER WISHLIST SYNC (?action=customer_wishlist_sync)
     if ($action === 'customer_wishlist_sync') {
-        $authClaims = $verifyCustomerTokenLocal($pdo, $customerSecret);
-        if (!$authClaims || $authClaims['phone'] === '') {
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        if ($authSession === null || empty($authSession['customerRow'])) {
             http_response_code(401);
             echo json_encode(['ok' => false, 'code' => 'UNAUTHORIZED', 'error' => 'نشست کاربری معتبر نیست.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
-        $phone = $authClaims['phone'];
+        $existingCust = $authSession['customerRow'];
+        $myCid = (string)$existingCust['id'];
         $mode = strtolower(trim((string)($body['mode'] ?? 'replace')));
         $incoming = isset($body['wishlistIds']) && is_array($body['wishlistIds'])
             ? array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim((string)$x), 0, 80), $body['wishlistIds']), fn($v) => $v !== '')))
             : [];
-
-        $existingCust = $findCustomerByPhone($pdo, $phone);
-        if (!$existingCust) {
-            http_response_code(404);
-            echo json_encode(['ok' => false, 'error' => 'حساب کاربری یافت نشد.'], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
 
         $finalWishlist = $incoming;
         if ($mode === 'merge') {
@@ -3601,10 +3676,10 @@ if ($method === 'POST') {
             UPDATE customers
             SET wishlist_json = :wl,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE phone = :p
+            WHERE id = :id
         ")->execute([
             ':wl' => json_encode($finalWishlist, JSON_UNESCAPED_UNICODE),
-            ':p'  => $phone,
+            ':id' => $myCid,
         ]);
 
         echo json_encode([
@@ -3655,29 +3730,47 @@ if ($method === 'POST') {
     // 7F. ATOMIC CUSTOMER ORDER COMMIT IN PDO (?action=place_order)
     if ($action === 'place_order') {
         $incomingOrder = isset($body['order']) && is_array($body['order']) ? $body['order'] : $body;
-        $incomingCode = trim((string)($incomingOrder['trackingCode'] ?? ''));
+        $incomingCode = strtoupper(trim((string)($incomingOrder['trackingCode'] ?? '')));
         $incomingAuth = trim((string)($incomingOrder['paymentAuthority'] ?? ''));
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        $callerCid = $authSession !== null ? (string)$authSession['customerId'] : '';
 
-        // Idempotency check in `orders` & `transactions` PDO tables
+        // Hardened anti-IDOR idempotency check in `orders` & `transactions`:
+        // NEVER return an existing order record unless the caller either owns `ownerCustomerId` via JWT
+        // OR holds the exact issued `paymentAuthority` token for that gateway callback!
         if ($incomingCode !== '') {
-            $chkStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :c OR tracking_code = :c2 LIMIT 1");
-            $chkStmt->execute([':c' => $incomingCode, ':c2' => $incomingCode]);
+            $chkStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :c LIMIT 1");
+            $chkStmt->execute([':c' => $incomingCode]);
             if ($chkStmt->fetch()) {
                 $allOrders = loadAllOrdersFromPdo($pdo);
                 foreach ($allOrders as $prevOrd) {
-                    if ($prevOrd['trackingCode'] === $incomingCode) {
-                        echo json_encode([
-                            'ok'               => true,
-                            'alreadyProcessed' => true,
-                            'order'            => $prevOrd,
-                        ], JSON_UNESCAPED_UNICODE);
-                        exit;
+                    if (strtoupper((string)$prevOrd['trackingCode']) === $incomingCode) {
+                        $prevOwner = trim((string)($prevOrd['ownerCustomerId'] ?? ''));
+                        $prevAuth = trim((string)($prevOrd['paymentAuthority'] ?? ''));
+                        $authorizedReplay = (
+                            ($callerCid !== '' && $prevOwner !== '' && $callerCid === $prevOwner)
+                            || ($incomingAuth !== '' && $prevAuth !== '' && hash_equals($prevAuth, $incomingAuth))
+                        );
+                        if ($authorizedReplay && ($prevOrd['paymentStatus'] ?? '') === 'paid') {
+                            echo json_encode([
+                                'ok'               => true,
+                                'alreadyProcessed' => true,
+                                'order'            => $prevOrd,
+                            ], JSON_UNESCAPED_UNICODE);
+                            exit;
+                        }
+                        if (!$authorizedReplay) {
+                            // Collision with another customer's order code -> rotate to a fresh code, never leak $prevOrd!
+                            $incomingCode = '';
+                            $incomingOrder['trackingCode'] = '';
+                        }
+                        break;
                     }
                 }
             }
         }
-        if ($incomingAuth !== '') {
-            $chkTx = $pdo->prepare("SELECT order_id FROM transactions WHERE authority = :a LIMIT 1");
+        if ($incomingAuth !== '' && strlen($incomingAuth) >= 6) {
+            $chkTx = $pdo->prepare("SELECT order_id FROM transactions WHERE authority = :a AND status = 'verified' LIMIT 1");
             $chkTx->execute([':a' => $incomingAuth]);
             if ($chkTx->fetch()) {
                 $allOrders = loadAllOrdersFromPdo($pdo);
@@ -3712,17 +3805,34 @@ if ($method === 'POST') {
         exit;
     }
 
-    // 7G. CUSTOMER ORDER TRACKING BY FULL 11-DIGIT PHONE + TRACKING CODE OWNERSHIP IN PDO (?action=track_order)
+    // 7G. STRICT PER-ACCOUNT ORDER TRACKING & ANTI-IDOR OWNERSHIP ENFORCEMENT IN PDO (?action=track_order)
+    // - Logged-in Customer Panel (`authenticatedOnly` or active Customer JWT):
+    //   Strictly verifies `order.ownerCustomerId === jwtCustomerId`! Zero cross-customer lookup is ever permitted.
+    // - Unauthenticated Public Tracking (`/tracking`):
+    //   Blocks lookup of any order owned by a registered customer account (requires logging into that account),
+    //   and for guest orders requires BOTH exact order code AND exact 11-digit phone match.
     if ($action === 'track_order') {
         $code = strtoupper(trim(normalizePersianDigitsPhp((string)($body['trackingCode'] ?? ''))));
-        $phone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($body['customerPhone'] ?? '')));
+        $phone = normalizeIranPhonePhp((string)($body['customerPhone'] ?? ''));
+        $authenticatedOnly = !empty($body['authenticatedOnly']);
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
 
-        if ($code === '' || !preg_match('/^09\d{9}$/', $phone)) {
+        if ($code === '') {
             http_response_code(400);
             echo json_encode([
                 'ok'    => false,
-                'code'  => 'INVALID_TRACKING_CREDENTIALS',
-                'error' => 'برای پیگیری سفارش و احراز مالکیت مرسوله، وارد کردن هم‌زمان کد رهگیری و شماره موبایل کامل ۱۱ رقمی خریدار (۰۹xxxxxxxxx) الزامی است.',
+                'code'  => 'MISSING_ORDER_CODE',
+                'error' => 'لطفاً کد رهگیری سفارش خود (مانند VRV-72451) را وارد نمایید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if ($authenticatedOnly && $authSession === null) {
+            http_response_code(401);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'CUSTOMER_AUTH_REQUIRED',
+                'error' => 'نشست کاربری شما منقضی شده است. لطفاً یک بار از حساب خارج و مجدداً وارد شوید.',
             ], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -3736,10 +3846,74 @@ if ($method === 'POST') {
             }
         }
 
-        if (count($codeMatched) > 0) {
+        // Branch 1: Authenticated Customer Session -> Strict Account Isolation (`ownerCustomerId === jwt.customerId`)
+        if ($authSession !== null) {
+            $myCid = (string)$authSession['customerId'];
+            $myPh = (string)$authSession['phone'];
+            if (empty($codeMatched)) {
+                http_response_code(404);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'ORDER_NOT_FOUND_IN_ACCOUNT',
+                    'error' => 'سفارشی با این کد در حساب کاربری شما ثبت نشده است.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
             $ownerMatched = [];
             foreach ($codeMatched as $ord) {
-                $ordPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($ord['customerPhone'] ?? '')));
+                $ordOwnerId = trim((string)($ord['ownerCustomerId'] ?? ''));
+                if ($ordOwnerId !== '') {
+                    if ($myCid !== '' && $ordOwnerId === $myCid) {
+                        $ownerMatched[] = $ord;
+                    }
+                } elseif ($myPh !== '' && normalizeIranPhonePhp((string)($ord['customerPhone'] ?? '')) === $myPh) {
+                    $ownerMatched[] = $ord;
+                }
+            }
+
+            if (empty($ownerMatched)) {
+                http_response_code(403);
+                echo json_encode([
+                    'ok'    => false,
+                    'code'  => 'CROSS_ACCOUNT_ORDER_FORBIDDEN',
+                    'error' => 'دسترسی غیرمجاز: این کد سفارش متعلق به حساب کاربری شما نیست. هر مشتری فقط مجاز به استعلام و مشاهده سفارش‌های ثبت‌شده در حساب خودش است.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            echo json_encode(['ok' => true, 'ownershipVerified' => true, 'orders' => $ownerMatched], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Branch 2: Unauthenticated Guest Request -> Require 11-digit phone AND forbid querying registered-account orders
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            http_response_code(400);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'INVALID_TRACKING_CREDENTIALS',
+                'error' => 'برای پیگیری سفارش مهمان، وارد کردن هم‌زمان کد رهگیری سفارش و شماره موبایل کامل ۱۱ رقمی (۰۹xxxxxxxxx) الزامی است.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (count($codeMatched) > 0) {
+            foreach ($codeMatched as $ord) {
+                $ordOwnerId = trim((string)($ord['ownerCustomerId'] ?? ''));
+                if ($ordOwnerId !== '' && strpos($ordOwnerId, 'guest_') !== 0) {
+                    http_response_code(403);
+                    echo json_encode([
+                        'ok'    => false,
+                        'code'  => 'REGISTERED_ORDER_REQUIRES_LOGIN',
+                        'error' => 'این سفارش متعلق به یک حساب کاربری ثبت‌شده است. جهت حفظ امنیت و حریم خصوصی خریدار، برای مشاهده وضعیت و فاکتور ابتدا وارد حساب کاربری صاحب سفارش شوید.',
+                    ], JSON_UNESCAPED_UNICODE);
+                    exit;
+                }
+            }
+
+            $ownerMatched = [];
+            foreach ($codeMatched as $ord) {
+                $ordPhone = normalizeIranPhonePhp((string)($ord['customerPhone'] ?? ''));
                 if ($ordPhone === $phone) {
                     $ownerMatched[] = $ord;
                 }
@@ -3749,7 +3923,7 @@ if ($method === 'POST') {
                 echo json_encode([
                     'ok'    => false,
                     'code'  => 'ORDER_OWNERSHIP_MISMATCH',
-                    'error' => 'عدم تطابق مالکیت سفارش: شماره موبایل واردشده با شماره ثبت‌شده برای این کد رهگیری مطابقت ندارد.',
+                    'error' => 'عدم تطابق مالکیت سفارش: اطلاعات واردشده با مشخصات ثبت‌شده این سفارش مطابقت ندارد.',
                 ], JSON_UNESCAPED_UNICODE);
                 exit;
             }
@@ -3763,6 +3937,7 @@ if ($method === 'POST') {
 
     // 7G-1. CUSTOMER SUPPORT TICKET SUBMISSION IN PDO (?action=submit_ticket)
     if ($action === 'submit_ticket') {
+        $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
         $rawTicket = isset($body['ticket']) && is_array($body['ticket']) ? $body['ticket'] : $body;
         $subject = mb_substr(trim(strip_tags((string)($rawTicket['subject'] ?? ''))), 0, 160);
         $userMessage = mb_substr(trim(strip_tags((string)($rawTicket['userMessage'] ?? $rawTicket['message'] ?? ''))), 0, 2000);
@@ -3778,13 +3953,17 @@ if ($method === 'POST') {
         $dept = in_array($rawTicket['department'] ?? '', $allowedDepts, true)
             ? (string)$rawTicket['department']
             : 'tracking';
+        $resolvedTicketPhone = $authSession !== null && $authSession['phone'] !== ''
+            ? (string)$authSession['phone']
+            : mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24);
         $ticketToSave = [
             'id'            => trim((string)($rawTicket['id'] ?? '')) ?: ('TCK-' . mt_rand(5000, 9999)),
+            'customerId'    => $authSession !== null ? (string)$authSession['customerId'] : '',
             'subject'       => $subject,
             'department'    => $dept,
             'orderCode'     => !empty($rawTicket['orderCode']) ? mb_substr(trim(strip_tags((string)$rawTicket['orderCode'])), 0, 40) : null,
             'customerName'  => mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100),
-            'customerPhone' => mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24),
+            'customerPhone' => $resolvedTicketPhone,
             'status'        => 'pending',
             'createdAt'     => !isPlaceholderNowLabel((string)($rawTicket['createdAt'] ?? ''))
                 ? mb_substr(trim(strip_tags((string)$rawTicket['createdAt'])), 0, 48)
@@ -4658,12 +4837,60 @@ if ($method === 'POST') {
         exit;
     }
 
+    // 7H-7) ADMIN-ONLY ATOMIC ORDER DELETION (?action=admin_delete_order)
+    if ($action === 'admin_delete_order') {
+        $token = getRequestAdminToken($body);
+        if (!verifyAdminJwtToken($pdo, $appConfig, $token, true)) {
+            http_response_code(401);
+            echo json_encode(['ok' => false, 'error' => 'نیازمند احراز هویت مدیر'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $orderCode = strtoupper(trim((string)($body['orderCode'] ?? $body['trackingCode'] ?? '')));
+        if ($orderCode === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'کد سفارش برای حذف مشخص نشده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $findSt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :c LIMIT 1");
+            $findSt->execute([':c' => $orderCode]);
+            $ordRow = $findSt->fetch(PDO::FETCH_ASSOC);
+            $deleted = false;
+            if ($ordRow) {
+                $oid = (int)$ordRow['id'];
+                $pdo->prepare("DELETE FROM transactions WHERE order_id = :oid")->execute([':oid' => $oid]);
+                $pdo->prepare("DELETE FROM installment_requests WHERE order_id = :oid")->execute([':oid' => $oid]);
+                $pdo->prepare("DELETE FROM order_items WHERE order_id = :oid")->execute([':oid' => $oid]);
+                $pdo->prepare("DELETE FROM orders WHERE id = :oid")->execute([':oid' => $oid]);
+                $deleted = true;
+            }
+            $pdo->prepare("DELETE FROM stock_reservations WHERE reservation_id = :rc")->execute([':rc' => $orderCode]);
+            $pdo->commit();
+
+            echo json_encode([
+                'ok'        => true,
+                'deleted'   => $deleted,
+                'orderCode' => $orderCode,
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $eDel) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'خطا در حذف سفارش از دیتابیس: ' . $eDel->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
     // 7I. STATE SYNCHRONIZATION IN PDO (?action=save)
     $token = getRequestAdminToken($body);
     $isAdmin = verifyAdminJwtToken($pdo, $appConfig, $token, true);
 
     if ($isAdmin) {
-        if (!empty($body['forceOverwrite']) && isset($body['orders']) && is_array($body['orders'])) {
+        if ((!empty($body['forceOverwriteOrders']) || (!empty($body['forceOverwrite']) && !empty($body['allowBulkOrderDelete']))) && isset($body['orders']) && is_array($body['orders'])) {
             $keepCodes = array_values(array_filter(array_map(fn($o) => (string)($o['trackingCode'] ?? ''), $body['orders'])));
             if (empty($keepCodes)) {
                 $pdo->exec("DELETE FROM order_items");
@@ -4686,13 +4913,22 @@ if ($method === 'POST') {
             }
         }
 
-        // NEVER allow stale debounced bulk ?action=save echoes to overwrite dedicated atomic settings (coupons & gatewayConfig).
-        // Both are managed exclusively by dedicated atomic endpoints (?action=admin_upsert_coupon, ?action=admin_save_gateway_config).
+        // NEVER allow stale debounced bulk ?action=save echoes to resurrect deleted orders or overwrite atomic settings
+        // (orders, tickets, coupons & gatewayConfig are managed exclusively by dedicated atomic endpoints!).
+        if (isset($body['orders']) && empty($body['forceOverwriteOrders'])) {
+            unset($body['orders']);
+        }
+        if (isset($body['tickets']) && empty($body['forceOverwriteTickets'])) {
+            unset($body['tickets']);
+        }
         if (isset($body['coupons']) && empty($body['forceOverwriteCoupons'])) {
             unset($body['coupons']);
         }
         if (isset($body['gatewayConfig']) && empty($body['forceOverwriteGateway'])) {
             unset($body['gatewayConfig']);
+        }
+        if (isset($body['registeredAccounts'])) {
+            unset($body['registeredAccounts']);
         }
 
         runIdempotentJsonToMysqlMigration($pdo, $dbDriver, $body);
@@ -4714,9 +4950,9 @@ if ($method === 'POST') {
             }
         }
     } else {
-        // Non-admin customer sessions can NEVER mutate products, prices, stock, config, gatewayConfig,
-        // or overwrite adminReply/status on existing tickets, reviews, or questions!
-        $safeKeys = ['tickets', 'reviews', 'questions', 'registeredAccounts'];
+        // Non-admin customer sessions can NEVER mutate products, prices, stock, config, gatewayConfig, orders,
+        // customer accounts, or overwrite adminReply/status on existing tickets, reviews, or questions!
+        $safeKeys = ['reviews', 'questions'];
         foreach ($safeKeys as $sKey) {
             if (isset($body[$sKey]) && is_array($body[$sKey])) {
                 $existingList = pdoGetSetting($pdo, $sKey, []);

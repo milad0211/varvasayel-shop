@@ -11,6 +11,7 @@ import {
 import {
   CustomerAuthView,
   fetchAuthenticatedCustomerData,
+  getCustomerSessionToken,
   loadRegisteredAccounts,
   logoutCustomerSessionOnServer,
   normalizeIranPhone,
@@ -849,54 +850,7 @@ export default function App() {
     if (!isCustomerLoggedIn) return;
     const serverData = await fetchAuthenticatedCustomerData();
     if (!serverData) {
-      // Graceful fallback for older browser sessions logged in before HttpOnly session cookies were issued:
-      // Query each of this customer's known orders against POST ?action=track_order (strictly verified by 11-digit phone + orderCode on server).
-      const profPhone = normalizeIranPhone(customerProfileRef.current?.phone || '');
-      const demoCodes = new Set(['VRV-10482', 'VRV-10924', 'VRV-10815']);
-      const candidates = ordersRef.current.filter((o) => {
-        if (!o || !o.trackingCode || demoCodes.has(o.trackingCode)) return false;
-        const ordPhone = normalizeIranPhone(o.customerPhone || '');
-        const phoneToUse = /^09\d{9}$/.test(ordPhone) ? ordPhone : profPhone;
-        return /^09\d{9}$/.test(phoneToUse);
-      });
-      if (candidates.length === 0) return;
-
-      const freshOrders: Order[] = [];
-      await Promise.all(
-        candidates.slice(0, 20).map(async (ord) => {
-          const ordPhone = normalizeIranPhone(ord.customerPhone || '');
-          const phoneToUse = /^09\d{9}$/.test(ordPhone) ? ordPhone : profPhone;
-          try {
-            const res = await fetch(`/api/store.php?action=track_order&_t=${Date.now()}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              cache: 'no-store',
-              body: JSON.stringify({
-                trackingCode: ord.trackingCode,
-                customerPhone: phoneToUse,
-              }),
-            });
-            const data = await res.json().catch(() => null);
-            if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
-              freshOrders.push(...(data.orders as Order[]));
-            }
-          } catch {
-            // Ignore transient network errors
-          }
-        })
-      );
-
-      if (freshOrders.length > 0) {
-        setOrders((prev) => {
-          const next = mergeOrdersByTrackingCode(freshOrders, prev);
-          try {
-            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
-          } catch {
-            // Ignore quota errors
-          }
-          return next;
-        });
-      }
+      // Strict Account Isolation: Never fall back to unauthenticated phone lookup when Customer JWT is missing/expired.
       return;
     }
 
@@ -1070,23 +1024,27 @@ export default function App() {
         reviews: ProductReview[];
         questions: ProductQuestion[];
         forceOverwrite: boolean;
+        forceOverwriteOrders: boolean;
+        forceOverwriteTickets: boolean;
       }>
     ) => {
-      if (overrideState?.forceOverwrite) {
+      if (overrideState?.forceOverwrite || overrideState?.forceOverwriteOrders) {
         lastLocalMutationRef.current = Date.now();
       }
+      // Never push stale localStorage `orders`, `tickets`, `coupons`, or `gatewayConfig` on automatic debounced syncs!
       const payload = {
         config: overrideState?.config ?? config,
         ...(overrideState?.gatewayConfig ? { gatewayConfig: overrideState.gatewayConfig } : {}),
         products: overrideState?.products ?? products,
         categories: overrideState?.categories ?? categories,
-        orders: overrideState?.orders ?? orders,
+        ...(overrideState?.orders ? { orders: overrideState.orders } : {}),
         ...(overrideState?.coupons ? { coupons: overrideState.coupons } : {}),
-        tickets: overrideState?.tickets ?? allTickets,
+        ...(overrideState?.tickets ? { tickets: overrideState.tickets } : {}),
         reviews: overrideState?.reviews ?? moderationReviews,
         questions: overrideState?.questions ?? moderationQuestions,
-        registeredAccounts: loadRegisteredAccounts(),
         forceOverwrite: overrideState?.forceOverwrite ?? false,
+        ...(overrideState?.forceOverwriteOrders ? { forceOverwriteOrders: true } : {}),
+        ...(overrideState?.forceOverwriteTickets ? { forceOverwriteTickets: true } : {}),
       };
       fetch('/api/store.php?action=save', {
         method: 'POST',
@@ -1359,40 +1317,35 @@ export default function App() {
     // 3. Clear cart
     setCart([]);
 
-    // 4. Link customer account & award loyalty points
-    const pointsEarned = Math.max(10, Math.round(order.total / 50000));
-    if (autoLoggedCustomer) {
+    // 4. Link authenticated customer account & award loyalty points ONLY on confirmed paid/COD orders
+    // (NEVER auto-log unauthenticated guests into any customer account without password/OTP!)
+    const isConfirmedPurchase =
+      order.paymentStatus === 'paid' || order.paymentMethod === 'cod';
+    const pointsEarned = isConfirmedPurchase
+      ? Math.max(10, Math.round(order.total / 50000))
+      : 0;
+    if (isCustomerLoggedIn) {
+      const baseProfile = autoLoggedCustomer ?? customerProfile;
       const updated = {
-        ...autoLoggedCustomer,
-        loyaltyPoints: (autoLoggedCustomer.loyaltyPoints || 0) + pointsEarned,
-      };
-      setCustomerProfile(updated);
-      setIsCustomerLoggedIn(true);
-      syncUpdatedProfileToAccount(updated);
-    } else if (isCustomerLoggedIn) {
-      const updated = {
-        ...customerProfile,
-        loyaltyPoints: customerProfile.loyaltyPoints + pointsEarned,
+        ...baseProfile,
+        loyaltyPoints: (baseProfile.loyaltyPoints || 0) + pointsEarned,
       };
       setCustomerProfile(updated);
       syncUpdatedProfileToAccount(updated);
     }
 
-    // 5. Atomically commit order and stock deduction on the server via public ?action=place_order endpoint
+    // 5. Atomically commit order and stock deduction on the server via ?action=place_order
     // (Skip for card_to_card because payment.php?action=create_card_order already created the order atomically!)
     if (!isCardToCardPending) {
+      const cTok = getCustomerSessionToken();
+      const placeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cTok) placeHeaders.Authorization = `Bearer ${cTok}`;
       fetch('/api/store.php?action=place_order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: placeHeaders,
         body: JSON.stringify({
           order,
-          customerAccount: autoLoggedCustomer
-            ? {
-                id: autoLoggedCustomer.id,
-                phone: autoLoggedCustomer.phone,
-                profile: autoLoggedCustomer,
-              }
-            : undefined,
         }),
       }).catch(() => {
         // Fallback if offline
@@ -1401,7 +1354,6 @@ export default function App() {
 
     if (isAdminSessionActive()) {
       pushStateToServerNow({
-        orders: nextOrders,
         products: nextProducts,
       });
     }
@@ -1409,13 +1361,13 @@ export default function App() {
 
   const handleAdminUpdateOrders = (updatedOrders: Order[]) => {
     lastLocalMutationRef.current = Date.now();
+    suppressNextAutoPushRef.current = true;
     setOrders(updatedOrders);
     try {
       window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(updatedOrders));
     } catch {
       // Ignore
     }
-    pushStateToServerNow({ orders: updatedOrders, forceOverwrite: true });
   };
 
   const handleAdminUpdateProducts = (updatedProducts: Product[]) => {
@@ -1759,6 +1711,17 @@ export default function App() {
                       onTabChange={(nextAuthTab) => setAuthTab(nextAuthTab)}
                       existingCustomer={customerProfile}
                       onSuccessLogin={(updatedProfile) => {
+                        // Immediately flush any previous session's cached orders/tickets before hydrating the newly logged-in customer
+                        if (!isAdminSessionActive()) {
+                          setOrders([]);
+                          setAllTickets([]);
+                          try {
+                            window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify([]));
+                            window.localStorage.setItem(STORAGE_KEYS.tickets, JSON.stringify([]));
+                          } catch {
+                            // Ignore quota errors
+                          }
+                        }
                         const guestWishlist = !isCustomerLoggedIn ? wishlistIds : [];
                         const serverWishlist = Array.isArray(updatedProfile.wishlistIds)
                           ? updatedProfile.wishlistIds

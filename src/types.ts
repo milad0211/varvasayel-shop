@@ -144,6 +144,8 @@ export interface Order {
   trackingCode: string;
   postalTrackingCode?: string;
   createdAt: string;
+  ownerCustomerId?: string;
+  accountPhone?: string;
   customerName: string;
   customerPhone: string;
   city: string;
@@ -154,6 +156,7 @@ export interface Order {
   paymentType?: PaymentType;
   paymentStatus?:
     | 'paid'
+    | 'pending_payment'
     | 'pending_cod'
     | 'awaiting_receipt'
     | 'pending_receipt_review'
@@ -217,6 +220,7 @@ export interface CustomerAddress {
 
 export interface SupportTicket {
   id: string;
+  customerId?: string;
   customerName?: string;
   customerPhone?: string;
   subject: string;

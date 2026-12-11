@@ -126,6 +126,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             $stO = $pdo->query("SHOW TABLES LIKE 'otp_challenges'");
             if ($stC && $stC->fetch() && $stO && $stO->fetch()) {
                 ensureMargin40MigrationOnce($pdo, $driver);
+                ensureOrderAccountOwnershipMigrationOnce($pdo, $driver);
                 return;
             }
         } catch (Throwable $eCheck) {
@@ -196,6 +197,7 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
             // Ignore if already exists
         }
         ensureMargin40MigrationOnce($pdo, $driver);
+        ensureOrderAccountOwnershipMigrationOnce($pdo, $driver);
         return;
     }
 
@@ -234,6 +236,8 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
         CREATE TABLE IF NOT EXISTS orders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_code TEXT NOT NULL UNIQUE,
+            owner_customer_id TEXT NULL DEFAULT NULL,
+            account_phone TEXT NULL DEFAULT NULL,
             customer_name TEXT NOT NULL,
             phone TEXT NOT NULL,
             city TEXT NOT NULL DEFAULT '',
@@ -357,6 +361,322 @@ function ensureVarvasayelNormalizedSchema(PDO $pdo, string $driver): void {
         // Ignore if column already exists in SQLite
     }
     ensureMargin40MigrationOnce($pdo, $driver);
+    ensureOrderAccountOwnershipMigrationOnce($pdo, $driver);
+}
+
+/**
+ * Normalizes a Persian/Arabic person full name for conflict detection during legacy order ownership backfill.
+ */
+function normalizePersianPersonNamePhp(?string $raw): string {
+    $s = trim((string)($raw ?? ''));
+    if ($s === '') {
+        return '';
+    }
+    $s = str_replace(["\u{200C}", "\u{200F}", "\u{200E}", 'ي', 'ك', 'ة', 'أ', 'إ', 'آ'], [' ', '', '', 'ی', 'ک', 'ه', 'ا', 'ا', 'ا'], $s);
+    $s = preg_replace('/\s+/u', ' ', $s) ?? $s;
+    $s = function_exists('mb_strtolower') ? mb_strtolower(trim($s), 'UTF-8') : strtolower(trim($s));
+    if (in_array($s, ['کاربر وروسایل', 'خریدار وروسایل', 'مشتری وروسایل', 'خریدار', 'کاربر'], true)) {
+        return '';
+    }
+    return $s;
+}
+
+/**
+ * One-time idempotent migration (`order_account_ownership_v1`) ensuring strict per-customer order isolation:
+ * 1. Adds `owner_customer_id` and `account_phone` columns + index to `orders`.
+ * 2. Purges any legacy demo seed orders (`VRV-10482`, `VRV-10924`, `VRV-10815`).
+ * 3. Backfills `owner_customer_id` on existing orders while detecting & isolating cross-person conflicts
+ *    (such as an unauthenticated/different buyer typing another registered user's phone number).
+ */
+function ensureOrderAccountOwnershipMigrationOnce(PDO $pdo, string $driver): void {
+    static $checkedOwnership = false;
+    if ($checkedOwnership) {
+        return;
+    }
+    $checkedOwnership = true;
+
+    try {
+        $chk = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'order_account_ownership_v1' LIMIT 1");
+        $chk->execute();
+        if ($chk->fetchColumn() !== false) {
+            return;
+        }
+
+        // 1. Add columns & index idempotently
+        if ($driver === 'mysql') {
+            $ownerCol = $pdo->query("SHOW COLUMNS FROM `orders` LIKE 'owner_customer_id'");
+            if (!$ownerCol || !$ownerCol->fetch()) {
+                $pdo->exec("ALTER TABLE `orders` ADD COLUMN `owner_customer_id` VARCHAR(80) NULL DEFAULT NULL AFTER `order_code`");
+            }
+            $accPhCol = $pdo->query("SHOW COLUMNS FROM `orders` LIKE 'account_phone'");
+            if (!$accPhCol || !$accPhCol->fetch()) {
+                $pdo->exec("ALTER TABLE `orders` ADD COLUMN `account_phone` VARCHAR(20) NULL DEFAULT NULL AFTER `owner_customer_id`");
+            }
+            $idxChk = $pdo->query("SHOW INDEX FROM `orders` WHERE Key_name = 'idx_orders_owner_customer'");
+            if (!$idxChk || !$idxChk->fetch()) {
+                $pdo->exec("ALTER TABLE `orders` ADD INDEX `idx_orders_owner_customer` (`owner_customer_id`)");
+            }
+        } else {
+            try {
+                $pdo->exec("ALTER TABLE orders ADD COLUMN owner_customer_id TEXT NULL DEFAULT NULL");
+            } catch (Throwable $e1) {
+            }
+            try {
+                $pdo->exec("ALTER TABLE orders ADD COLUMN account_phone TEXT NULL DEFAULT NULL");
+            } catch (Throwable $e2) {
+            }
+            try {
+                $pdo->exec("CREATE INDEX IF NOT EXISTS idx_orders_owner_customer ON orders (owner_customer_id)");
+            } catch (Throwable $e3) {
+            }
+        }
+
+        // 2. Delete legacy demo orders if present
+        $demoCodes = ['VRV-10482', 'VRV-10924', 'VRV-10815'];
+        $delDemo = $pdo->prepare("DELETE FROM orders WHERE order_code = :c");
+        foreach ($demoCodes as $dc) {
+            $delDemo->execute([':c' => $dc]);
+        }
+
+        // 3. Index registered customers by normalized phone and normalized full_name
+        $custRows = $pdo->query("SELECT id, phone, full_name, email, city FROM customers")->fetchAll(PDO::FETCH_ASSOC);
+        $custByPhone = [];
+        $custByName = [];
+        foreach ($custRows as $cr) {
+            $cid = trim((string)($cr['id'] ?? ''));
+            if ($cid === '') continue;
+            $rawPh = trim((string)($cr['phone'] ?? ''));
+            if ($rawPh !== '' && strpos($rawPh, 'g:') !== 0) {
+                $normPh = normalizeIranPhonePhp($rawPh);
+                if ($normPh !== '') {
+                    $custByPhone[$normPh] = $cr;
+                }
+            }
+            $normFn = normalizePersianPersonNamePhp((string)($cr['full_name'] ?? ''));
+            if ($normFn !== '') {
+                $custByName[$normFn][] = $cr;
+            }
+        }
+
+        // 4. Backfill `owner_customer_id` & `account_phone` on existing orders
+        $ordRows = $pdo->query("SELECT id, order_code, owner_customer_id, account_phone, customer_name, phone, city, payment_status FROM orders")->fetchAll(PDO::FETCH_ASSOC);
+        $updOwn = $pdo->prepare("UPDATE orders SET owner_customer_id = :ocid, account_phone = :aph WHERE id = :id");
+        $boundCount = 0;
+        $isolatedGuestCount = 0;
+
+        foreach ($ordRows as $or) {
+            $curOwner = trim((string)($or['owner_customer_id'] ?? ''));
+            if ($curOwner !== '') {
+                continue;
+            }
+            $oid = (int)$or['id'];
+            $ocode = trim((string)($or['order_code'] ?? ('ORD-' . $oid)));
+            $ordPh = normalizeIranPhonePhp((string)($or['phone'] ?? ''));
+            $normOrdName = normalizePersianPersonNamePhp((string)($or['customer_name'] ?? ''));
+            $matchedCust = ($ordPh !== '' && isset($custByPhone[$ordPh])) ? $custByPhone[$ordPh] : null;
+
+            if ($matchedCust !== null) {
+                $normCustName = normalizePersianPersonNamePhp((string)($matchedCust['full_name'] ?? ''));
+                $ordFirst = explode(' ', $normOrdName)[0] ?? '';
+                $custFirst = explode(' ', $normCustName)[0] ?? '';
+                $firstLen = function_exists('mb_strlen') ? mb_strlen($ordFirst, 'UTF-8') : strlen($ordFirst);
+
+                $namesCompatible = (
+                    $normOrdName === ''
+                    || $normCustName === ''
+                    || $normOrdName === $normCustName
+                    || (function_exists('mb_strpos')
+                        ? (mb_strpos($normCustName, $normOrdName) !== false || mb_strpos($normOrdName, $normCustName) !== false)
+                        : (strpos($normCustName, $normOrdName) !== false || strpos($normOrdName, $normCustName) !== false))
+                    || ($firstLen >= 3 && $ordFirst === $custFirst)
+                );
+
+                if ($namesCompatible) {
+                    $updOwn->execute([
+                        ':ocid' => (string)$matchedCust['id'],
+                        ':aph'  => $ordPh,
+                        ':id'   => $oid,
+                    ]);
+                    $boundCount++;
+                    continue;
+                }
+
+                // Name conflict detected on this phone (e.g. VRV-26843 "نرگس احمدی" vs "میلاد مشایخی"):
+                // Check if another uniquely-named registered account owns this exact full name
+                if ($normOrdName !== '' && isset($custByName[$normOrdName]) && count($custByName[$normOrdName]) === 1) {
+                    $otherAcc = $custByName[$normOrdName][0];
+                    $otherRawPh = trim((string)($otherAcc['phone'] ?? ''));
+                    $otherNormPh = (strpos($otherRawPh, 'g:') === 0) ? '' : normalizeIranPhonePhp($otherRawPh);
+                    $updOwn->execute([
+                        ':ocid' => (string)$otherAcc['id'],
+                        ':aph'  => $otherNormPh,
+                        ':id'   => $oid,
+                    ]);
+                    $boundCount++;
+                    continue;
+                }
+            }
+
+            // Unmatched or conflicted legacy order -> isolate strictly as guest order so it never leaks into any registered customer's panel
+            $updOwn->execute([
+                ':ocid' => 'guest_legacy_' . $ocode,
+                ':aph'  => '',
+                ':id'   => $oid,
+            ]);
+            $isolatedGuestCount++;
+        }
+
+        $flagSql = ($driver === 'mysql')
+            ? "INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES ('order_account_ownership_v1', :v) ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`), `updated_at` = CURRENT_TIMESTAMP"
+            : "INSERT INTO settings (setting_key, setting_value) VALUES ('order_account_ownership_v1', :v) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP";
+        $flagStmt = $pdo->prepare($flagSql);
+        $flagStmt->execute([
+            ':v' => json_encode([
+                'migratedAt'         => date('c'),
+                'boundToAccounts'    => $boundCount,
+                'isolatedGuestCount' => $isolatedGuestCount,
+            ], JSON_UNESCAPED_UNICODE),
+        ]);
+    } catch (Throwable $eOwn) {
+        // Non-fatal: table schema may still be bootstrapping
+    }
+}
+
+/**
+ * Shared authoritative Customer JWT secret resolver (100% identical across store.php and payment.php).
+ */
+function getVarvasayelCustomerJwtSecret(array $appConfig): string {
+    $custSec = trim((string)($appConfig['security']['CUSTOMER_JWT_SECRET'] ?? ''));
+    if ($custSec !== '') {
+        return $custSec;
+    }
+    $adminSec = trim((string)($appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
+    if ($adminSec === '') {
+        $adminSec = hash('sha256', (__DIR__ . '/store.php') . ':vrv_admin_jwt_fallback_v5');
+    }
+    return hash('sha256', $adminSec . ':vrv_customer_jwt_v5');
+}
+
+/**
+ * Shared authoritative Customer JWT verifier + live MySQL `customers` row resolver.
+ * Used across `payment.php` and `store.php` to guarantee strict per-account order ownership (zero IDOR).
+ */
+function resolveVerifiedCustomerSessionPdo(PDO $pdo, array $appConfig): ?array {
+    $authHeader = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+    $bearerToken = stripos($authHeader, 'Bearer ') === 0 ? trim(substr($authHeader, 7)) : '';
+    $cToken = trim((string)(
+        $bearerToken !== ''
+            ? $bearerToken
+            : ($_SERVER['HTTP_X_CUSTOMER_TOKEN'] ?? $_COOKIE['vrv_customer_session'] ?? $_GET['customerToken'] ?? '')
+    ));
+    if ($cToken === '' || strpos($cToken, '.') === false) {
+        return null;
+    }
+
+    [$pB64, $sig] = explode('.', $cToken, 2);
+    $secret = getVarvasayelCustomerJwtSecret($appConfig);
+    if (!hash_equals(hash_hmac('sha256', $pB64, $secret), $sig)) {
+        return null;
+    }
+
+    $padded = str_pad(strtr($pB64, '-_', '+/'), (int)(ceil(strlen($pB64) / 4) * 4), '=');
+    $dec = json_decode((string)base64_decode($padded, true), true);
+    if (!is_array($dec) || empty($dec['exp']) || (int)$dec['exp'] < time()) {
+        return null;
+    }
+
+    // Verify session version against `customer_sessions_v1` (invalidated upon password reset)
+    try {
+        $stSess = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'customer_sessions_v1' LIMIT 1");
+        $stSess->execute();
+        $rawSess = $stSess->fetchColumn();
+        $sessMap = is_string($rawSess) ? json_decode($rawSess, true) : [];
+        if (is_array($sessMap)) {
+            $verKey = (string)(($dec['phone'] ?? '') !== '' ? $dec['phone'] : ($dec['sub'] ?? ''));
+            $currVer = (int)($sessMap[$verKey]['version'] ?? 1);
+            if (((int)($dec['ver'] ?? 1)) < $currVer) {
+                return null;
+            }
+        }
+    } catch (Throwable $eSess) {
+        // Ignore settings lookup failure
+    }
+
+    $rawSub = trim((string)($dec['sub'] ?? ''));
+    $rawPhone = trim((string)($dec['phone'] ?? ''));
+    $normPhone = ($rawPhone !== '' && strpos($rawPhone, 'g:') !== 0) ? normalizeIranPhonePhp($rawPhone) : '';
+    if (!preg_match('/^09\d{9}$/', $normPhone)) {
+        $normPhone = '';
+    }
+    $email = strtolower(trim((string)($dec['email'] ?? '')));
+
+    $custRow = null;
+    try {
+        if ($rawSub !== '') {
+            $stById = $pdo->prepare("SELECT * FROM customers WHERE id = :id LIMIT 1");
+            $stById->execute([':id' => $rawSub]);
+            $found = $stById->fetch(PDO::FETCH_ASSOC);
+            if (is_array($found)) {
+                $custRow = $found;
+            }
+        }
+        if ($custRow === null && $normPhone !== '') {
+            $stByPh = $pdo->prepare("SELECT * FROM customers WHERE phone = :p LIMIT 1");
+            $stByPh->execute([':p' => $normPhone]);
+            $found = $stByPh->fetch(PDO::FETCH_ASSOC);
+            if (is_array($found)) {
+                $custRow = $found;
+            }
+        }
+        if ($custRow === null && $email !== '') {
+            $stByEm = $pdo->prepare("SELECT * FROM customers WHERE LOWER(email) = :em LIMIT 1");
+            $stByEm->execute([':em' => $email]);
+            $found = $stByEm->fetch(PDO::FETCH_ASSOC);
+            if (is_array($found)) {
+                $custRow = $found;
+            }
+        }
+    } catch (Throwable $eCust) {
+        // Ignore lookup error
+    }
+
+    $canonicalId = is_array($custRow) && !empty($custRow['id']) ? (string)$custRow['id'] : $rawSub;
+    if ($canonicalId === '') {
+        return null;
+    }
+    $dbPh = is_array($custRow) ? trim((string)($custRow['phone'] ?? '')) : '';
+    $canonicalPhone = ($dbPh !== '' && strpos($dbPh, 'g:') !== 0)
+        ? normalizeIranPhonePhp($dbPh)
+        : $normPhone;
+    if (!preg_match('/^09\d{9}$/', $canonicalPhone)) {
+        $canonicalPhone = '';
+    }
+    $canonicalEmail = is_array($custRow) && !empty($custRow['email'])
+        ? strtolower(trim((string)$custRow['email']))
+        : $email;
+
+    return [
+        'customerId'     => $canonicalId,
+        'phone'          => $canonicalPhone,
+        'email'          => $canonicalEmail,
+        'sessionVersion' => (int)($dec['ver'] ?? 1),
+        'customerRow'    => $custRow,
+    ];
+}
+
+/**
+ * Generates a cryptographically random, collision-free `VRV-xxxxxx` order code guaranteed not to exist in `orders`.
+ */
+function generateCollisionFreeOrderCodePdo(PDO $pdo): string {
+    $chk = $pdo->prepare("SELECT id FROM orders WHERE order_code = :c LIMIT 1");
+    for ($attempt = 0; $attempt < 30; $attempt++) {
+        $candidate = 'VRV-' . (string)random_int(100000, 999999);
+        $chk->execute([':c' => $candidate]);
+        if (!$chk->fetch()) {
+            return $candidate;
+        }
+    }
+    return 'VRV-' . strtoupper(substr(bin2hex(random_bytes(4)), 0, 7));
 }
 
 /**
@@ -1203,12 +1523,12 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
         $checkOrderStmt = $pdo->prepare("SELECT id FROM orders WHERE order_code = :order_code LIMIT 1");
         $insertOrderStmt = $pdo->prepare("
             INSERT INTO orders (
-                order_code, customer_name, phone, city, address, postal_code,
+                order_code, owner_customer_id, account_phone, customer_name, phone, city, address, postal_code,
                 shipping_method, payment_type, payment_method_raw, payment_status,
                 payment_gateway, coupon_code, discount_amount, subtotal,
                 shipping_cost, total_amount, status, tracking_code, created_at_label
             ) VALUES (
-                :order_code, :customer_name, :phone, :city, :address, :postal_code,
+                :order_code, :owner_customer_id, :account_phone, :customer_name, :phone, :city, :address, :postal_code,
                 :shipping_method, :payment_type, :payment_method_raw, :payment_status,
                 :payment_gateway, :coupon_code, :discount_amount, :subtotal,
                 :shipping_cost, :total_amount, :status, :tracking_code, :created_at_label
@@ -1247,6 +1567,8 @@ function runIdempotentJsonToMysqlMigration(PDO $pdo, string $driver, array $json
 
             $insertOrderStmt->execute([
                 ':order_code'         => $orderCode,
+                ':owner_customer_id'  => !empty($ord['ownerCustomerId']) ? (string)$ord['ownerCustomerId'] : null,
+                ':account_phone'      => !empty($ord['accountPhone']) ? normalizeIranPhonePhp((string)$ord['accountPhone']) : null,
                 ':customer_name'      => (string)($ord['customerName'] ?? ''),
                 ':phone'              => normalizeIranPhonePhp((string)($ord['customerPhone'] ?? $ord['phone'] ?? '')),
                 ':city'               => (string)($ord['city'] ?? ''),

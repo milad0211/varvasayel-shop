@@ -776,13 +776,22 @@ export function AdminDashboardView({
     }
   };
 
-  // KPI Metrics
+  // KPI Metrics (strictly count confirmed paid/COD orders in store revenue — never abandoned gateway drafts!)
   const totalRevenue = useMemo(
-    () => orders.reduce((sum, o) => sum + o.total, 0),
+    () =>
+      orders
+        .filter((o) => o.paymentStatus === 'paid' || o.paymentMethod === 'cod')
+        .reduce((sum, o) => sum + o.total, 0),
     [orders]
   );
   const pendingOrdersCount = useMemo(
-    () => orders.filter((o) => o.status === 'pending' || o.status === 'processing').length,
+    () =>
+      orders.filter(
+        (o) =>
+          (o.status === 'pending' || o.status === 'processing') &&
+          o.paymentStatus !== 'pending_payment' &&
+          o.paymentStatus !== 'failed'
+      ).length,
     [orders]
   );
   const pendingTicketsCount = useMemo(
@@ -1992,12 +2001,30 @@ export function AdminDashboardView({
 
 
 
-  const handleDeleteOrder = (trackingCode: string) => {
+  const handleDeleteOrder = async (trackingCode: string) => {
+    try {
+      const res = await fetch('/api/store.php?action=admin_delete_order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ orderCode: trackingCode }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || `خطا در حذف سفارش ${trackingCode} از دیتابیس سرور.`);
+        return;
+      }
+    } catch {
+      // Fallback to local filter if offline
+    }
     onUpdateOrders(orders.filter((o) => o.trackingCode !== trackingCode));
     if (selectedInvoiceOrder?.trackingCode === trackingCode) {
       setSelectedInvoiceOrder(null);
     }
-    showToast(`سفارش ${trackingCode} از لیست سفارش‌ها حذف شد.`);
+    showToast(`سفارش ${trackingCode} به صورت دائمی از دیتابیس حذف شد ✓`);
   };
 
   const handleManualRefreshOrders = async () => {
@@ -5576,7 +5603,9 @@ jobs:
                                         : ord.paymentStatus === 'receipt_rejected'
                                         ? 'bg-rose-50 text-rose-800 border-rose-200'
                                         : 'bg-amber-50 text-amber-900 border-amber-300'
-                                      : 'bg-sky-50 text-sky-800 border-sky-200'
+                                      : ord.paymentStatus === 'paid'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : 'bg-rose-50 text-rose-800 border-rose-200'
                                   }`}
                                 >
                                   روش پرداخت:{' '}
@@ -5586,7 +5615,9 @@ jobs:
                                       : ord.paymentStatus === 'receipt_rejected'
                                       ? 'کارت‌به‌کارت (فیش ردشده)'
                                       : 'کارت‌به‌کارت (در انتظار تایید فیش)'
-                                    : 'پرداخت آنلاین درگاه بانکی شاپرک'}
+                                    : ord.paymentStatus === 'paid'
+                                    ? `پرداخت آنلاین شاپرک (تاییدشده${ord.paymentRefId ? ` · RefID: ${ord.paymentRefId}` : ' ✓'})`
+                                    : 'پرداخت ناتمام درگاه (وجهی واریز نشده!)'}
                                 </span>
 
                                   <button

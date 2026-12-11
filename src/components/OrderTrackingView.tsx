@@ -20,6 +20,7 @@ import { motion } from 'motion/react';
 import { FormEvent, useState } from 'react';
 import { Order, OrderStatus } from '../types';
 import { formatToman, toPersianDigits } from '../utils/format';
+import { getCustomerSessionToken, normalizeIranPhone } from './CustomerAuthView';
 import { SafeImage } from './SafeImage';
 
 interface OrderTrackingViewProps {
@@ -87,30 +88,73 @@ const STATUS_BADGE_MAP: Record<
 
 const PAYMENT_LABEL: Record<string, string> = {
   online: 'پرداخت آنلاین بانکی (شاپرک)',
+  card_to_card: 'کارت‌به‌کارت بانکی',
   cod: 'پرداخت هنگام تحویل',
 };
 
 export function OrderTrackingView({
-  orders,
   initialTrackingCode = '',
 }: OrderTrackingViewProps) {
   const [query, setQuery] = useState(initialTrackingCode);
-  const [searchedQuery, setSearchedQuery] = useState(initialTrackingCode);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [matchedOrder, setMatchedOrder] = useState<Order | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [hasSearched, setHasSearched] = useState(false);
   const [copiedBarcode, setCopiedBarcode] = useState(false);
 
-  const normalizedSearch = searchedQuery.trim().toLowerCase();
-
-  // Match either by trackingCode (e.g., VRV-10482) OR by customerPhone (e.g., 09123456789)
-  const matchedOrder = orders.find(
-    (o) =>
-      o.trackingCode.toLowerCase() === normalizedSearch ||
-      o.customerPhone.replace(/\s+/g, '') === normalizedSearch
-  );
-
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
-    setSearchedQuery(query.trim());
+    setLookupError(null);
+    setMatchedOrder(null);
+    const cleanCode = query
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .trim()
+      .toUpperCase();
+    const normPhone = normalizeIranPhone(phoneInput);
+
+    if (!cleanCode) {
+      setLookupError('لطفاً کد رهگیری سفارش خود (مانند VRV-72451) را وارد نمایید.');
+      return;
+    }
+
+    const token = getCustomerSessionToken();
+    if (!token && !/^09\d{9}$/.test(normPhone)) {
+      setLookupError(
+        'برای پیگیری سفارش مهمان، وارد کردن شماره موبایل ۱۱ رقمی خریدار نیز الزامی است (یا وارد حساب کاربری خود شوید).'
+      );
+      return;
+    }
+
+    setIsLoading(true);
+    setHasSearched(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/store.php?action=track_order', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          trackingCode: cleanCode,
+          customerPhone: normPhone,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+        setMatchedOrder(data.orders[0] as Order);
+      } else {
+        setLookupError(
+          data?.error ||
+            'سفارشی با مشخصات واردشده یافت نشد. هر مشتری فقط مجاز به استعلام سفارش‌های ثبت‌شده در حساب کاربری خودش است.'
+        );
+      }
+    } catch {
+      setLookupError('خطا در برقراری ارتباط با سرور رهگیری سفارش.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const activeStepIndex = matchedOrder
@@ -221,79 +265,46 @@ export function OrderTrackingView({
               </span>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3">
-              <div className="relative flex-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="order-tracking-input"
                   type="text"
+                  dir="ltr"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="کد رهگیری (مثلاً VRV-10482) یا شماره موبایل (مثلاً 09123456789) را وارد کنید..."
-                  className="ds-input w-full !bg-[#FAF9F6] focus:!bg-white pr-11 pl-4 py-3.5 text-xs sm:text-sm font-mono-num"
+                  placeholder="کد سفارش (مثلاً VRV-72451)"
+                  className="ds-input w-full !bg-[#FAF9F6] focus:!bg-white pr-11 pl-4 py-3.5 text-xs sm:text-sm font-mono-num text-left"
+                />
+              </div>
+              <div>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder="شماره موبایل ۱۱ رقمی سفارش (09...)"
+                  className="ds-input w-full !bg-[#FAF9F6] focus:!bg-white px-4 py-3.5 text-xs sm:text-sm font-mono-num text-left"
                 />
               </div>
               <motion.button
                 whileTap={{ scale: 0.98 }}
                 type="submit"
-                className="rounded-2xl bg-gradient-to-l from-[#6D28D9] to-[#4F46E5] hover:from-[#5B21B6] hover:to-[#4338CA] text-white px-7 py-3.5 text-xs sm:text-sm font-extrabold whitespace-nowrap shrink-0 shadow-md transition-all flex items-center justify-center gap-2"
+                disabled={isLoading}
+                className="rounded-2xl bg-gradient-to-l from-[#6D28D9] to-[#4F46E5] hover:from-[#5B21B6] hover:to-[#4338CA] disabled:opacity-60 text-white px-7 py-3.5 text-xs sm:text-sm font-extrabold whitespace-nowrap shrink-0 shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Search className="w-4 h-4" />
-                <span>بررسی وضعیت سفارش</span>
+                <span>{isLoading ? 'در حال استعلام...' : 'بررسی وضعیت سفارش'}</span>
               </motion.button>
             </div>
           </form>
 
-          {/* Interactive Sample Orders Selector Pills (So user is never confused) */}
-          <div className="mt-5 pt-4 border-t border-slate-100">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-500 mb-2.5">
-              <HelpCircle className="w-3.5 h-3.5 text-[#6D28D9]" />
-              <span>
-                سفارش‌های ثبت‌شده اخیر شما (برای مشاهده جزئیات هر سفارش روی آن کلیک کنید):
-              </span>
+          {lookupError && (
+            <div className="mt-4 rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-xs font-bold text-rose-700">
+              • {lookupError}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {orders.map((order) => {
-                const active =
-                  matchedOrder?.trackingCode === order.trackingCode;
-                const badge = STATUS_BADGE_MAP[order.status];
-                return (
-                  <button
-                    key={order.trackingCode}
-                    type="button"
-                    onClick={() => {
-                      setQuery(order.trackingCode);
-                      setSearchedQuery(order.trackingCode);
-                    }}
-                    className={`rounded-2xl border px-3.5 py-2 text-right transition-all flex items-center gap-2.5 ${
-                      active
-                        ? 'border-[#6D28D9] bg-[#F5F3FF] shadow-xs'
-                        : 'border-slate-200 bg-[#FAF9F6] hover:border-slate-300 hover:bg-white'
-                    }`}
-                  >
-                    <div>
-                      <span
-                        className={`block text-xs font-black font-mono-num ${
-                          active ? 'text-[#5B21B6]' : 'text-[#141229]'
-                        }`}
-                      >
-                        {order.trackingCode}
-                      </span>
-                      <span className="block text-[10.5px] text-slate-500">
-                        {order.customerName} ({order.city})
-                      </span>
-                    </div>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${badge.bg} ${badge.color}`}
-                    >
-                      {badge.text}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           {/* ===================================================================
               3. MATCHED ORDER FULL TIMELINE, BARCODE & INVOICE DETAILS
@@ -577,30 +588,16 @@ export function OrderTrackingView({
                 </div>
               </div>
             </motion.div>
-          ) : (
-            <div className="mt-7 rounded-3xl border border-rose-200/80 bg-rose-50/40 p-7 text-center space-y-3">
+          ) : hasSearched && !isLoading ? (
+            <div className="mt-7 rounded-3xl border border-rose-200/80 bg-rose-50/40 p-7 text-center space-y-2">
               <p className="text-sm sm:text-base font-black text-[#141229]">
-                سفارشی با مشخصات «{searchedQuery}» یافت نشد!
+                اطلاعات سفارش قابل نمایش نیست
               </p>
               <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                لطفاً کد رهگیری پیامک‌شده (مانند <strong className="font-mono-num">VRV-10482</strong>) یا شماره موبایل خود را با دقت بررسی کنید، یا یکی از سفارش‌های نمونه بالا را انتخاب نمایید.
+                هر کد سفارش صرفاً برای صاحب همان حساب کاربری قابل استعلام و مشاهده است. اگر سفارش را با حساب کاربری ثبت کرده‌اید، از منوی بالای سایت وارد پنل کاربری خود شوید.
               </p>
-              <div className="pt-1 flex justify-center gap-2">
-                {orders[0] && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuery(orders[0].trackingCode);
-                      setSearchedQuery(orders[0].trackingCode);
-                    }}
-                    className="rounded-xl bg-[#6D28D9] text-white px-4 py-2 text-xs font-extrabold"
-                  >
-                    مشاهده سفارش نمونه ({orders[0].trackingCode})
-                  </button>
-                )}
-              </div>
             </div>
-          )}
+          ) : null}
         </section>
 
         {/* Bottom Guarantee Banner */}

@@ -169,11 +169,13 @@ function hydrateServerProfile(
   rawProfile: Partial<CustomerProfile> | null | undefined,
   fallbackPhone: string
 ): CustomerProfile {
-  const norm = normalizeIranPhone(rawProfile?.phone || fallbackPhone);
+  const rawPh = String(rawProfile?.phone || fallbackPhone || '');
+  const norm = rawPh.startsWith('g:') ? '' : normalizeIranPhone(rawPh);
+  const validMobile = /^09\d{9}$/.test(norm) ? norm : '';
   return {
-    id: rawProfile?.id || `cust-${norm || Date.now()}`,
+    id: rawProfile?.id || `cust-${validMobile || Date.now()}`,
     fullName: rawProfile?.fullName || 'کاربر وروسایل',
-    phone: norm ? toPersianDigits(norm) : '',
+    phone: validMobile ? toPersianDigits(validMobile) : '',
     email: rawProfile?.email || '',
     nationalCode: rawProfile?.nationalCode || '',
     city: rawProfile?.city || '',
@@ -221,6 +223,7 @@ export function syncUpdatedProfileToAccount(updatedProfile: CustomerProfile): vo
     headers,
     body: JSON.stringify({
       fullName: updatedProfile.fullName,
+      phone: normalizeIranPhone(updatedProfile.phone || ''),
       email: updatedProfile.email,
       nationalCode: updatedProfile.nationalCode,
       city: updatedProfile.city,
