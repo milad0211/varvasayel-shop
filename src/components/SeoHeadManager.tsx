@@ -99,6 +99,10 @@ export function SeoHeadManager({
         image: logoUrl,
         telephone: config.supportPhone,
         email: config.supportEmail,
+        sameAs: [
+          'https://virgool.ir/@milad.mashayekhi1',
+          'https://github.com/milad0211/varvasayel-shop',
+        ],
         priceRange: '$$',
         currenciesAccepted: 'IRR',
         areaServed: 'IR',

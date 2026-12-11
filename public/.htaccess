@@ -33,8 +33,9 @@ DirectoryIndex index.php index.html
   RewriteCond %{THE_REQUEST} \s/+(?:index\.html|index\.php)[\s?] [NC]
   RewriteRule ^(?:index\.html|index\.php)$ https://varvasayel.ir/ [R=301,L]
 
-  # 5. Dynamic SEO Sitemap & Torob/Emalls Product Feed
+  # 5. Dynamic SEO Sitemap, RSS 2.0 Feed & Torob/Emalls Product Feed
   RewriteRule ^sitemap\.xml$ api/sitemap.php [QSA,L]
+  RewriteRule ^(?:feed|rss)\.xml$ api/feed.php [QSA,L]
   RewriteRule ^api/torob/products/?$ api/torob_products.php [QSA,L]
 
   # 6. Payment Gateway REST endpoints

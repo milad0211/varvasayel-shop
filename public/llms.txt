@@ -1,0 +1,40 @@
+# فروشگاه اینترنتی وروسایل (Varvasayel.ir)
+
+> وروسایل یک فروشگاه اینترنتی تخصصی در ایران است که لوازم کاربردی خانه و آشپزخانه، ابزار شارژی و تعمیرات، گجت‌های دیجیتال و امنیتی، تجهیزات پایش سلامت خانگی، لوازم جانبی خودرو و تجهیزات سفر را با پرداخت امن شاپرک، کارت‌به‌کارت تاییدشده، ارسال سریع با پست پیشتاز و تیپاکس و ۷ روز ضمانت بازگشت عرضه می‌کند.
+
+- **وب‌سایت رسمی:** https://varvasayel.ir/
+- **جشنواره شب یلدا ۱۴۰۵:** https://varvasayel.ir/yalda
+- **مجله تخصصی و راهنمای خرید:** https://varvasayel.ir/blog
+- **نقشه سایت (XML Sitemap):** https://varvasayel.ir/sitemap.xml
+- **فید مقالات (RSS 2.0):** https://varvasayel.ir/feed.xml
+- **فید محصولات (Torob/Emalls JSON):** https://varvasayel.ir/api/torob/products
+- **تلفن پشتیبانی:** ۰۹۲۰-۶۰۰-۵۳۷۳
+- **ایمیل:** info@varvasayel.ir
+- **صفحه رسمی در ویرگول:** https://virgool.ir/@milad.mashayekhi1
+
+## دسته‌بندی‌های اصلی فروشگاه
+- [لوازم خانه، آشپزخانه و ابزار](https://varvasayel.ir/shop/home_living)
+- [لوازم دیجیتال و دوربین‌های هوشمند](https://varvasayel.ir/shop/digital)
+- [تجهیزات سلامت و مراقبت شخصی](https://varvasayel.ir/shop/personal_care)
+- [لوازم جانبی و نظافت خودرو](https://varvasayel.ir/shop/automotive)
+- [مد، پوشاک و اکسسوری](https://varvasayel.ir/shop/fashion)
+- [ورزش، سفر و کمپینگ](https://varvasayel.ir/shop/sports_leisure)
+
+## محصولات منتخب و پرفروش موجود
+- [جت فن ۴۸ ولت شارژی توربو دارای باتری و کیف حمل](https://varvasayel.ir/product/wc-3043/%D8%AC%D8%AA-%D9%81%D9%86-48-%D9%88%D9%84%D8%AA-%D8%B4%D8%A7%D8%B1%DA%98%DB%8C-%D8%AA%D9%88%D8%B1%D8%A8%D9%88-%D8%AF%D8%A7%D8%B1%D8%A7%DB%8C-%D8%A8%D8%A7%D8%AA%D8%B1%DB%8C-%D9%88-%DA%A9%DB%8C%D9%81-%D8%AD%D9%85%D9%84)
+- [هیتر برقی دارای ریموت کنترل (ارسال رایگان)](https://varvasayel.ir/product/src-heater-10/%D9%87%DB%8C%D8%AA%D8%B1-%D8%A8%D8%B1%D9%82%DB%8C-%D8%AF%D8%A7%D8%B1%D8%A7%DB%8C-%D8%B1%DB%8C%D9%85%D9%88%D8%AA-%DA%A9%D9%86%D8%AA%D8%B1%D9%84-%D8%A7%D8%B1%D8%B3%D8%A7%D9%84-%D8%B1%D8%A7%DB%8C%DA%AF%D8%A7%D9%86)
+- [دوربین مداربسته لامپی بی‌سیم V380](https://varvasayel.ir/product/wc-873/%D8%AF%D9%88%D8%B1%D8%A8%DB%8C%D9%86-%D9%85%D8%AF%D8%A7%D8%B1-%D8%A8%D8%B3%D8%AA%D9%87-%D9%84%D8%A7%D9%85%D9%BE%DB%8C-%D8%A8%DB%8C%E2%80%8C%D8%B3%DB%8C%D9%85-v380)
+- [دریل و پیچ‌گوشتی شارژی ۴۷ تکه تاشو](https://varvasayel.ir/product/wc-891/%D8%AF%D8%B1%DB%8C%D9%84-%D9%88-%D9%BE%DB%8C%DA%86-%DA%AF%D9%88%D8%B4%D8%AA%DB%8C-%D8%B4%D8%A7%D8%B1%DA%98%DB%8C-47-%D8%AA%DA%A9%D9%87-%D9%82%D8%A7%D8%A8%D9%84%DB%8C%D8%AA-%D8%AE%D9%85-%D8%B4%D8%AF%D9%86)
+- [پاپ‌کورن‌ساز بدون روغن MiniJoy توان ۱۲۰۰ وات](https://varvasayel.ir/product/wc-3121/%D9%BE%D8%A7%D9%BE-%DA%A9%D9%88%D8%B1%D9%86-%D8%B3%D8%A7%D8%B2-%D8%A8%D8%AF%D9%88%D9%86-%D8%B1%D9%88%D8%BA%D9%86-minijoy-%D8%AA%D9%88%D8%A7%D9%86-1200w)
+- [فشارسنج مچی سخنگو Intelligent BP](https://varvasayel.ir/product/src-bp-09/%D9%81%D8%B4%D8%A7%D8%B1%D8%B3%D9%86%D8%AC-%D9%85%DA%86%DB%8C-%D8%B3%D8%AE%D9%86%DA%AF%D9%88-%D9%85%D8%AF%D9%84-%D9%BE%DB%8C%D8%B4%D8%B1%D9%81%D8%AA%D9%87-intelligent-bp-%D9%81%D8%B4%D8%A7%D8%B1-%D8%AE%D9%88%D9%86)
+- [بخور سرد رومیزی طرح شعله](https://varvasayel.ir/product/wc-1603/%D8%A8%D8%AE%D9%88%D8%B1-%D8%B3%D8%B1%D8%AF-%D8%B1%D9%88-%D9%85%DB%8C%D8%B2%DB%8C-%D8%B7%D8%B1%D8%AD-%D8%B4%D8%B9%D9%84%D9%87-%D9%82%D8%A7%D8%A8%D9%84%DB%8C%D8%AA-%D8%A7%D8%B6%D8%A7%D9%81%D9%87-%DA%A9%D8%B1%D8%AF%D9%86-%D8%A7%D8%B3%D8%A7%D9%86%D8%B3)
+
+## مقالات و راهنماهای تخصصی خرید (مجله وروسایل)
+- [راهنمای جامع خرید جت فن شارژی توربو ۴۸ ولت](https://varvasayel.ir/blog/turbo-jet-fan-48v-buying-guide-car-home-cleaning)
+- [راهنمای خرید و نصب دوربین مداربسته لامپی بی‌سیم V380 و مینی A9](https://varvasayel.ir/blog/wireless-bulb-security-camera-v380-a9-buying-setup-guide)
+- [راهنمای خرید دریل شارژی ۴۷ تکه و جعبه بکس ۴۶ پارچه خانگی](https://varvasayel.ir/blog/home-cordless-drill-47pcs-socket-wrench-toolbox-buying-guide)
+- [راهنمای جامع خرید بهترین هدیه شب یلدا ۱۴۰۵](https://varvasayel.ir/blog/yalda-1405-best-practical-gifts-buying-guide)
+- [راهنمای خرید هیتر برقی، بخور سرد و فشارسنج خانگی زمستان ۱۴۰۵](https://varvasayel.ir/blog/winter-1405-heater-humidifier-health-buying-guide)
+- [راهنمای کامل پایش سلامت خانگی (فشارسنج بازویی و مچی، تب‌سنج لیزری)](https://varvasayel.ir/blog/home-health-monitoring-blood-pressure-smartwatch)
+- [راهنمای کامل کارواش خانگی و دیتیلینگ اصولی خودرو](https://varvasayel.ir/blog/high-pressure-car-wash-spray-nozzle-guide)
+- [چک‌لیست تجهیزات امدادی، ایمنی و هوشمند خودرو](https://varvasayel.ir/blog/car-emergency-and-smart-accessories-checklist)

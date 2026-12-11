@@ -163,7 +163,8 @@ try {
             }
         }
 
-        $cleanSlug = preg_replace('/[\s_،,؛;٫\/\\\\|()+×*!؟?«»"\']+/u', '-', trim($title)) ?? trim($title);
+        $titleLower = function_exists('mb_strtolower') ? mb_strtolower(trim($title), 'UTF-8') : strtolower(trim($title));
+        $cleanSlug = preg_replace('/[\s_،,؛;٫\/\\\\|()+×*!؟?«»"\']+/u', '-', $titleLower) ?? $titleLower;
         $cleanSlug = preg_replace('/-+/u', '-', $cleanSlug) ?? $cleanSlug;
         $cleanSlug = trim($cleanSlug, '-');
         $pageUrl = $cleanSlug !== ''
