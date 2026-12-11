@@ -30,6 +30,7 @@ interface SafeImageProps {
   width?: number;
   height?: number;
   aspectRatio?: string;
+  priority?: boolean;
 }
 
 const VISUAL_MAP: Record<
@@ -397,6 +398,7 @@ export function SafeImage({
   width,
   height,
   aspectRatio,
+  priority = false,
 }: SafeImageProps) {
   const [attemptState, setAttemptState] = useState<{ baseSrc: string; index: number }>({
     baseSrc: src,
@@ -499,8 +501,9 @@ export function SafeImage({
       title={alt}
       width={resolvedWidth}
       height={resolvedHeight}
-      loading="lazy"
-      decoding="async"
+      loading={priority ? 'eager' : 'lazy'}
+      decoding={priority ? 'sync' : 'async'}
+      fetchPriority={priority ? 'high' : 'auto'}
       draggable={false}
       referrerPolicy="no-referrer"
       onError={() =>

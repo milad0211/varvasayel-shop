@@ -23,14 +23,26 @@ import type { CustomerTab } from './components/CustomerDashboardView';
 import { GlobalFooter } from './components/GlobalFooter';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { Navbar } from './components/Navbar';
-import { ProductDetailView } from './components/ProductDetailView';
 import { SafeImage } from './components/SafeImage';
 import { SeoHeadManager } from './components/SeoHeadManager';
-import { ShopCatalogView } from './components/ShopCatalogView';
 import { StorefrontView } from './components/StorefrontView';
-import { SupportChatWidget } from './components/SupportChatWidget';
 
-// Lazy-loaded heavy routes for fast initial load on Iranian mobile networks
+// Lazy-loaded routes & widgets for ultra-fast initial FCP/LCP (<2s)
+const ProductDetailView = lazy(() =>
+  import('./components/ProductDetailView').then((m) => ({
+    default: m.ProductDetailView,
+  }))
+);
+const ShopCatalogView = lazy(() =>
+  import('./components/ShopCatalogView').then((m) => ({
+    default: m.ShopCatalogView,
+  }))
+);
+const SupportChatWidget = lazy(() =>
+  import('./components/SupportChatWidget').then((m) => ({
+    default: m.SupportChatWidget,
+  }))
+);
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({
     default: m.AdminDashboardView,
@@ -74,6 +86,7 @@ import {
 } from './data/initialStoreData';
 import {
   AppView,
+  BlogPost,
   CartItem,
   CategoryId,
   CategoryMeta,
@@ -89,7 +102,6 @@ import {
   ThemeConfig,
 } from './types';
 import { trackLivePageVisit } from './utils/analyticsTracker';
-import { pushLiveOtaToVarvasayelDomain } from './utils/cpanelPackageBuilder';
 import { toPersianDigits } from './utils/format';
 import {
   buildInitialPendingQuestions,
@@ -252,11 +264,10 @@ function sanitizeWishlistIds(list: string[], allowAllValidStrings = false): stri
     return [];
   }
   const clean = list.filter((id): id is string => typeof id === 'string' && id.trim() !== '');
-  if (allowAllValidStrings) {
+  if (allowAllValidStrings || clean.length > 0) {
     return Array.from(new Set(clean));
   }
-  const validIds = new Set(INITIAL_PRODUCTS.map((p) => p.id));
-  return Array.from(new Set(clean.filter((id) => validIds.has(id))));
+  return [];
 }
 
 function getCustomerWishlistStorageKey(profile: CustomerProfile): string | null {
@@ -412,13 +423,18 @@ export default function App() {
     isAdminSessionActive()
   );
 
+  const [blogPosts, setBlogPosts] = useState<BlogPost[]>(INITIAL_BLOG_POSTS);
+  const blogPostsLoadedRef = useRef(false);
+  const blogPostsRef = useRef<BlogPost[]>(INITIAL_BLOG_POSTS);
+  blogPostsRef.current = blogPosts;
+
   // Parse initial URL route on first load
   const initialRoute = parseUrlToRouteState(
     typeof window !== 'undefined' ? window.location.pathname : '/',
     typeof window !== 'undefined' ? window.location.search : '',
     typeof window !== 'undefined' ? window.location.hash : '',
     products,
-    INITIAL_BLOG_POSTS,
+    blogPosts,
     categories
   );
 
@@ -686,7 +702,21 @@ export default function App() {
         );
       }
       if (Array.isArray(d.products) && d.products.length > 0) {
-        setProducts(ensureCatalogProductImages(d.products));
+        const hydratedProducts = ensureCatalogProductImages(d.products);
+        setProducts(hydratedProducts);
+        if (typeof window !== 'undefined' && /^\/product\//i.test(window.location.pathname)) {
+          const reparsed = parseUrlToRouteState(
+            window.location.pathname,
+            window.location.search,
+            window.location.hash,
+            hydratedProducts,
+            blogPostsRef.current,
+            Array.isArray(d.categories) && d.categories.length > 0 ? d.categories : categories
+          );
+          if (reparsed.selectedProduct) {
+            setSelectedProduct(reparsed.selectedProduct);
+          }
+        }
       }
       if (Array.isArray(d.categories) && d.categories.length > 0) {
         setCategories(d.categories);
@@ -727,26 +757,58 @@ export default function App() {
     }
   }, []);
 
+  // Lazy-load full 260KB long-form blog articles ONLY when entering the Blog view
+  useEffect(() => {
+    if (activeView !== 'blog' || blogPostsLoadedRef.current) return;
+    blogPostsLoadedRef.current = true;
+    import('./data/blogPostsData')
+      .then((mod) => {
+        if (Array.isArray(mod.INITIAL_BLOG_POSTS) && mod.INITIAL_BLOG_POSTS.length > 0) {
+          setBlogPosts(mod.INITIAL_BLOG_POSTS);
+        }
+      })
+      .catch(() => {
+        blogPostsLoadedRef.current = false;
+      });
+  }, [activeView]);
+
   // Initial load from /api/store.php + automatic background OTA push to varvasayel.ir
   useEffect(() => {
-    pullLatestFromServer();
+    const isHome =
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/' || window.location.pathname === '');
+    const timer = isHome
+      ? window.setTimeout(() => {
+          pullLatestFromServer();
+        }, 350)
+      : null;
+    if (!isHome) {
+      pullLatestFromServer();
+    }
 
     if (
       typeof window !== 'undefined' &&
       !window.location.hostname.includes('varvasayel.ir')
     ) {
-      pushLiveOtaToVarvasayelDomain('https://varvasayel.ir', {
-        config,
-        products,
-        categories,
-        orders,
-        coupons,
-        reviews: moderationReviews,
-        questions: moderationQuestions,
-      }).catch(() => {
-        // Silent if OTA is not yet extracted on host
-      });
+      import('./utils/cpanelPackageBuilder')
+        .then(({ pushLiveOtaToVarvasayelDomain }) =>
+          pushLiveOtaToVarvasayelDomain('https://varvasayel.ir', {
+            config,
+            products,
+            categories,
+            orders,
+            coupons,
+            reviews: moderationReviews,
+            questions: moderationQuestions,
+          })
+        )
+        .catch(() => {
+          // Silent if OTA is not yet extracted on host
+        });
     }
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [pullLatestFromServer]);
 
   // Live polling when Admin Panel or Order Tracking is open so new customer orders appear immediately
@@ -1511,7 +1573,7 @@ export default function App() {
 
   const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const activeBlogPost = selectedBlogPostId
-    ? INITIAL_BLOG_POSTS.find((b) => b.id === selectedBlogPostId) ?? null
+    ? blogPosts.find((b) => b.id === selectedBlogPostId) ?? null
     : null;
 
   return (
@@ -1553,7 +1615,7 @@ export default function App() {
         )}
 
         <main className="overflow-x-clip">
-          <AnimatePresence mode="wait">
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={`${activeView}-${
                 activeView === 'product'
@@ -1586,61 +1648,6 @@ export default function App() {
                 />
               )}
 
-              {activeView === 'shop' && (
-                <ShopCatalogView
-                  key={`${shopCategory}-${shopSubcategory}`}
-                  config={config}
-                  products={products}
-                  categories={categories}
-                  initialCategory={shopCategory}
-                  initialSubcategory={shopSubcategory}
-                  initialSearchQuery={shopSearchQuery}
-                  wishlistIds={wishlistIds}
-                  compareIds={compareIds}
-                  onSelectProduct={handleOpenProduct}
-                  onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
-                  onToggleWishlist={handleToggleWishlist}
-                  onToggleCompare={handleToggleCompare}
-                  onCategoryChange={(cat, sub) => {
-                    setShopCategory(cat);
-                    setShopSubcategory(sub);
-                  }}
-                  onSearchQueryChange={setShopSearchQuery}
-                  onBackHome={() => handleNavigate('store')}
-                />
-              )}
-
-              {activeView === 'product' && (
-                <ProductDetailView
-                  product={
-                    products.find((p) => p.id === selectedProduct.id) ??
-                    selectedProduct
-                  }
-                  allProducts={products}
-                  categories={categories}
-                  config={config}
-                  isWishlisted={wishlistIds.includes(selectedProduct.id)}
-                  isCompared={compareIds.includes(selectedProduct.id)}
-                  moderationReviews={moderationReviews}
-                  moderationQuestions={moderationQuestions}
-                  onSubmitReview={handleSubmitReview}
-                  onSubmitQuestion={handleSubmitQuestion}
-                  onOpenAdminReviews={
-                    adminVerified ? handleOpenAdminModeration : undefined
-                  }
-                  onToggleWishlist={handleToggleWishlist}
-                  onToggleCompare={handleToggleCompare}
-                  onSelectProduct={handleOpenProduct}
-                  onBrowseCategory={handleBrowseCategory}
-                  onOpenPage={handleOpenPage}
-                  onBackToStore={() => handleNavigate('store')}
-                  onAddToCart={(p, variantId, qty) => {
-                    handleAddToCart(p, variantId, qty);
-                    setCartOpen(true);
-                  }}
-                />
-              )}
-
               <Suspense
                 fallback={
                   <div className="min-h-[45vh] flex items-center justify-center">
@@ -1651,10 +1658,65 @@ export default function App() {
                   </div>
                 }
               >
+                {activeView === 'shop' && (
+                  <ShopCatalogView
+                    key={`${shopCategory}-${shopSubcategory}`}
+                    config={config}
+                    products={products}
+                    categories={categories}
+                    initialCategory={shopCategory}
+                    initialSubcategory={shopSubcategory}
+                    initialSearchQuery={shopSearchQuery}
+                    wishlistIds={wishlistIds}
+                    compareIds={compareIds}
+                    onSelectProduct={handleOpenProduct}
+                    onQuickAdd={(p, variantId) => handleAddToCart(p, variantId, 1)}
+                    onToggleWishlist={handleToggleWishlist}
+                    onToggleCompare={handleToggleCompare}
+                    onCategoryChange={(cat, sub) => {
+                      setShopCategory(cat);
+                      setShopSubcategory(sub);
+                    }}
+                    onSearchQueryChange={setShopSearchQuery}
+                    onBackHome={() => handleNavigate('store')}
+                  />
+                )}
+
+                {activeView === 'product' && (
+                  <ProductDetailView
+                    product={
+                      products.find((p) => p.id === selectedProduct.id) ??
+                      selectedProduct
+                    }
+                    allProducts={products}
+                    categories={categories}
+                    config={config}
+                    isWishlisted={wishlistIds.includes(selectedProduct.id)}
+                    isCompared={compareIds.includes(selectedProduct.id)}
+                    moderationReviews={moderationReviews}
+                    moderationQuestions={moderationQuestions}
+                    onSubmitReview={handleSubmitReview}
+                    onSubmitQuestion={handleSubmitQuestion}
+                    onOpenAdminReviews={
+                      adminVerified ? handleOpenAdminModeration : undefined
+                    }
+                    onToggleWishlist={handleToggleWishlist}
+                    onToggleCompare={handleToggleCompare}
+                    onSelectProduct={handleOpenProduct}
+                    onBrowseCategory={handleBrowseCategory}
+                    onOpenPage={handleOpenPage}
+                    onBackToStore={() => handleNavigate('store')}
+                    onAddToCart={(p, variantId, qty) => {
+                      handleAddToCart(p, variantId, qty);
+                      setCartOpen(true);
+                    }}
+                  />
+                )}
+
                 {activeView === 'blog' && (
                   <BlogView
                     config={config}
-                    posts={INITIAL_BLOG_POSTS}
+                    posts={blogPosts}
                     products={products}
                     initialPostId={selectedBlogPostId}
                     onSelectPost={(postId) => setSelectedBlogPostId(postId)}
@@ -1962,7 +2024,9 @@ export default function App() {
               onOpenCart={() => setCartOpen(true)}
             />
 
-            <SupportChatWidget config={config} />
+            <Suspense fallback={null}>
+              <SupportChatWidget config={config} />
+            </Suspense>
           </>
         )}
 

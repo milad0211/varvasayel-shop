@@ -185,6 +185,10 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
         $pdo = $conn['pdo'];
         $stmt = $pdo->query("SELECT id, title, final_price, image_url FROM products WHERE in_stock = 1 ORDER BY featured DESC, id ASC LIMIT 24");
         $topProducts = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        if (!empty($topProducts[0]['image_url'])) {
+            $heroPreloadUrl = $resolveAbsoluteImage((string)$topProducts[0]['image_url']);
+            $meta['extra_meta'] .= '    <link rel="preload" as="image" fetchpriority="high" href="' . $esc($heroPreloadUrl) . '" />' . "\n";
+        }
         $pos = 1;
         foreach ($topProducts as $tp) {
             $pid = trim((string)($tp['id'] ?? ''));
@@ -679,6 +683,7 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
             $meta['og_type'] = 'product';
             $meta['og_image'] = $pImage;
             $meta['extra_meta'] =
+                '    <link rel="preload" as="image" fetchpriority="high" href="' . $esc($pImage) . '" />' . "\n" .
                 '    <meta property="product:price:amount" content="' . $pPrice . '" />' . "\n" .
                 '    <meta property="product:price:currency" content="IRT" />' . "\n" .
                 '    <meta property="product:availability" content="' . ($pInStock ? 'instock' : 'out of stock') . '" />' . "\n" .
@@ -820,4 +825,9 @@ if ($meta['noscript_seo'] !== '') {
 }
 
 header('Content-Type: text/html; charset=utf-8');
+if (strpos($meta['robots'], 'noindex') === false && http_response_code() === 200) {
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=300');
+} else {
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+}
 echo $html;

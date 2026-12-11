@@ -1,4 +1,4 @@
-import { CSV_CATALOG_PRODUCTS } from './csvCatalogProducts.ts';
+import { BOOTSTRAP_PRODUCTS } from './bootstrapProducts.ts';
 
 import {
   CategoryMeta,
@@ -127,7 +127,7 @@ export const INITIAL_COUPONS: Coupon[] = [];
 
 const seenProductTitles = new Map<string, number>();
 
-export const INITIAL_PRODUCTS: Product[] = CSV_CATALOG_PRODUCTS.map((p) => {
+export const INITIAL_PRODUCTS: Product[] = BOOTSTRAP_PRODUCTS.map((p) => {
   const defaultMargin = 40;
   const roundStep = p.roundStep && p.roundStep > 0 ? p.roundStep : 10000;
 
@@ -174,7 +174,7 @@ export const INITIAL_PRODUCTS: Product[] = CSV_CATALOG_PRODUCTS.map((p) => {
 });
 
 
-export { INITIAL_BLOG_POSTS } from './blogPostsData';
+export { BLOG_POST_SUMMARIES as INITIAL_BLOG_POSTS } from './blogSummaries';
 
 export const INITIAL_ORDERS: Order[] = [];
 

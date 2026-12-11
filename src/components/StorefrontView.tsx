@@ -331,7 +331,7 @@ export function StorefrontView({
             >
               <div className="absolute -top-20 -left-20 w-52 h-52 rounded-full bg-[#EDE9FE]/55 blur-2xl pointer-events-none" />
 
-              <AnimatePresence mode="wait">
+              <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={featuredOfferProduct.id}
                   initial={{ opacity: 0, x: -12 }}
@@ -356,6 +356,9 @@ export function StorefrontView({
                         <SafeImage
                           src={featuredOfferProduct.image}
                           alt={featuredOfferProduct.title}
+                          priority
+                          width={360}
+                          height={360}
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         />
                       </div>
