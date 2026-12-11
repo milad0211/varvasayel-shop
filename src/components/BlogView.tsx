@@ -17,6 +17,7 @@ import {
   Sparkles,
   Tag,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BlogPost, Product, ThemeConfig } from '../types';
@@ -27,6 +28,22 @@ import {
 } from '../utils/format';
 import { SafeImage } from './SafeImage';
 import { getProductHref } from '../utils/urlRouter';
+
+function normalizePersianSearch(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\[\[product:[^|\]]+\|([^\]]+)\]\]/g, '$1')
+    .replace(/[يیى]/g, 'ی')
+    .replace(/[كک]/g, 'ک')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ةۀ]/g, 'ه')
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u200c\u200f\u0640\-_،,؛;.:()«»"'!?؟/\\|+]+/g, ' ')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 interface BlogViewProps {
   config: ThemeConfig;
@@ -79,19 +96,86 @@ export const BlogView: React.FC<BlogViewProps> = ({
     return ['all', ...unique];
   }, [posts]);
 
-  const filteredPosts = useMemo(() => {
-    return posts.filter((post) => {
-      const matchesCat =
-        selectedCategory === 'all' || post.category === selectedCategory;
-      const q = searchQuery.trim().toLowerCase();
-      const matchesQuery =
-        !q ||
-        post.title.toLowerCase().includes(q) ||
-        post.excerpt.toLowerCase().includes(q) ||
-        post.seoKeywords.some((k) => k.toLowerCase().includes(q));
-      return matchesCat && matchesQuery;
+  const indexedPosts = useMemo(() => {
+    return posts.map((post) => {
+      const titleNorm = normalizePersianSearch(post.title);
+      const keywordsNorm = normalizePersianSearch(
+        [post.category, ...post.seoKeywords].join(' ')
+      );
+      const excerptNorm = normalizePersianSearch(post.excerpt);
+      const bodyNorm = normalizePersianSearch(
+        [
+          post.content,
+          post.conclusion,
+          post.quote?.text || '',
+          ...post.sections.flatMap((s) => [
+            s.heading,
+            s.body,
+            ...(s.bullets || []),
+            ...(s.specTable
+              ? [
+                  s.specTable.title,
+                  ...s.specTable.rows.flatMap((r) => [r.label, r.value]),
+                ]
+              : []),
+          ]),
+          ...post.faqs.flatMap((f) => [f.q, f.a]),
+        ].join(' ')
+      );
+      const fullNorm = `${titleNorm} ${keywordsNorm} ${excerptNorm} ${bodyNorm}`;
+      const compactFull = fullNorm.replace(/\s+/g, '');
+      return { post, titleNorm, keywordsNorm, excerptNorm, fullNorm, compactFull };
     });
-  }, [posts, selectedCategory, searchQuery]);
+  }, [posts]);
+
+  const normalizedQuery = useMemo(
+    () => normalizePersianSearch(searchQuery),
+    [searchQuery]
+  );
+  const isSearching = normalizedQuery.length > 0;
+
+  const filteredPosts = useMemo(() => {
+    const tokens = normalizedQuery ? normalizedQuery.split(' ').filter(Boolean) : [];
+    const compactQuery = normalizedQuery.replace(/\s+/g, '');
+
+    const scored: { post: BlogPost; score: number }[] = [];
+
+    for (const item of indexedPosts) {
+      const matchesCat =
+        isSearching ||
+        selectedCategory === 'all' ||
+        item.post.category === selectedCategory;
+      if (!matchesCat) continue;
+
+      if (tokens.length === 0) {
+        scored.push({ post: item.post, score: 0 });
+        continue;
+      }
+
+      const allTokensMatch = tokens.every(
+        (tok) => item.fullNorm.includes(tok) || item.compactFull.includes(tok)
+      );
+      const compactPhraseMatch =
+        compactQuery.length >= 2 && item.compactFull.includes(compactQuery);
+
+      if (!allTokensMatch && !compactPhraseMatch) continue;
+
+      let score = 1;
+      if (item.titleNorm.includes(normalizedQuery)) score += 100;
+      else if (tokens.every((tok) => item.titleNorm.includes(tok))) score += 70;
+      if (tokens.every((tok) => item.keywordsNorm.includes(tok))) score += 45;
+      if (tokens.some((tok) => item.titleNorm.includes(tok))) score += 20;
+      if (tokens.some((tok) => item.excerptNorm.includes(tok))) score += 10;
+
+      scored.push({ post: item.post, score });
+    }
+
+    if (isSearching) {
+      scored.sort((a, b) => b.score - a.score);
+    }
+
+    return scored.map((s) => s.post);
+  }, [indexedPosts, selectedCategory, normalizedQuery, isSearching]);
 
   const activePost = useMemo(
     () => posts.find((p) => p.id === activePostId) ?? null,
@@ -693,8 +777,9 @@ export const BlogView: React.FC<BlogViewProps> = ({
   // ============================================================================
   // VIEW 2: MAGAZINE HUB (Dribbble QClay "BlogSpot - Best of the Week" Layout)
   // ============================================================================
-  const heroMainPost = filteredPosts[0] ?? posts[0];
-  const heroPickPost = filteredPosts[1] ?? posts[1] ?? posts[0];
+  const heroMainPost = !isSearching ? (filteredPosts[0] ?? null) : null;
+  const heroPickPost =
+    !isSearching && filteredPosts.length > 1 ? filteredPosts[1] : null;
   const gridPosts = filteredPosts;
 
   return (
@@ -724,15 +809,32 @@ export const BlogView: React.FC<BlogViewProps> = ({
             </div>
 
             {/* Search Input */}
-            <div className="relative w-full md:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+            <div className="relative w-full md:w-80">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="search"
+                type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="جستجو در مقالات و کلیدواژه‌ها..."
-                className="w-full rounded-full bg-[#FAF9F6] border border-[#E2E8F0] focus:border-[#6D28D9] pr-10 pl-4 py-2.5 text-xs font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none transition-colors"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (val.trim().length > 0 && selectedCategory !== 'all') {
+                    setSelectedCategory('all');
+                  }
+                }}
+                placeholder="جستجو در مقالات (مثلاً: جت فن، دوربین، یلدا، فشارسنج)..."
+                aria-label="جستجو در مقالات مجله"
+                className="w-full rounded-full bg-[#FAF9F6] border border-[#E2E8F0] focus:border-[#6D28D9] pr-10 pl-9 py-2.5 text-xs font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-colors"
               />
+              {searchQuery.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="پاک کردن جستجو"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-200/80 hover:bg-rose-100 text-slate-600 hover:text-rose-600 flex items-center justify-center transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -751,12 +853,15 @@ export const BlogView: React.FC<BlogViewProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               {categories.map((cat) => {
-                const active = selectedCategory === cat;
+                const active = !isSearching && selectedCategory === cat;
                 return (
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
+                    onClick={() => {
+                      setSelectedCategory(cat);
+                      if (searchQuery) setSearchQuery('');
+                    }}
                     className={`rounded-full px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all ${
                       active
                         ? 'bg-[#141229] text-white shadow-xs'
@@ -768,6 +873,27 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 );
               })}
             </div>
+
+            {isSearching && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] px-4 py-3 text-xs">
+                <div className="flex items-center gap-2 text-[#4C1D95] font-extrabold">
+                  <Search className="w-4 h-4 text-[#6D28D9]" />
+                  <span>
+                    {filteredPosts.length > 0
+                      ? `${toPersianDigits(filteredPosts.length)} مقاله مرتبط برای «${searchQuery.trim()}» یافت شد:`
+                      : `مقاله‌ای برای عبارت «${searchQuery.trim()}» یافت نشد.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="inline-flex items-center gap-1 rounded-full bg-white border border-[#C4B5FD] px-3 py-1 text-[11px] font-black text-[#5B21B6] hover:bg-[#6D28D9] hover:text-white transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  <span>پاک‌کردن جستجو</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Dribbble BlogSpot Asymmetric Bento Hero Grid */}
@@ -905,7 +1031,9 @@ export const BlogView: React.FC<BlogViewProps> = ({
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-black text-[#141229]">
-              آرشیو مقالات و راهنماهای تخصصی خرید
+              {isSearching
+                ? `نتایج جستجو در مجله (${toPersianDigits(gridPosts.length)} مورد)`
+                : 'آرشیو مقالات و راهنماهای تخصصی خرید'}
             </h2>
             <p className="text-xs text-slate-500 mt-1">
               روی هر مقاله کلیک کنید تا جدول مقایسه، مشخصات کامل و سوالات متداول آن را مطالعه نمایید
@@ -913,6 +1041,47 @@ export const BlogView: React.FC<BlogViewProps> = ({
           </div>
         </div>
 
+        {gridPosts.length === 0 ? (
+          <div className="rounded-[30px] bg-white border border-[#E8E6F2] p-8 sm:p-10 text-center space-y-4 shadow-xs">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#F5F3FF] text-[#6D28D9] flex items-center justify-center">
+              <Search className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base sm:text-lg font-black text-[#141229]">
+                مقاله‌ای با عبارت «{searchQuery.trim()}» پیدا نشد
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-500">
+                می‌توانید یکی از موضوعات پرجستجوی زیر را انتخاب کنید یا همه مقالات را ببینید:
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {['جت فن', 'دوربین V380', 'دریل', 'یلدا', 'فشارسنج', 'کارواش', 'هیتر', 'ماساژور'].map(
+                (term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    onClick={() => setSearchQuery(term)}
+                    className="rounded-full bg-[#FAF9F6] border border-[#E2E8F0] hover:border-[#6D28D9] hover:bg-[#EDE9FE] px-3.5 py-1.5 text-xs font-extrabold text-[#1E1B4B] transition-colors"
+                  >
+                    {term}
+                  </button>
+                )
+              )}
+            </div>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('all');
+                }}
+                className="rounded-full bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2.5 text-xs font-black shadow-sm transition-colors"
+              >
+                نمایش همه {toPersianDigits(posts.length)} مقاله مجله
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {gridPosts.map((post, idx) => {
             const cardPastelTop = [
@@ -996,6 +1165,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Dribbble "Be part of our Broadcast / Join Now" Inspired VIP Club Banner */}
