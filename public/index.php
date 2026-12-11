@@ -658,8 +658,23 @@ if (preg_match('#^/(?:admin|admin-portal|login|signin|register|signup|customer|a
             $pOldPrice = ($pCompareRaw > $pPrice) ? $pCompareRaw : $pPrice;
             $pWarranty = trim((string)($prod['warranty'] ?? '')) ?: '۷ روز ضمانت سلامت فیزیکی و اصالت کالا در وروسایل';
 
-            $meta['title'] = 'خرید و قیمت ' . $pTitle . ' | وروسایل';
-            $meta['description'] = $pDescMeta;
+            $seoCopyEntry = null;
+            $seoCopyFileEarly = __DIR__ . '/api/seo_product_copy_v1.json';
+            if (is_file($seoCopyFileEarly)) {
+                $seoCopyRaw = @file_get_contents($seoCopyFileEarly);
+                $seoCopyAll = is_string($seoCopyRaw) ? json_decode($seoCopyRaw, true) : null;
+                $pidKeyEarly = (string)($prod['id'] ?? '');
+                if (is_array($seoCopyAll) && isset($seoCopyAll[$pidKeyEarly]) && is_array($seoCopyAll[$pidKeyEarly])) {
+                    $seoCopyEntry = $seoCopyAll[$pidKeyEarly];
+                }
+            }
+
+            $meta['title'] = (is_array($seoCopyEntry) && !empty($seoCopyEntry['metaTitle']))
+                ? (string)$seoCopyEntry['metaTitle']
+                : ('خرید و قیمت ' . $pTitle . ' | وروسایل');
+            $meta['description'] = (is_array($seoCopyEntry) && !empty($seoCopyEntry['metaDescription']))
+                ? (string)$seoCopyEntry['metaDescription']
+                : $pDescMeta;
             $meta['canonical'] = $canonicalUrl;
             $meta['og_type'] = 'product';
             $meta['og_image'] = $pImage;

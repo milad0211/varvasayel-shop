@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { FAQ_ITEMS, getCategoryLabel } from '../data/initialStoreData';
+import { SEO_PRODUCT_META_OVERRIDES } from '../data/seoProductMetaOverrides';
 import {
   AppView,
   BlogPost,
@@ -165,8 +166,13 @@ export function SeoHeadManager({
         config.storeName
       );
 
-      pageTitle = `خرید ${selectedProduct.title} | قیمت، مشخصات و ضمانت اصالت — ${config.storeName}`;
-      pageDescription = `خرید اینترنتی ${selectedProduct.title} از برند ${selectedProduct.brand} در دسته ${catLabel} (${selectedProduct.subcategory}) با قیمت ${selectedProduct.price.toLocaleString('fa-IR')} تومان، پرداخت امن شاپرک و ${selectedProduct.warranty} در فروشگاه ${config.storeName}.`;
+      const ctrMeta = SEO_PRODUCT_META_OVERRIDES[selectedProduct.id];
+      pageTitle =
+        ctrMeta?.metaTitle ||
+        `خرید ${selectedProduct.title} | قیمت، مشخصات و ضمانت اصالت — ${config.storeName}`;
+      pageDescription =
+        ctrMeta?.metaDescription ||
+        `خرید اینترنتی ${selectedProduct.title} از برند ${selectedProduct.brand} در دسته ${catLabel} (${selectedProduct.subcategory}) با قیمت ${selectedProduct.price.toLocaleString('fa-IR')} تومان، پرداخت امن شاپرک و ${selectedProduct.warranty} در فروشگاه ${config.storeName}.`;
       pageKeywords = [
         selectedProduct.title,
         `خرید ${selectedProduct.title}`,
