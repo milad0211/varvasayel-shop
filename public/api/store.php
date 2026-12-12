@@ -15,6 +15,8 @@
  */
 
 declare(strict_types=1);
+@ini_set('display_errors', '0');
+error_reporting(E_ALL & ~E_NOTICE & ~E_DEPRECATED);
 
 require_once __DIR__ . '/migrate_json_to_mysql.php';
 
@@ -990,11 +992,43 @@ function executeOrderTransactionPdo(
         $paymentType = $rawPayMethod === 'snapppay'
             ? 'bnpl'
             : ($isDirectChequeInstallment ? 'installment' : 'cash');
-        $paymentStatus = $rawPayMethod === 'cod'
-            ? 'pending_cod'
-            : ($isDirectChequeInstallment
-                ? 'pending_cheque_verification'
-                : ($lateCallbackOutOfStock ? 'paid_late_out_of_stock_needs_refund' : 'paid'));
+
+        // CRITICAL SECURITY GUARD: Never allow unverified client `place_order` calls to mark an online/card order as `paid`!
+        if (($rawPayMethod === 'online' || $rawPayMethod === 'snapppay') && !$alreadyStockDeductedByPaymentVerify) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return [
+                'ok'    => false,
+                'code'  => 'PAYMENT_NOT_VERIFIED',
+                'error' => 'پرداخت آنلاین این سفارش توسط درگاه بانکی شاپرک تایید نشده است و امکان ثبت نهایی آن وجود ندارد.',
+            ];
+        }
+        if ($rawPayMethod === 'cod') {
+            $gwStoredForCod = pdoGetSetting($pdo, 'gatewayConfig', []);
+            $codAllowed = !empty($gwStoredForCod['enableCodPayment']);
+            if (!$codAllowed) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                return [
+                    'ok'    => false,
+                    'code'  => 'COD_DISABLED',
+                    'error' => 'روش پرداخت در محل در حال حاضر غیرفعال است.',
+                ];
+            }
+        }
+
+        if ($rawPayMethod === 'cod') {
+            $paymentStatus = 'pending_cod';
+        } elseif ($rawPayMethod === 'card_to_card') {
+            $paymentStatus = 'awaiting_receipt';
+        } elseif ($isDirectChequeInstallment) {
+            $paymentStatus = 'pending_cheque_verification';
+        } else {
+            // Reached ONLY when $alreadyStockDeductedByPaymentVerify === true (bank-verified by payment.php)
+            $paymentStatus = $lateCallbackOutOfStock ? 'paid_late_out_of_stock_needs_refund' : 'paid';
+        }
 
         $customerName = mb_substr(trim(strip_tags((string)($incomingOrder['customerName'] ?? ''))), 0, 80);
         $customerPhone = preg_replace('/[^0-9]/', '', normalizePersianDigitsPhp((string)($incomingOrder['customerPhone'] ?? '')));
@@ -1308,10 +1342,29 @@ function buildPublicStoreResponse(array $state): array {
         }
     }
 
+    // Strip sensitive wholesale/supplier intelligence from public storefront product payload
+    $publicProducts = [];
+    if (isset($state['products']) && is_array($state['products'])) {
+        foreach ($state['products'] as $p) {
+            if (!is_array($p)) continue;
+            $pubP = $p;
+            unset(
+                $pubP['sourceUrl'],
+                $pubP['sourcePrice'],
+                $pubP['pendingSourcePrice'],
+                $pubP['cashMarginPercent'],
+                $pubP['roundStep'],
+                $pubP['autoSync'],
+                $pubP['needsReview']
+            );
+            $publicProducts[] = $pubP;
+        }
+    }
+
     return [
         'config'        => $state['config'] ?? null,
         'gatewayConfig' => $publicGateway,
-        'products'      => $state['products'] ?? [],
+        'products'      => $publicProducts,
         'categories'    => $state['categories'] ?? [],
         'coupons'       => $publicCoupons,
         'reviews'       => $state['reviews'] ?? [],
@@ -1399,6 +1452,11 @@ function fetchAndCacheProductImagePhp(string $targetUrl, string $uploadsProducts
             $ch = curl_init($cand);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+            curl_setopt($ch, CURLOPT_MAXREDIRS, 3);
+            if (defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
+                curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+                curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+            }
             curl_setopt($ch, CURLOPT_TIMEOUT, 8);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; VarvasayelImageCDN/4.0)');
@@ -1406,7 +1464,15 @@ function fetchAndCacheProductImagePhp(string $targetUrl, string $uploadsProducts
             $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
             $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
             curl_close($ch);
-            if ($httpCode >= 200 && $httpCode < 300 && $imgBytes !== false && strlen($imgBytes) > 200 && stripos($contentType, 'image/') === 0) {
+            if (
+                $httpCode >= 200 && $httpCode < 300
+                && $imgBytes !== false
+                && strlen($imgBytes) > 200
+                && strlen($imgBytes) <= 8 * 1024 * 1024
+                && stripos($contentType, 'image/') === 0
+                && stripos($contentType, 'svg') === false
+                && @getimagesizefromstring($imgBytes) !== false
+            ) {
                 @file_put_contents($localFile, $imgBytes);
                 return [
                     'localPath'    => $localFile,
@@ -1443,6 +1509,12 @@ if ($action === 'img_proxy') {
 }
 
 if ($action === 'mirror_images_local') {
+    $mirrorToken = getRequestAdminToken();
+    if (!verifyAdminJwtToken($pdo, $appConfig, $mirrorToken, false)) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'اجرای همگام‌سازی محلی تصاویر نیازمند احراز هویت مدیر است.'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
     $limit = min(139, max(1, (int)($_GET['limit'] ?? 25)));
     $products = loadAllProductsFromPdo($pdo);
     $slice = array_slice($products, 0, $limit);
@@ -2252,6 +2324,25 @@ if ($method === 'POST') {
     // 7.01 CUSTOMER / CHECKOUT CARD-TO-CARD RECEIPT UPLOAD (?action=upload_receipt)
     // Placed before strict JSON body parsing so multipart/form-data works seamlessly.
     if ($action === 'upload_receipt') {
+        $receiptIp = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $rcpRateMap = pdoGetSetting($pdo, 'receipt_upload_rate_limits', []);
+        if (!is_array($rcpRateMap)) $rcpRateMap = [];
+        $rcpNow = time();
+        foreach ($rcpRateMap as $rk => $rRec) {
+            if (!is_array($rRec) || (($rRec['windowStart'] ?? 0) + 3600) < $rcpNow) {
+                unset($rcpRateMap[$rk]);
+            }
+        }
+        $ipRec = $rcpRateMap[$receiptIp] ?? ['count' => 0, 'windowStart' => $rcpNow];
+        if ((int)$ipRec['count'] >= 10) {
+            http_response_code(429);
+            echo json_encode(['ok' => false, 'code' => 'UPLOAD_RATE_LIMIT', 'error' => 'تعداد آپلود رسید بیش از حد مجاز بوده است. لطفاً کمی بعد تلاش کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $ipRec['count'] = (int)$ipRec['count'] + 1;
+        $rcpRateMap[$receiptIp] = $ipRec;
+        pdoSetSetting($pdo, $dbDriver, 'receipt_upload_rate_limits', $rcpRateMap);
+
         $orderCode = trim((string)($_POST['orderCode'] ?? $_GET['orderCode'] ?? ''));
         $receiptRef = mb_substr(trim(strip_tags(toEnglishDigitsPhp((string)($_POST['receiptRef'] ?? '')))), 0, 120);
         $rawPhone = normalizeIranPhonePhp((string)($_POST['customerPhone'] ?? ''));
@@ -3703,8 +3794,27 @@ if ($method === 'POST') {
         exit;
     }
 
-    // 7D. ATOMIC STOCK RESERVATION IN PDO (?action=reserve_stock)
+    // 7D. ATOMIC STOCK RESERVATION IN PDO (?action=reserve_stock) — IP RATE-LIMITED AGAINST INVENTORY DoS
     if ($action === 'reserve_stock') {
+        $resIp = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $resNow = time();
+        $resRate = pdoGetSetting($pdo, 'stock_reserve_rate_limits', []);
+        if (!is_array($resRate)) $resRate = [];
+        foreach ($resRate as $ipK => $rec) {
+            if (!is_array($rec) || (($rec['windowStart'] ?? 0) + 900) < $resNow) {
+                unset($resRate[$ipK]);
+            }
+        }
+        $currRes = $resRate[$resIp] ?? ['count' => 0, 'windowStart' => $resNow];
+        if ((int)$currRes['count'] >= 12) {
+            http_response_code(429);
+            echo json_encode(['ok' => false, 'code' => 'RESERVE_RATE_LIMIT', 'error' => 'تعداد درخواست‌های رزرو موجودی بیش از حد مجاز بوده است. لطفاً دقایقی بعد تلاش کنید.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $currRes['count'] = (int)$currRes['count'] + 1;
+        $resRate[$resIp] = $currRes;
+        pdoSetSetting($pdo, $dbDriver, 'stock_reserve_rate_limits', $resRate);
+
         $resId = trim((string)($body['reservationId'] ?? $body['orderId'] ?? ''));
         $result = executeOrderTransactionPdo($pdo, $dbDriver, $appConfig, $body, 'reserve', $resId);
         if (!$result['ok']) {
@@ -3719,7 +3829,7 @@ if ($method === 'POST') {
     // 7E. RELEASE STOCK RESERVATION IN PDO (?action=release_reservation)
     if ($action === 'release_reservation') {
         $resId = trim((string)($body['reservationId'] ?? $body['orderId'] ?? ''));
-        if ($resId !== '') {
+        if (strlen($resId) >= 8) {
             $delStmt = $pdo->prepare("DELETE FROM stock_reservations WHERE reservation_id = :id");
             $delStmt->execute([':id' => $resId]);
         }
@@ -3790,7 +3900,7 @@ if ($method === 'POST') {
         $resId = trim((string)($body['reservationId'] ?? $incomingCode));
         $result = executeOrderTransactionPdo($pdo, $dbDriver, $appConfig, $incomingOrder, 'commit', $resId);
         if (!$result['ok']) {
-            http_response_code(400);
+            http_response_code((($result['code'] ?? '') === 'PAYMENT_NOT_VERIFIED') ? 403 : 400);
             echo json_encode($result, JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -3812,6 +3922,29 @@ if ($method === 'POST') {
     //   Blocks lookup of any order owned by a registered customer account (requires logging into that account),
     //   and for guest orders requires BOTH exact order code AND exact 11-digit phone match.
     if ($action === 'track_order') {
+        $trackIp = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $trackRl = pdoGetSetting($pdo, 'track_order_ip_rl_v1', []);
+        if (!is_array($trackRl)) $trackRl = [];
+        $nowTr = time();
+        foreach ($trackRl as $rk => $tsArr) {
+            $fresh = array_values(array_filter((array)$tsArr, static fn($t) => ($nowTr - (int)$t) < 900));
+            if (empty($fresh)) unset($trackRl[$rk]);
+            else $trackRl[$rk] = $fresh;
+        }
+        $ipTrackHits = (array)($trackRl[$trackIp] ?? []);
+        if (count($ipTrackHits) >= 30) {
+            http_response_code(429);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'TRACK_RATE_LIMITED',
+                'error' => 'تعداد درخواست‌های استعلام سفارش بیش از حد مجاز است. لطفاً چند دقیقه دیگر تلاش کنید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $ipTrackHits[] = $nowTr;
+        $trackRl[$trackIp] = $ipTrackHits;
+        pdoSetSetting($pdo, $dbDriver, 'track_order_ip_rl_v1', $trackRl);
+
         $code = strtoupper(trim(normalizePersianDigitsPhp((string)($body['trackingCode'] ?? ''))));
         $phone = normalizeIranPhonePhp((string)($body['customerPhone'] ?? ''));
         $authenticatedOnly = !empty($body['authenticatedOnly']);
@@ -3979,9 +4112,18 @@ if ($method === 'POST') {
         return $tck;
     };
 
-    // 7G-1. CUSTOMER SUPPORT TICKET SUBMISSION IN PDO (?action=submit_ticket)
+    // 7G-1. AUTHENTICATED CUSTOMER SUPPORT TICKET SUBMISSION IN PDO (?action=submit_ticket)
     if ($action === 'submit_ticket') {
         $authSession = resolveVerifiedCustomerSessionPdo($pdo, $appConfig);
+        if ($authSession === null) {
+            http_response_code(401);
+            echo json_encode([
+                'ok'    => false,
+                'code'  => 'UNAUTHORIZED',
+                'error' => 'برای ثبت تیکت پشتیبانی، لطفاً ابتدا وارد حساب کاربری خود شوید.',
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
         $rawTicket = isset($body['ticket']) && is_array($body['ticket']) ? $body['ticket'] : $body;
         $subject = mb_substr(trim(strip_tags((string)($rawTicket['subject'] ?? ''))), 0, 160);
         $userMessage = mb_substr(trim(strip_tags((string)($rawTicket['userMessage'] ?? $rawTicket['message'] ?? ''))), 0, 2000);
@@ -3993,24 +4135,58 @@ if ($method === 'POST') {
             ], JSON_UNESCAPED_UNICODE);
             exit;
         }
+
+        // Per-customer anti-spam rate limit (max 6 tickets / hour)
+        $tckRateKey = (string)($authSession['customerId'] ?: $authSession['phone']);
+        $tckRates = pdoGetSetting($pdo, 'ticket_submit_rate_limits', []);
+        if (!is_array($tckRates)) $tckRates = [];
+        $tNow = time();
+        foreach ($tckRates as $tk => $tr) {
+            if (!is_array($tr) || (($tr['windowStart'] ?? 0) + 3600) < $tNow) {
+                unset($tckRates[$tk]);
+            }
+        }
+        $myTR = $tckRates[$tckRateKey] ?? ['count' => 0, 'windowStart' => $tNow];
+        if ((int)$myTR['count'] >= 6) {
+            http_response_code(429);
+            echo json_encode(['ok' => false, 'code' => 'TICKET_RATE_LIMIT', 'error' => 'تعداد تیکت‌های ثبت‌شده شما در ساعت اخیر به سقف مجاز رسیده است.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $myTR['count'] = (int)$myTR['count'] + 1;
+        $tckRates[$tckRateKey] = $myTR;
+        pdoSetSetting($pdo, $dbDriver, 'ticket_submit_rate_limits', $tckRates);
+
         $allowedDepts = ['tracking', 'warranty', 'general'];
         $dept = in_array($rawTicket['department'] ?? '', $allowedDepts, true)
             ? (string)$rawTicket['department']
             : 'tracking';
-        $resolvedTicketPhone = $authSession !== null && $authSession['phone'] !== ''
-            ? (string)$authSession['phone']
-            : mb_substr(trim(strip_tags((string)($rawTicket['customerPhone'] ?? ''))), 0, 24);
-        $customerDisplayName = mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100);
-        $createdAtFa = !isPlaceholderNowLabel((string)($rawTicket['createdAt'] ?? ''))
-            ? mb_substr(trim(strip_tags((string)$rawTicket['createdAt'])), 0, 48)
-            : formatMysqlTimestampToJalaliTehran(null, true);
+        $resolvedTicketPhone = (string)($authSession['phone'] ?? '');
+        $authFullName = is_array($authSession['customerRow'] ?? null) && !empty($authSession['customerRow']['full_name'])
+            ? (string)$authSession['customerRow']['full_name']
+            : mb_substr(trim(strip_tags((string)($rawTicket['customerName'] ?? 'مشتری وروسایل'))), 0, 100);
+        $createdAtFa = formatMysqlTimestampToJalaliTehran(null, true);
+
+        // Always generate collision-free server-side Ticket ID (never let client overwrite an existing ticket!)
+        $tickets = pdoGetSetting($pdo, 'tickets', []);
+        if (!is_array($tickets)) $tickets = [];
+        $existingIds = [];
+        foreach ($tickets as $et) {
+            if (is_array($et) && !empty($et['id'])) {
+                $existingIds[(string)$et['id']] = true;
+            }
+        }
+        $serverTicketId = 'TCK-' . random_int(10000, 99999);
+        while (isset($existingIds[$serverTicketId])) {
+            $serverTicketId = 'TCK-' . random_int(10000, 99999);
+        }
+
         $ticketToSave = [
-            'id'            => trim((string)($rawTicket['id'] ?? '')) ?: ('TCK-' . mt_rand(5000, 9999)),
-            'customerId'    => $authSession !== null ? (string)$authSession['customerId'] : '',
+            'id'            => $serverTicketId,
+            'customerId'    => (string)$authSession['customerId'],
             'subject'       => $subject,
             'department'    => $dept,
             'orderCode'     => !empty($rawTicket['orderCode']) ? mb_substr(trim(strip_tags((string)$rawTicket['orderCode'])), 0, 40) : null,
-            'customerName'  => $customerDisplayName,
+            'customerName'  => $authFullName,
             'customerPhone' => $resolvedTicketPhone,
             'status'        => 'pending',
             'createdAt'     => $createdAtFa,
@@ -4019,18 +4195,15 @@ if ($method === 'POST') {
                 [
                     'id'         => 'msg-' . bin2hex(random_bytes(5)),
                     'sender'     => 'customer',
-                    'senderName' => $customerDisplayName,
+                    'senderName' => $authFullName,
                     'text'       => $userMessage,
                     'createdAt'  => $createdAtFa,
                 ],
             ],
         ];
 
-        $tickets = pdoGetSetting($pdo, 'tickets', []);
-        if (!is_array($tickets)) $tickets = [];
-        $filtered = array_values(array_filter($tickets, fn($t) => is_array($t) && ($t['id'] ?? '') !== $ticketToSave['id']));
-        array_unshift($filtered, $ticketToSave);
-        pdoSetSetting($pdo, $dbDriver, 'tickets', $filtered);
+        array_unshift($tickets, $ticketToSave);
+        pdoSetSetting($pdo, $dbDriver, 'tickets', $tickets);
 
         echo json_encode(['ok' => true, 'ticket' => $ticketToSave], JSON_UNESCAPED_UNICODE);
         exit;

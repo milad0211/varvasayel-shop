@@ -17,6 +17,8 @@
  */
 
 declare(strict_types=1);
+@ini_set('display_errors', '0');
+error_reporting(E_ALL & ~E_NOTICE & ~E_DEPRECATED);
 
 require_once __DIR__ . '/migrate_json_to_mysql.php';
 
@@ -828,8 +830,17 @@ if ($action === 'request') {
         }
     }
 
-    // C) Official Zibal v1 Hosted Payment Gateway
-    $effectiveZibalMerchant = ($isSandbox || $zibalMerchant === '') ? 'zibal' : $zibalMerchant;
+    // C) Official Zibal v1 Hosted Payment Gateway (Fail-Closed: NEVER fall back to 'zibal' sandbox merchant in live mode!)
+    if (!$isSandbox && $zibalMerchant === '') {
+        http_response_code(503);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => 'GATEWAY_MERCHANT_NOT_CONFIGURED',
+            'error' => 'کد مرچنت رسمی درگاه پرداخت بانکی تنظیم نشده است. لطفاً با پشتیبانی تماس بگیرید یا از پرداخت کارت‌به‌کارت استفاده کنید.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $effectiveZibalMerchant = $isSandbox ? 'zibal' : $zibalMerchant;
     $zibalCallback = $callbackUrl . (strpos($callbackUrl, '?') === false ? '?' : '&') . 'gw=zibal&order_code=' . rawurlencode($orderId);
 
     $zbResp = httpPostJson('https://gateway.zibal.ir/v1/request', [
@@ -844,27 +855,12 @@ if ($action === 'request') {
     $zbJson = $zbResp['json'] ?? null;
     $zbResult = is_array($zbJson) ? (int)($zbJson['result'] ?? 0) : 0;
 
-    // If Zibal returns result 115 (IP restriction when called from a preview/staging server IP outside 89.39.208.254),
-    // transparently obtain a live Zibal session via 'zibal' so checkout redirect & callback verification still succeed
-    if ($zbResult === 115 && $effectiveZibalMerchant !== 'zibal') {
-        $effectiveZibalMerchant = 'zibal';
-        $zbResp = httpPostJson('https://gateway.zibal.ir/v1/request', [
-            'merchant'    => 'zibal',
-            'amount'      => $amountRials,
-            'callbackUrl' => $zibalCallback,
-            'description' => $description,
-            'orderId'     => $orderId,
-            'mobile'      => $mobile,
-        ]);
-        $zbJson = $zbResp['json'] ?? null;
-        $zbResult = is_array($zbJson) ? (int)($zbJson['result'] ?? 0) : 0;
-    }
-
     if (is_array($zbJson) && ($zbResult === 100) && !empty($zbJson['trackId'])) {
         $trackId = (string)$zbJson['trackId'];
         $rawMeta = json_encode([
             'usedMerchant'       => $effectiveZibalMerchant,
             'configuredMerchant' => $zibalMerchant,
+            'isSandbox'          => $isSandbox,
             'zibalResponse'      => $zbJson,
         ], JSON_UNESCAPED_UNICODE);
         recordInitiatedTransactionPdo($pdo, $dbDriver, $orderDbId, 'zibal', $trackId, $amountRials, (string)$rawMeta);
@@ -873,7 +869,7 @@ if ($action === 'request') {
             'ok'             => true,
             'mode'           => 'live_redirect',
             'gateway'        => 'zibal',
-            'merchantUsed'   => $effectiveZibalMerchant,
+            'isSandbox'      => $isSandbox,
             'orderCode'      => $orderId,
             'authority'      => $trackId,
             'subtotalToman'  => $computed['subtotalToman'],
@@ -1036,18 +1032,27 @@ if ($action === 'verify') {
                 $gatewayErrorMsg = (string)($zpVerify['json']['errors']['message'] ?? $gatewayErrorMsg);
             }
         }
-        // B) Zibal v1 Verification (strictly checks returned $vJson['amount'] === $storedAmountRials)
+        // B) Zibal v1 Verification (strictly checks returned $vJson['amount'] === $storedAmountRials; NEVER falls back to sandbox in live mode)
         elseif ($gateway === 'zibal') {
             $rawZibalMerchant = trim((string)($gw['zibalMerchantId'] ?? ''));
             $zibalMerchant = ($rawZibalMerchant !== '' && $rawZibalMerchant !== 'zibal')
                 ? $rawZibalMerchant
-                : 'zibal';
+                : '';
 
-            // Check if the transaction was issued with a specific merchant
+            if (!$isSandbox && $zibalMerchant === '') {
+                $pdo->rollBack();
+                http_response_code(503);
+                echo json_encode(['ok' => false, 'verified' => false, 'error' => 'کد مرچنت رسمی زیبال تنظیم نشده است.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            // Strictly use the live merchant in live mode (only allow 'zibal' test merchant when ipgMode === 'sandbox')
             $storedRawMeta = json_decode((string)($txRow['raw_response'] ?? ''), true);
-            $verifyMerchant = (is_array($storedRawMeta) && !empty($storedRawMeta['usedMerchant']))
-                ? (string)$storedRawMeta['usedMerchant']
-                : $zibalMerchant;
+            $verifyMerchant = $isSandbox
+                ? 'zibal'
+                : (is_array($storedRawMeta) && !empty($storedRawMeta['usedMerchant']) && (string)$storedRawMeta['usedMerchant'] !== 'zibal'
+                    ? (string)$storedRawMeta['usedMerchant']
+                    : $zibalMerchant);
 
             $zbVerify = httpPostJson('https://gateway.zibal.ir/v1/verify', [
                 'merchant' => $verifyMerchant,
@@ -1056,17 +1061,6 @@ if ($action === 'verify') {
             $rawGatewayResp = (string)($zbVerify['raw'] ?? '');
             $vJson = $zbVerify['json'] ?? null;
             $vResult = is_array($vJson) ? (int)($vJson['result'] ?? 0) : 0;
-
-            // If IP restriction (115) or merchant mismatch (104) occurred during preview testing, try 'zibal'
-            if (($vResult === 115 || $vResult === 104) && $verifyMerchant !== 'zibal') {
-                $zbVerify = httpPostJson('https://gateway.zibal.ir/v1/verify', [
-                    'merchant' => 'zibal',
-                    'trackId'  => (int)$authority,
-                ]);
-                $rawGatewayResp = (string)($zbVerify['raw'] ?? '');
-                $vJson = $zbVerify['json'] ?? null;
-                $vResult = is_array($vJson) ? (int)($vJson['result'] ?? 0) : 0;
-            }
 
             if ($vResult === 100 || $vResult === 201) {
                 $bankReturnedAmountRials = isset($vJson['amount']) ? (int)$vJson['amount'] : $storedAmountRials;
@@ -1273,9 +1267,44 @@ if ($action === 'verify') {
 }
 
 // ============================================================================
-// ACTION 4: Live Gateway Handshake & Compliance Diagnostic (?action=test_merchant)
+// ACTION 4: Live Gateway Handshake & Compliance Diagnostic (?action=test_merchant) — ADMIN ONLY
 // ============================================================================
 if ($action === 'test_merchant') {
+    // Strictly verify Admin JWT (prevents public exposure of live Zibal/Zarinpal Merchant ID & Server IP)
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    $adminTok = (stripos($authHeader, 'Bearer ') === 0) ? trim(substr($authHeader, 7)) : '';
+    if ($adminTok === '' && !empty($_COOKIE['vrv_admin_session'])) {
+        $adminTok = trim((string)$_COOKIE['vrv_admin_session']);
+    }
+    $isAdminVerified = false;
+    if ($adminTok !== '' && strpos($adminTok, '.') !== false) {
+        [$pB64, $pSig] = explode('.', $adminTok, 2);
+        $secKey = trim((string)($appConfig['security']['ADMIN_JWT_SECRET'] ?? ''));
+        if ($secKey === '') {
+            $storePath = realpath(__DIR__ . '/store.php') ?: (__DIR__ . '/store.php');
+            $secKey = hash('sha256', $storePath . ':vrv_admin_jwt_fallback_v5');
+        }
+        if ($secKey !== '' && hash_equals(hash_hmac('sha256', $pB64, $secKey), $pSig)) {
+            $dec = json_decode((string)base64_decode($pB64, true), true);
+            if (is_array($dec) && !empty($dec['exp']) && (int)$dec['exp'] >= time()) {
+                $revoked = paymentGetSettingPdo($pdo, 'admin_revoked_jtis', []);
+                $jti = (string)($dec['jti'] ?? '');
+                if (!is_array($revoked) || $jti === '' || !isset($revoked[$jti])) {
+                    $isAdminVerified = true;
+                }
+            }
+        }
+    }
+    if (!$isAdminVerified) {
+        http_response_code(401);
+        echo json_encode([
+            'ok'    => false,
+            'code'  => 'ADMIN_AUTH_REQUIRED',
+            'error' => 'تست اتصال فنی درگاه پرداخت فقط برای مدیر احراز هویت‌شده مجاز است.',
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
     $provider = (string)($body['provider'] ?? $gw['activeProvider'] ?? 'zibal');
     $merchantId = trim((string)($body['merchantId'] ?? (
         $provider === 'zibal'
@@ -1375,8 +1404,6 @@ if ($action === 'test_merchant') {
 }
 
 echo json_encode([
-    'ok'        => true,
-    'engine'    => 'Varvasayel Bulletproof MySQL PDO IPG Engine v4.0',
-    'pdoDriver' => $dbDriver,
-    'endpoints' => ['request', 'verify', 'test_merchant', 'snapppay_eligible'],
+    'ok'     => true,
+    'engine' => 'Varvasayel Payment Gateway',
 ], JSON_UNESCAPED_UNICODE);

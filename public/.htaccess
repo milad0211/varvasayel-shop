@@ -20,8 +20,11 @@ DirectoryIndex index.php index.html
   RewriteEngine On
   RewriteBase /
 
-  # 2. Block sensitive directories & hidden files
-  RewriteRule ^(?:api/storage/|api/(?:config(?:\.example)?|sms_secrets|cron_secrets)\.php$|\.git|\.env|\.cpanel\.yml|scripts/|.*\.(?:sql|json|sqlite|lock)$) - [F,L,NC]
+  # 2. Block sensitive directories, internal PHP libraries & hidden files
+  RewriteRule ^(?:api/storage/|api/(?:config(?:\.example)?|sms_secrets|cron_secrets|sms_service)\.php$|\.git|\.env|\.cpanel\.yml|scripts/|.*\.(?:sql|json|sqlite|lock)$) - [F,L,NC]
+
+  # 2b. Never allow execution of PHP, scripts, HTML, or SVG inside /uploads/ (prevents webshells & stored XSS)
+  RewriteRule ^uploads/.*\.(?:php[0-9]?|phtml|phar|pl|py|jsp|asp|aspx|sh|cgi|exe|svg|html|htm)$ - [F,L,NC]
 
   # 3. Canonical Domain Enforcement: HTTPS + non-www (prevents duplicate indexing)
   RewriteCond %{HTTP_HOST} !^localhost [NC]
@@ -63,6 +66,8 @@ DirectoryIndex index.php index.html
   Header set X-Frame-Options "SAMEORIGIN"
   Header set Referrer-Policy "origin"
   Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+  Header set X-Permitted-Cross-Domain-Policies "none"
+  Header set Cross-Origin-Opener-Policy "same-origin-allow-popups"
   Header set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
 </IfModule>
 

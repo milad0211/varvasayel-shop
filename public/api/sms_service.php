@@ -15,6 +15,13 @@
  */
 declare(strict_types=1);
 
+if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'sms_service.php') {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['ok' => false, 'error' => 'Direct access forbidden']);
+    exit;
+}
+
 class VarvasayelSmsService
 {
     public const DEFAULT_SMSIR_OTP_TEMPLATE_ID      = 368274; // ورود وروسایل (OTP)

@@ -746,7 +746,11 @@ export function AdminDashboardView({
     try {
       const res = await fetch('/api/payment.php?action=test_merchant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
         body: JSON.stringify({
           provider: targetProvider,
           merchantId: targetMerchant,

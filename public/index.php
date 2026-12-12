@@ -11,6 +11,8 @@
  *  - Strict noindex, nofollow on private/transactional routes (/admin, /login, /register, /account, /cart, /checkout)
  */
 declare(strict_types=1);
+@ini_set('display_errors', '0');
+error_reporting(E_ALL & ~E_NOTICE & ~E_DEPRECATED);
 
 require_once __DIR__ . '/api/migrate_json_to_mysql.php';
 
